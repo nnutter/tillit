@@ -20,11 +20,12 @@ type repoType = *git.Repository
 // stack tip: the commit that contains the stack's original commit and all of
 // its attached fixups.
 type BranchOutcome struct {
-	Hash     string    `json:"commit"`
-	Subject  string    `json:"subject"`
-	State    string    `json:"validation"`
-	Error    string    `json:"error,omitempty"`
-	Evidence *Evidence `json:"evidence,omitzero"`
+	Hash      string    `json:"commit"`
+	TestedTip string    `json:"tested_tip,omitempty"`
+	Subject   string    `json:"subject"`
+	State     string    `json:"validation"`
+	Error     string    `json:"error,omitempty"`
+	Evidence  *Evidence `json:"evidence,omitzero"`
 }
 
 // BranchResult ties one outcome per stack to the snapshot that selected them.
@@ -45,9 +46,8 @@ func ValidateBranch(ctx context.Context, repoPath string) (BranchResult, error) 
 	return validateSnapshot(ctx, snapshot, repo, gitDir, dest, db)
 }
 
-// ResetFailedValidation clears a cached failed validation for commit hash so
-// it returns to pending and will be re-validated on the next pass.
-// It returns true if a failed validation record was cleared.
+// ResetFailedValidation schedules a retry at the selected stack tip if the
+// displayed result failed. It returns true if a retry was scheduled.
 func ResetFailedValidation(ctx context.Context, repoPath, hash string) (bool, error) {
 	repo, gitDir, err := repository.Open(repoPath)
 	if err != nil {
@@ -75,7 +75,11 @@ func resetStackValidation(ctx context.Context, repo repoType, gitDir string, sta
 		return false, nil
 	}
 	defer func() { _ = db.Close() }()
-	validation, err := lookupStackValidation(ctx, db.DB, false, repo, gitDir, stack)
+	store, err := readValidationStore(ctx, db.DB, false)
+	if err != nil {
+		return false, err
+	}
+	validation, err := lookupStackValidation(ctx, store, repo, gitDir, stack)
 	if err != nil {
 		return false, err
 	}
@@ -85,7 +89,12 @@ func resetStackValidation(ctx context.Context, repo repoType, gitDir string, sta
 	if validation.outcome.State != "failed" {
 		return false, nil
 	}
-	return deleteFailedBranchOutcome(ctx, db.DB, stack.Tip, validation.commandKey)
+	if !store.hasIdentities {
+		if err := ensureBranchValidation(ctx, db.DB); err != nil {
+			return false, err
+		}
+	}
+	return requestValidationRetry(ctx, db.DB, stack, validation.commandKey)
 }
 
 func openValidation(ctx context.Context, repoPath string) (commitstack.Snapshot, repoType, string, string, statedb, error) {
@@ -147,7 +156,7 @@ func fillRemainingPending(snapshot commitstack.Snapshot, index int, result *Bran
 }
 
 func validateStack(ctx context.Context, db statedb, repo repoType, gitDir, dest string, stack commitstack.Stack) (BranchOutcome, bool, error) {
-	validation, err := lookupStackValidation(ctx, db.DB, false, repo, gitDir, stack)
+	validation, err := lookupStackValidation(ctx, validationStore{db: db.DB, hasIdentities: true}, repo, gitDir, stack)
 	outcome := validation.outcome
 	if err != nil {
 		return outcome, false, err
@@ -189,6 +198,9 @@ func finishBranchValidation(ctx context.Context, db statedb, gitDir, dest, key s
 		}
 	}
 	outcome.Evidence = nil
+	if isCachedState(outcome.State) {
+		outcome.TestedTip = stack.Tip
+	}
 	return outcome, nil
 }
 
@@ -209,12 +221,7 @@ func recordReproductions(ctx context.Context, db statedb, gitDir, dest, key stri
 }
 
 func isCachedState(state string) bool {
-	switch state {
-	case "pending", "error", "running":
-		return false
-	default:
-		return true
-	}
+	return state == "passed" || isFailedState(state)
 }
 
 func branchConfigKey(cfg config.Config) (string, error) {

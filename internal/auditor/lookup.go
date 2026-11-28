@@ -2,7 +2,7 @@ package auditor
 
 import (
 	"context"
-	"database/sql"
+	json "encoding/json/v2"
 	"errors"
 	"fmt"
 
@@ -20,7 +20,7 @@ type stackValidation struct {
 	commandKey string
 }
 
-func lookupStackValidation(ctx context.Context, db *sql.DB, hasEvidence bool, repo repoType, gitDir string, stack commitstack.Stack) (stackValidation, error) {
+func lookupStackValidation(ctx context.Context, store validationStore, repo repoType, gitDir string, stack commitstack.Stack) (stackValidation, error) {
 	validation := stackValidation{outcome: BranchOutcome{Hash: stack.Tip, Subject: stack.Subject, State: "pending"}}
 	commit, err := repo.CommitObject(plumbing.NewHash(stack.Tip))
 	if err != nil {
@@ -43,14 +43,34 @@ func lookupStackValidation(ctx context.Context, db *sql.DB, hasEvidence bool, re
 	if err != nil {
 		return validation, err
 	}
-	if db == nil {
+	if store.db == nil {
 		return validation, nil
 	}
-	err = readBranchOutcome(ctx, db, hasEvidence, validation.commandKey, &validation.outcome)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	run, err := readValidationRun(ctx, store, stack, validation.commandKey, validation.config.Triggers)
+	if err != nil {
 		return validation, fmt.Errorf("read branch validation: %w", err)
 	}
+	if err := applyValidationRun(&validation.outcome, run); err != nil {
+		return validation, err
+	}
 	return validation, nil
+}
+
+func applyValidationRun(outcome *BranchOutcome, run validationRun) error {
+	switch run.state {
+	case "", "retry":
+		return nil
+	}
+	outcome.State, outcome.Error = run.state, run.failure
+	if isCachedState(run.state) {
+		outcome.TestedTip = run.tip
+	}
+	if run.evidence != "" {
+		if err := json.Unmarshal([]byte(run.evidence), &outcome.Evidence); err != nil {
+			return fmt.Errorf("decode validation evidence: %w", err)
+		}
+	}
+	return nil
 }
 
 func historicalConfig(commit *object.Commit) ([]byte, error) {

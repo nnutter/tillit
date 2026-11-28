@@ -39,7 +39,7 @@ func reportBranch(ctx context.Context, repoPath string, includeEvidence bool) (B
 	if db != nil {
 		defer func() { _ = db.Close() }()
 	}
-	hasEvidence, err := reportEvidenceColumn(ctx, db, includeEvidence)
+	store, err := readValidationStore(ctx, db, includeEvidence)
 	if err != nil {
 		return BranchResult{}, err
 	}
@@ -48,23 +48,13 @@ func reportBranch(ctx context.Context, repoPath string, includeEvidence bool) (B
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		validation, err := lookupStackValidation(ctx, db, hasEvidence, repo, gitDir, stack)
+		validation, err := lookupStackValidation(ctx, store, repo, gitDir, stack)
 		if err != nil {
 			return result, err
 		}
 		result.Outcomes = append(result.Outcomes, validation.outcome)
 	}
 	return result, nil
-}
-
-func reportEvidenceColumn(ctx context.Context, db *sql.DB, includeEvidence bool) (bool, error) {
-	if !includeEvidence {
-		return false, nil
-	}
-	if db == nil {
-		return false, nil
-	}
-	return branchValidationColumn(ctx, db, "evidence")
 }
 
 func openBranchReport(ctx context.Context, gitDir string) (*sql.DB, error) {

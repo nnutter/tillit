@@ -5,15 +5,17 @@ import (
 	"database/sql"
 	json "encoding/json/v2"
 	"errors"
-	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/nnutter/commitstack"
 
 	_ "modernc.org/sqlite"
+
+	"github.com/nnutter/tillit/internal/config"
 )
 
 type statedb struct {
@@ -138,24 +140,84 @@ func recordBranchOutcome(ctx context.Context, db *sql.DB, key string, stack comm
 	return err
 }
 
-func readBranchOutcome(ctx context.Context, db *sql.DB, hasEvidence bool, key string, outcome *BranchOutcome) error {
-	if !hasEvidence {
-		return db.QueryRowContext(ctx, `SELECT state, error FROM branch_validation WHERE commit_hash = ? AND input = ?`, outcome.Hash, key).
-			Scan(&outcome.State, &outcome.Error)
+type validationStore struct {
+	db            *sql.DB
+	hasEvidence   bool
+	hasIdentities bool
+}
+
+func readValidationStore(ctx context.Context, db *sql.DB, includeEvidence bool) (validationStore, error) {
+	store := validationStore{db: db}
+	if db == nil {
+		return store, nil
 	}
-	var raw string
-	err := db.QueryRowContext(ctx, `SELECT state, error, evidence FROM branch_validation WHERE commit_hash = ? AND input = ?`, outcome.Hash, key).
-		Scan(&outcome.State, &outcome.Error, &raw)
+	var err error
+	store.hasIdentities, err = branchValidationColumn(ctx, db, "stack_key")
 	if err != nil {
-		return err
+		return store, err
 	}
-	if raw == "" {
-		return nil
+	if includeEvidence {
+		store.hasEvidence, err = branchValidationColumn(ctx, db, "evidence")
 	}
-	if err := json.Unmarshal([]byte(raw), &outcome.Evidence); err != nil {
-		return fmt.Errorf("decode validation evidence: %w", err)
+	return store, err
+}
+
+type validationRun struct {
+	tip, state, failure, evidence string
+	changeID, patchHash, stackKey string
+}
+
+func readValidationRun(ctx context.Context, store validationStore, stack commitstack.Stack, key string, triggers []config.Trigger) (validationRun, error) {
+	if !store.hasIdentities {
+		return scanValidationRun(store.db.QueryRowContext(ctx, `
+			SELECT commit_hash, state, error, `+evidenceExpr(store)+`, '', '', ''
+			FROM branch_validation WHERE input = ? AND commit_hash = ?
+		`, key, stack.Tip))
 	}
-	return nil
+	change := slices.Contains(triggers, config.TriggerChange)
+	code := slices.Contains(triggers, config.TriggerCode)
+	commits := slices.Contains(triggers, config.TriggerCommits)
+	switch {
+	case commits, selectedIdentity(change, stack.ChangeID), selectedIdentity(code, stack.PatchHash):
+	default:
+		change, code, commits = false, false, true
+	}
+	return scanValidationRun(store.db.QueryRowContext(ctx, `
+		SELECT commit_hash, state, error, `+evidenceExpr(store)+`, change_id, patch_hash, stack_key
+		FROM branch_validation
+		WHERE input = ?1 AND (
+			(commit_hash = ?2 AND (state IN ('retry', 'running', 'error') OR stack_key = ''))
+			OR (state IN ('passed', 'failed') AND stack_key <> ''
+				AND (NOT ?3 OR change_id = ?4)
+				AND (NOT ?5 OR patch_hash = ?6)
+				AND (NOT ?7 OR stack_key = ?8))
+		)
+		ORDER BY (state IN ('retry', 'running', 'error')) DESC, completed_at DESC, rowid DESC
+		LIMIT 1
+	`, key, stack.Tip, change, stack.ChangeID, code, stack.PatchHash, commits, stack.Key))
+}
+
+func selectedIdentity(selected bool, value string) bool {
+	if !selected {
+		return false
+	}
+	return value != ""
+}
+
+func evidenceExpr(store validationStore) string {
+	if store.hasEvidence {
+		return "evidence"
+	}
+	return "''"
+}
+
+func scanValidationRun(row *sql.Row) (validationRun, error) {
+	var run validationRun
+	err := row.Scan(&run.tip, &run.state, &run.failure, &run.evidence, &run.changeID, &run.patchHash, &run.stackKey)
+	if errors.Is(err, sql.ErrNoRows) {
+		return run, nil
+	}
+	return run, err
 }
 
 func openExistingState(ctx context.Context, gitDir string) (statedb, bool, error) {
@@ -182,17 +244,18 @@ func openExistingState(ctx context.Context, gitDir string) (statedb, bool, error
 	return db, true, nil
 }
 
-func deleteFailedBranchOutcome(ctx context.Context, db *sql.DB, hash, key string) (bool, error) {
-	res, err := db.ExecContext(ctx,
-		`DELETE FROM branch_validation WHERE commit_hash = ? AND input = ? AND state = 'failed'`,
-		hash, key,
-	)
+func requestValidationRetry(ctx context.Context, db *sql.DB, stack commitstack.Stack, key string) (bool, error) {
+	res, err := db.ExecContext(ctx, `
+		INSERT INTO branch_validation (commit_hash, input, state, error, change_id, patch_hash, stack_key)
+		VALUES (?, ?, 'retry', '', ?, ?, ?)
+		ON CONFLICT (commit_hash, input) DO UPDATE SET
+			state = excluded.state, error = '', evidence = '', completed_at = 0,
+			change_id = excluded.change_id, patch_hash = excluded.patch_hash, stack_key = excluded.stack_key
+		WHERE branch_validation.state IN ('passed', 'failed')
+	`, stack.Tip, key, stack.ChangeID, stack.PatchHash, stack.Key)
 	if err != nil {
 		return false, err
 	}
 	n, err := res.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	return n > 0, nil
+	return n > 0, err
 }

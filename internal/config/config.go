@@ -11,7 +11,8 @@ import (
 
 // Config is the effective validation configuration.
 type Config struct {
-	Command []string
+	Command  []string
+	Triggers []Trigger
 }
 
 type document struct {
@@ -20,7 +21,38 @@ type document struct {
 
 type validateDocument struct {
 	// An empty command clears commands inherited from an earlier file.
-	Command *[]string `json:"command,omitzero"`
+	Command  *[]string `json:"command,omitzero"`
+	Triggers *[]string `json:"triggers,omitzero"`
+}
+
+func (doc document) list(key string) *[]string {
+	if doc.Validate == nil {
+		return nil
+	}
+	if key == triggersKey {
+		return doc.Validate.Triggers
+	}
+	return doc.Validate.Command
+}
+
+func (doc *document) setList(key string, values *[]string) error {
+	if key == triggersKey {
+		if err := checkTriggerList(values); err != nil {
+			return err
+		}
+	}
+	if doc.Validate == nil {
+		doc.Validate = new(validateDocument)
+	}
+	if key == triggersKey {
+		doc.Validate.Triggers = values
+	} else {
+		doc.Validate.Command = values
+	}
+	if *doc.Validate == (validateDocument{}) {
+		doc.Validate = nil
+	}
+	return nil
 }
 
 // Load reads the global, repository, worktree Git directory, and worktree root config files.
@@ -59,7 +91,7 @@ func LoadHistorical(sourceGitDir string, data []byte) (Config, error) {
 }
 
 func loadExternal(gitDir string) (Config, error) {
-	var cfg Config
+	cfg := Config{Triggers: allTriggers()}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return Config{}, err
@@ -94,15 +126,17 @@ func apply(cfg Config, path string) (Config, error) {
 }
 
 func applyDocument(cfg Config, doc document) Config {
-	if command := documentCommand(doc); command != nil {
-		cfg.Command = slices.Clone(*command)
+	if doc.Validate == nil {
+		return cfg
+	}
+	if doc.Validate.Command != nil {
+		cfg.Command = slices.Clone(*doc.Validate.Command)
+	}
+	if doc.Validate.Triggers != nil {
+		cfg.Triggers = nil
+		for _, value := range *doc.Validate.Triggers {
+			cfg.Triggers = append(cfg.Triggers, Trigger(value))
+		}
 	}
 	return cfg
-}
-
-func documentCommand(doc document) *[]string {
-	if doc.Validate == nil {
-		return nil
-	}
-	return doc.Validate.Command
 }

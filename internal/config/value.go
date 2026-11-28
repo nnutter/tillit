@@ -5,12 +5,19 @@ import (
 	"fmt"
 )
 
-// ParseSetValue reads a JSON array of command arguments.
+// ParseSetValue reads a JSON array of strings.
 func ParseSetValue(key, text string) ([]string, error) {
 	if err := checkKey(key); err != nil {
 		return nil, err
 	}
-	return parseJSONList(key, text)
+	values, err := parseJSONList(key, text)
+	if err != nil {
+		return nil, err
+	}
+	if key == triggersKey {
+		err = checkTriggers(values)
+	}
+	return values, err
 }
 
 func parseJSONList(key, text string) ([]string, error) {
