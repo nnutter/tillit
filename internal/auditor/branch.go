@@ -3,15 +3,11 @@ package auditor
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	json "encoding/json/v2"
-	"errors"
 	"fmt"
 
 	"github.com/go-git/go-git/v6"
-	"github.com/go-git/go-git/v6/plumbing"
-	"github.com/go-git/go-git/v6/plumbing/object"
 	"github.com/nnutter/commitstack"
 
 	"github.com/nnutter/tillit/internal/config"
@@ -58,25 +54,19 @@ func ResetFailedValidation(ctx context.Context, repoPath, hash string) (bool, er
 		return false, err
 	}
 	defer func() { _ = repo.Close() }()
-	commit, err := repo.CommitObject(plumbing.NewHash(hash))
+	snapshot, err := repository.SnapshotStacks(ctx, repoPath)
 	if err != nil {
 		return false, err
 	}
-	data, err := historicalConfig(commit)
-	if err != nil {
-		return false, err
+	for _, stack := range snapshot.Stacks {
+		if stack.Tip == hash {
+			return resetStackValidation(ctx, repo, gitDir, stack)
+		}
 	}
-	cfg, err := config.LoadHistorical(gitDir, data)
-	if err != nil {
-		return false, err
-	}
-	if len(cfg.Command) == 0 {
-		return false, nil
-	}
-	key, err := branchConfigKey(cfg)
-	if err != nil {
-		return false, err
-	}
+	return false, nil
+}
+
+func resetStackValidation(ctx context.Context, repo repoType, gitDir string, stack commitstack.Stack) (bool, error) {
 	db, ok, err := openExistingState(ctx, gitDir)
 	if err != nil {
 		return false, err
@@ -85,7 +75,17 @@ func ResetFailedValidation(ctx context.Context, repoPath, hash string) (bool, er
 		return false, nil
 	}
 	defer func() { _ = db.Close() }()
-	return deleteFailedBranchOutcome(ctx, db.DB, commit.Hash.String(), key)
+	validation, err := lookupStackValidation(ctx, db.DB, false, repo, gitDir, stack)
+	if err != nil {
+		return false, err
+	}
+	if validation.configErr != nil {
+		return false, validation.configErr
+	}
+	if validation.outcome.State != "failed" {
+		return false, nil
+	}
+	return deleteFailedBranchOutcome(ctx, db.DB, stack.Tip, validation.commandKey)
 }
 
 func openValidation(ctx context.Context, repoPath string) (commitstack.Snapshot, repoType, string, string, statedb, error) {
@@ -121,12 +121,7 @@ func validateSnapshot(ctx context.Context, snapshot commitstack.Snapshot, repo r
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		commit, err := repo.CommitObject(plumbing.NewHash(stack.Tip))
-		if err != nil {
-			return result, err
-		}
-		outcome := BranchOutcome{Hash: stack.Tip, Subject: stack.Subject}
-		outcome, wasCached, err := validateBranchCommit(ctx, db, gitDir, dest, commit, outcome)
+		outcome, wasCached, err := validateStack(ctx, db, repo, gitDir, dest, stack)
 		if err != nil {
 			return result, err
 		}
@@ -151,48 +146,36 @@ func fillRemainingPending(snapshot commitstack.Snapshot, index int, result *Bran
 	}
 }
 
-func validateBranchCommit(ctx context.Context, db statedb, gitDir, dest string, commit *object.Commit, outcome BranchOutcome) (BranchOutcome, bool, error) {
-	data, err := historicalConfig(commit)
+func validateStack(ctx context.Context, db statedb, repo repoType, gitDir, dest string, stack commitstack.Stack) (BranchOutcome, bool, error) {
+	validation, err := lookupStackValidation(ctx, db.DB, false, repo, gitDir, stack)
+	outcome := validation.outcome
 	if err != nil {
 		return outcome, false, err
 	}
-	cfg, err := config.LoadHistorical(gitDir, data)
-	if err != nil {
-		outcome.State, outcome.Error = "error", err.Error()
+	if validation.commandKey == "" {
 		return outcome, false, nil
 	}
-	if len(cfg.Command) == 0 {
-		outcome.State, outcome.Error = "error", ErrCommandNotConfigured.Error()
-		return outcome, false, nil
-	}
-	key, err := branchConfigKey(cfg)
-	if err != nil {
-		return outcome, false, err
-	}
-	outcome, cached, err := cachedBranchOutcome(ctx, db, key, outcome)
-	if err != nil {
-		return outcome, false, err
-	}
-	if cached {
+	if isCachedState(outcome.State) {
 		return outcome, true, nil
 	}
+
 	// Persist a transient "running" state so tillit status shows progress
 	// instead of "pending" while the command executes.
 	outcome.State = "running"
 	outcome.Error = ""
 	outcome.Evidence = nil
-	if err := recordBranchOutcome(ctx, db.DB, key, outcome); err != nil {
+	if err := recordBranchOutcome(ctx, db.DB, validation.commandKey, outcome); err != nil {
 		return outcome, false, fmt.Errorf("record running validation: %w", err)
 	}
 	if err := prepareBranchCheckout(ctx, gitDir, dest, outcome.Hash); err != nil {
 		outcome.State, outcome.Error = "error", err.Error()
 	} else {
-		outcome = runBranchCommand(ctx, gitDir, cfg.Command, outcome)
+		outcome = runBranchCommand(ctx, gitDir, validation.config.Command, outcome)
 	}
 	if ctx.Err() != nil {
 		return outcome, false, ctx.Err()
 	}
-	finished, err := finishBranchValidation(ctx, db, gitDir, dest, key, outcome)
+	finished, err := finishBranchValidation(ctx, db, gitDir, dest, validation.commandKey, outcome)
 	return finished, false, err
 }
 
@@ -225,24 +208,13 @@ func recordReproductions(ctx context.Context, db statedb, gitDir, dest, key stri
 	return nil
 }
 
-func isNotError(s string) bool   { return s != "error" }
-func isNotRunning(s string) bool { return s != "running" }
-func isCachedState(s string) bool {
-	return isNotError(s) && isNotRunning(s)
-}
-
-func cachedBranchOutcome(ctx context.Context, db statedb, key string, outcome BranchOutcome) (BranchOutcome, bool, error) {
-	err := readBranchOutcome(ctx, db.DB, false, key, &outcome)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return outcome, false, err
+func isCachedState(state string) bool {
+	switch state {
+	case "pending", "error", "running":
+		return false
+	default:
+		return true
 	}
-	if err == nil {
-		if isCachedState(outcome.State) {
-			return outcome, true, nil
-		}
-	}
-	outcome.Error = ""
-	return outcome, false, nil
 }
 
 func branchConfigKey(cfg config.Config) (string, error) {

@@ -4,16 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
 
-	"github.com/go-git/go-git/v6/plumbing"
-	"github.com/go-git/go-git/v6/plumbing/object"
-	"github.com/nnutter/commitstack"
-
-	"github.com/nnutter/tillit/internal/config"
 	"github.com/nnutter/tillit/internal/repository"
 )
 
@@ -54,15 +48,11 @@ func reportBranch(ctx context.Context, repoPath string, includeEvidence bool) (B
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		commit, err := repo.CommitObject(plumbing.NewHash(stack.Tip))
+		validation, err := lookupStackValidation(ctx, db, hasEvidence, repo, gitDir, stack)
 		if err != nil {
 			return result, err
 		}
-		outcome, err := branchReportOutcome(ctx, db, hasEvidence, gitDir, stack, commit)
-		if err != nil {
-			return result, err
-		}
-		result.Outcomes = append(result.Outcomes, outcome)
+		result.Outcomes = append(result.Outcomes, validation.outcome)
 	}
 	return result, nil
 }
@@ -100,48 +90,4 @@ func openBranchReport(ctx context.Context, gitDir string) (*sql.DB, error) {
 		return nil, nil
 	}
 	return db, nil
-}
-
-func branchReportOutcome(ctx context.Context, db *sql.DB, hasEvidence bool, gitDir string, stack commitstack.Stack, commit *object.Commit) (BranchOutcome, error) {
-	out := BranchOutcome{Hash: stack.Tip, Subject: stack.Subject, State: "pending"}
-	data, err := historicalConfig(commit)
-	if err != nil {
-		return out, err
-	}
-	cfg, err := config.LoadHistorical(gitDir, data)
-	if err != nil {
-		out.State, out.Error = "error", err.Error()
-		return out, nil
-	}
-	if len(cfg.Command) == 0 {
-		out.State, out.Error = "error", ErrCommandNotConfigured.Error()
-		return out, nil
-	}
-	if db == nil {
-		return out, nil
-	}
-	key, err := branchConfigKey(cfg)
-	if err != nil {
-		return out, err
-	}
-	err = readBranchOutcome(ctx, db, hasEvidence, key, &out)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return out, fmt.Errorf("read branch validation: %w", err)
-	}
-	return out, nil
-}
-
-func historicalConfig(commit *object.Commit) ([]byte, error) {
-	file, err := commit.File(".tillit/config.json")
-	if errors.Is(err, object.ErrFileNotFound) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	content, err := file.Contents()
-	if err != nil {
-		return nil, err
-	}
-	return []byte(content), nil
 }
