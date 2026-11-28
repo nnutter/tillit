@@ -64,7 +64,7 @@ func reportEvidenceColumn(ctx context.Context, db *sql.DB, includeEvidence bool)
 	if db == nil {
 		return false, nil
 	}
-	return branchEvidenceColumn(ctx, db)
+	return branchValidationColumn(ctx, db, "evidence")
 }
 
 func openBranchReport(ctx context.Context, gitDir string) (*sql.DB, error) {

@@ -9,6 +9,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"time"
+
+	"github.com/nnutter/commitstack"
 
 	_ "modernc.org/sqlite"
 )
@@ -26,7 +29,7 @@ func openState(ctx context.Context, gitDir string) (statedb, error) {
 	if err := privateStateFile(path); err != nil {
 		return statedb{}, err
 	}
-	u := url.URL{Scheme: "file", Path: path, RawQuery: "_pragma=busy_timeout(5000)"}
+	u := url.URL{Scheme: "file", Path: path, RawQuery: "_pragma=busy_timeout(5000)&_txlock=immediate"}
 	db, err := sql.Open("sqlite", u.String())
 	if err != nil {
 		return statedb{}, err
@@ -57,31 +60,61 @@ func privateStateFile(path string) error {
 }
 
 func ensureBranchValidation(ctx context.Context, db *sql.DB) error {
-	_, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS branch_validation (
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS branch_validation (
 		commit_hash TEXT NOT NULL, input TEXT NOT NULL, state TEXT NOT NULL, error TEXT NOT NULL,
-		evidence TEXT NOT NULL DEFAULT '', PRIMARY KEY (commit_hash, input)
+		evidence TEXT NOT NULL DEFAULT '', change_id TEXT NOT NULL DEFAULT '', patch_hash TEXT NOT NULL DEFAULT '',
+		stack_key TEXT NOT NULL DEFAULT '', completed_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (commit_hash, input)
 	)`)
 	if err != nil {
 		return err
 	}
-	exists, err := branchEvidenceColumn(ctx, db)
-	if err != nil {
+	if err := migrateBranchValidation(ctx, tx); err != nil {
 		return err
 	}
-	if exists {
-		return nil
-	}
-	_, err = db.ExecContext(ctx, `ALTER TABLE branch_validation ADD COLUMN evidence TEXT NOT NULL DEFAULT ''`)
-	return err
+	return tx.Commit()
 }
 
-func branchEvidenceColumn(ctx context.Context, db *sql.DB) (bool, error) {
+func migrateBranchValidation(ctx context.Context, tx *sql.Tx) error {
+	columns := []struct {
+		name, definition string
+	}{
+		{"evidence", "TEXT NOT NULL DEFAULT ''"},
+		{"change_id", "TEXT NOT NULL DEFAULT ''"},
+		{"patch_hash", "TEXT NOT NULL DEFAULT ''"},
+		{"stack_key", "TEXT NOT NULL DEFAULT ''"},
+		{"completed_at", "INTEGER NOT NULL DEFAULT 0"},
+	}
+	for _, column := range columns {
+		exists, err := branchValidationColumn(ctx, tx, column.name)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			_, err := tx.ExecContext(ctx, `ALTER TABLE branch_validation ADD COLUMN `+column.name+" "+column.definition)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+type validationQuerier interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func branchValidationColumn(ctx context.Context, db validationQuerier, name string) (bool, error) {
 	var exists bool
-	err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_table_info('branch_validation') WHERE name = 'evidence')`).Scan(&exists)
+	err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_table_info('branch_validation') WHERE name = ?)`, name).Scan(&exists)
 	return exists, err
 }
 
-func recordBranchOutcome(ctx context.Context, db *sql.DB, key string, outcome BranchOutcome) error {
+func recordBranchOutcome(ctx context.Context, db *sql.DB, key string, stack commitstack.Stack, outcome BranchOutcome) error {
 	var raw string
 	if outcome.Evidence != nil {
 		data, err := json.Marshal(outcome.Evidence)
@@ -90,11 +123,18 @@ func recordBranchOutcome(ctx context.Context, db *sql.DB, key string, outcome Br
 		}
 		raw = string(data)
 	}
+	var completedAt int64
+	if isCachedState(outcome.State) {
+		completedAt = time.Now().UnixNano()
+	}
 	_, err := db.ExecContext(ctx, `
-		INSERT INTO branch_validation (commit_hash, input, state, error, evidence) VALUES (?, ?, ?, ?, ?)
+		INSERT INTO branch_validation (commit_hash, input, state, error, evidence, change_id, patch_hash, stack_key, completed_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (commit_hash, input) DO UPDATE SET
-			state = excluded.state, error = excluded.error, evidence = excluded.evidence
-	`, outcome.Hash, key, outcome.State, outcome.Error, raw)
+			state = excluded.state, error = excluded.error, evidence = excluded.evidence,
+			change_id = excluded.change_id, patch_hash = excluded.patch_hash, stack_key = excluded.stack_key,
+			completed_at = CASE WHEN branch_validation.state = excluded.state THEN branch_validation.completed_at ELSE excluded.completed_at END
+	`, stack.Tip, key, outcome.State, outcome.Error, raw, stack.ChangeID, stack.PatchHash, stack.Key, completedAt)
 	return err
 }
 

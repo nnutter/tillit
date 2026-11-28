@@ -164,7 +164,7 @@ func validateStack(ctx context.Context, db statedb, repo repoType, gitDir, dest 
 	outcome.State = "running"
 	outcome.Error = ""
 	outcome.Evidence = nil
-	if err := recordBranchOutcome(ctx, db.DB, validation.commandKey, outcome); err != nil {
+	if err := recordBranchOutcome(ctx, db.DB, validation.commandKey, stack, outcome); err != nil {
 		return outcome, false, fmt.Errorf("record running validation: %w", err)
 	}
 	if err := prepareBranchCheckout(ctx, gitDir, dest, outcome.Hash); err != nil {
@@ -175,16 +175,16 @@ func validateStack(ctx context.Context, db statedb, repo repoType, gitDir, dest 
 	if ctx.Err() != nil {
 		return outcome, false, ctx.Err()
 	}
-	finished, err := finishBranchValidation(ctx, db, gitDir, dest, validation.commandKey, outcome)
+	finished, err := finishBranchValidation(ctx, db, gitDir, dest, validation.commandKey, stack, outcome)
 	return finished, false, err
 }
 
-func finishBranchValidation(ctx context.Context, db statedb, gitDir, dest, key string, outcome BranchOutcome) (BranchOutcome, error) {
-	if err := recordBranchOutcome(ctx, db.DB, key, outcome); err != nil {
+func finishBranchValidation(ctx context.Context, db statedb, gitDir, dest, key string, stack commitstack.Stack, outcome BranchOutcome) (BranchOutcome, error) {
+	if err := recordBranchOutcome(ctx, db.DB, key, stack, outcome); err != nil {
 		return outcome, fmt.Errorf("record branch validation: %w", err)
 	}
 	if outcome.State == "failed" {
-		if err := recordReproductions(ctx, db, gitDir, dest, key, outcome); err != nil {
+		if err := recordReproductions(ctx, db, gitDir, dest, key, stack, outcome); err != nil {
 			return outcome, err
 		}
 	}
@@ -192,7 +192,7 @@ func finishBranchValidation(ctx context.Context, db statedb, gitDir, dest, key s
 	return outcome, nil
 }
 
-func recordReproductions(ctx context.Context, db statedb, gitDir, dest, key string, outcome BranchOutcome) error {
+func recordReproductions(ctx context.Context, db statedb, gitDir, dest, key string, stack commitstack.Stack, outcome BranchOutcome) error {
 	if outcome.Evidence == nil {
 		return nil
 	}
@@ -202,7 +202,7 @@ func recordReproductions(ctx context.Context, db statedb, gitDir, dest, key stri
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := recordBranchOutcome(ctx, db.DB, key, outcome); err != nil {
+	if err := recordBranchOutcome(ctx, db.DB, key, stack, outcome); err != nil {
 		return fmt.Errorf("record isolated reproductions: %w", err)
 	}
 	return nil
@@ -218,7 +218,7 @@ func isCachedState(state string) bool {
 }
 
 func branchConfigKey(cfg config.Config) (string, error) {
-	input, err := json.Marshal(cfg)
+	input, err := json.Marshal(struct{ Command []string }{Command: cfg.Command})
 	if err != nil {
 		return "", err
 	}
