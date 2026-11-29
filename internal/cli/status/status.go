@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"slices"
 	"strings"
@@ -37,12 +38,15 @@ The design language is centralized in internal/ui/theme.go and uses
 semantic colors for every state (passed/failed/pending/running/error, verified/rejected/bypassed).
 The TUI auto-refreshes every 250ms (configurable with --interval) so that
 validation states transition pending → running → passed/failed without restart.
-Status starts the daemon automatically if it is not already running;
-use --no-start to disable auto-start (--simple and --json imply --no-start).
+Status runs the daemon in-process when attached to a terminal and no daemon
+is already running, so quitting status also stops the daemon; use --no-start
+to disable auto-start (--simple and --json imply --no-start).
 In the TUI, select a commit and press <enter> to see its feedback in a pop-over
 (scroll with ↑/↓, esc/enter to close). Press r on a failed commit to reset its
 validation to pending for retry.
-Press q to quit or Q to quit and stop the daemon.
+When running the daemon in-process, press p to pause or resume scheduling and
+s to stop a running validation.
+Press q to quit (or Q to quit and stop an external daemon).
 `,
 		Args: cobra.NoArgs,
 		RunE: run,
@@ -66,10 +70,6 @@ func run(cmd *cobra.Command, _ []string) error {
 	daemonState, branch, verification, err := collectStatus(cmd, repo)
 	if err != nil {
 		return err
-	}
-
-	if shouldAutoStart(daemonState.Running, noStart, simpleFlag, jsonFlag) {
-		daemonState = ensureDaemon(cmd, repo)
 	}
 
 	if jsonFlag {
@@ -99,7 +99,7 @@ func run(cmd *cobra.Command, _ []string) error {
 		// Interactive path - requires Bubble Tea.
 		theme := ui.Default()
 		// Allow bubbletea to update theme on BackgroundColorMsg.
-		return runInteractive(cmd, repo, branch, verification, daemonState, triggers, theme, interval)
+		return runInteractive(cmd, repo, branch, verification, daemonState, triggers, theme, interval, noStart)
 	}
 
 	// Non-TTY auto plain - but still with improved header/summary (plain theme).
@@ -128,17 +128,11 @@ func validationTriggers(repoPath string) string {
 
 func shouldUseInteractive(a, b bool) bool { return isTruthy(a) || isTruthy(b) }
 func isTruthy(b bool) bool                { return b }
-func shouldAutoStart(running, noStart, simple, asJSON bool) bool {
+func shouldStartInProcess(running, noStart bool) bool {
 	if running {
 		return false
 	}
-	if noStart {
-		return false
-	}
-	if simple {
-		return false
-	}
-	return !asJSON
+	return !noStart
 }
 
 func collectStatus(cmd *cobra.Command, repo string) (daemon.State, auditor.BranchResult, verifier.BranchResult, error) {
@@ -158,26 +152,22 @@ func collectStatus(cmd *cobra.Command, repo string) (daemon.State, auditor.Branc
 	return daemonState, branch, verification, nil
 }
 
-// ensureDaemon starts the supervised daemon if it is not already running.
-// It returns the new daemon state for display. "already running" races are
-// treated as success; other failures are logged to stderr and the caller
-// continues to render a status snapshot.
-func ensureDaemon(cmd *cobra.Command, repo string) daemon.State {
-	if _, err := daemon.Start(cmd.Context(), repo); err != nil {
-		if errors.Is(err, daemon.ErrAlreadyRunning) || strings.Contains(err.Error(), "already running") {
-			if updated, checkErr := daemon.Status(repo); checkErr == nil {
-				return updated
-			}
-			return daemon.State{Running: true}
-		}
-		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "tillit status: start daemon: %v\n", err)
-		// Re-check: start may have partially succeeded.
-		if updated, checkErr := daemon.Status(repo); checkErr == nil {
-			return updated
-		}
-		return daemon.State{}
+func startInProcessDaemon(cmd *cobra.Command, repo string) (*daemon.Controller, daemon.State) {
+	ctrl, err := daemon.StartInProcess(cmd.Context(), repo)
+	if err == nil {
+		return ctrl, daemon.State{Running: true}
 	}
-	return daemon.State{Running: true}
+	if errors.Is(err, daemon.ErrAlreadyRunning) {
+		if updated, checkErr := daemon.Status(repo); checkErr == nil {
+			return nil, updated
+		}
+		return nil, daemon.State{Running: true}
+	}
+	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "tillit status: start daemon: %v\n", err)
+	if updated, checkErr := daemon.Status(repo); checkErr == nil {
+		return nil, updated
+	}
+	return nil, daemon.State{}
 }
 
 func isTerminal(w io.Writer) bool {
@@ -187,38 +177,55 @@ func isTerminal(w io.Writer) bool {
 	return false
 }
 
-func runInteractive(cmd *cobra.Command, repo string, branch auditor.BranchResult, verification verifier.BranchResult, daemonState daemon.State, triggers string, theme ui.Theme, interval time.Duration) error {
+func runInteractive(cmd *cobra.Command, repo string, branch auditor.BranchResult, verification verifier.BranchResult, daemonState daemon.State, triggers string, theme ui.Theme, interval time.Duration, noStart bool) error {
+	var ctrl *daemon.Controller
+	if shouldStartInProcess(daemonState.Running, noStart) {
+		ctrl, daemonState = startInProcessDaemon(cmd, repo)
+	}
+	if ctrl != nil {
+		prevLogger := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(ctrl.LogWriter(), nil)))
+		defer slog.SetDefault(prevLogger)
+		defer ctrl.Close()
+	}
+
 	m := NewModelWithRepo(branch, verification, daemonState, theme, repo, interval)
 	m.triggers = triggers
+	if ctrl != nil {
+		m.setController(ctrl)
+	}
 
 	// Bubble Tea v2: View sets AltScreen declaratively.
-	// We supply output/input from cobra so tests can capture.
+	// We supply output/input and context from cobra so OS signals and tests stop cleanly.
 	out := cmd.OutOrStdout()
 	in := cmd.InOrStdin()
 
 	p := tea.NewProgram(m,
+		tea.WithContext(cmd.Context()),
 		tea.WithOutput(out),
 		tea.WithInput(in),
-		// Ensure we handle resize automatically.
 	)
 	finalModel, err := p.Run()
 	if err != nil {
+		if cmd.Context().Err() != nil {
+			return nil
+		}
 		// If Bubble Tea cannot start (e.g., non-TTY piped), fall back to
 		// the lipgloss table rendering so the user still gets a
 		// well-designed output.
-		// Best-effort fallback: render color version.
-		// Use string writer fallback.
-		// Return error only if fallback also fails.
-		fallbackTheme := theme
-		if err != nil {
-			// Try static color fallback.
-			if fbErr := renderColor(out, branch, verification, daemonState, triggers, fallbackTheme); fbErr != nil {
-				return fmt.Errorf("run TUI and fallback: %w; %v", err, fbErr)
-			}
-			return nil
+		if fbErr := renderColor(out, branch, verification, daemonState, triggers, theme); fbErr != nil {
+			return fmt.Errorf("run TUI and fallback: %w; %v", err, fbErr)
 		}
+		return nil
 	}
-	if !finalModel.(model).stopDaemon {
+	if ctrl != nil {
+		return nil
+	}
+	return stopExternalDaemon(cmd, repo, finalModel.(model))
+}
+
+func stopExternalDaemon(cmd *cobra.Command, repo string, final model) error {
+	if !final.stopDaemon {
 		return nil
 	}
 	running, err := daemon.Running(repo)

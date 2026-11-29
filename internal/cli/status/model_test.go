@@ -178,7 +178,7 @@ func TestHeaderLayout(t *testing.T) {
 
 	require.Equal(t, 1, metaIdx, "expected branch metadata on the second line")
 	require.NotEqual(t, -1, validIdx, "expected validation summary line")
-	assert.Equal(t, "Tillit ● running", strings.TrimSpace(lines[0]))
+	assert.Equal(t, "Tillit ▶ running", strings.TrimSpace(lines[0]))
 	assert.Equal(t, "Triggers: code, commits   Branch: feature   Head: aaaaaaa   Base: 0000000", strings.TrimSpace(lines[metaIdx]))
 	assert.Equal(t, strings.Index(lines[metaIdx], "Triggers:"), strings.Index(lines[0], "Tillit"), "Tillit title should align with Triggers")
 	assert.Equal(t, metaIdx+2, validIdx, "expected blank line between metadata line and summaries")
@@ -243,7 +243,7 @@ func TestViewShowsDaemonNeedsRestart(t *testing.T) {
 	assert.NotContains(t, stripANSI(synced.View().Content), "(needs restart)")
 
 	stale := NewModelWithRepo(branch, verification, daemon.State{Running: true, NeedsRestart: true}, ui.New(true, true), "/tmp/repo", 250*time.Millisecond)
-	assert.Contains(t, stripANSI(stale.View().Content), "● running (needs restart)")
+	assert.Contains(t, stripANSI(stale.View().Content), "▶ running (needs restart)")
 }
 
 func setupFailedRepo(t *testing.T) (string, auditor.BranchResult) {
@@ -353,4 +353,53 @@ func TestRetryKeyWorksFromDetailPopover(t *testing.T) {
 	assert.Contains(t, view, "1 passed, 0 failed, 1 pending")
 	assert.Contains(t, view, "○ pending")
 	assert.NotContains(t, view, "✗ failed")
+}
+
+type fakeController struct {
+	paused    bool
+	running   bool
+	stopCalls int
+}
+
+func (f *fakeController) Paused() bool { return f.paused }
+
+func (f *fakeController) StopValidation() bool {
+	if !f.running {
+		return false
+	}
+	f.stopCalls++
+	f.running = false
+	f.paused = true
+	return true
+}
+
+func (f *fakeController) TogglePause() bool {
+	f.paused = !f.paused
+	return f.paused
+}
+
+func TestModelPauseAndStopControls(t *testing.T) {
+	branch, verif := sampleStatusData()
+	theme := ui.New(false, true)
+	m := NewModel(branch, verif, daemon.State{Running: true}, theme)
+	ctrl := &fakeController{running: true}
+	m.setController(ctrl)
+
+	require.Contains(t, m.View().Content, "Tillit running")
+
+	next, _ := m.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
+	m = next.(model)
+	require.True(t, ctrl.paused)
+	require.Contains(t, m.View().Content, "Tillit paused")
+
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
+	m = next.(model)
+	require.False(t, ctrl.paused)
+	require.Contains(t, m.View().Content, "Tillit running")
+
+	next, _ = m.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
+	m = next.(model)
+	require.Equal(t, 1, ctrl.stopCalls)
+	require.True(t, ctrl.paused)
+	require.Contains(t, m.View().Content, "Tillit paused")
 }

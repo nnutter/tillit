@@ -30,6 +30,8 @@ type Theme struct {
 	BranchInfo lipgloss.Style
 	// DaemonRunning renders the running daemon badge.
 	DaemonRunning lipgloss.Style
+	// DaemonPaused renders the paused daemon badge.
+	DaemonPaused lipgloss.Style
 	// DaemonNeedsRestart renders the out-of-sync daemon suffix.
 	DaemonNeedsRestart lipgloss.Style
 	// DaemonStopped renders the stopped daemon badge.
@@ -103,7 +105,7 @@ func New(colorEnabled, hasDark bool) Theme {
 		SymVerified:          "✓",
 		SymRejected:          "✗",
 		SymBypassed:          "○",
-		SymRunning:           "●",
+		SymRunning:           "▶",
 		SymStopped:           "○",
 		SymSelected:          "▸",
 	}
@@ -115,6 +117,7 @@ func New(colorEnabled, hasDark bool) Theme {
 		t.Subtitle = lipgloss.NewStyle()
 		t.BranchInfo = lipgloss.NewStyle()
 		t.DaemonRunning = lipgloss.NewStyle()
+		t.DaemonPaused = lipgloss.NewStyle()
 		t.DaemonNeedsRestart = lipgloss.NewStyle()
 		t.DaemonStopped = lipgloss.NewStyle()
 		t.SummaryLabel = lipgloss.NewStyle()
@@ -169,6 +172,10 @@ func New(colorEnabled, hasDark bool) Theme {
 	t.DaemonRunning = lipgloss.NewStyle().
 		Bold(true).
 		Foreground(cSuccess)
+
+	t.DaemonPaused = lipgloss.NewStyle().
+		Bold(true).
+		Foreground(cWarning)
 
 	t.DaemonNeedsRestart = lipgloss.NewStyle().
 		Foreground(cWarning)
@@ -277,6 +284,14 @@ func (t Theme) DaemonBadge(running, needsRestart bool) string {
 		badge += " " + t.DaemonNeedsRestart.Render("(needs restart)")
 	}
 	return badge
+}
+
+// DaemonPausedBadge renders the paused state for an in-process daemon.
+func (t Theme) DaemonPausedBadge() string {
+	if !t.ColorEnabled {
+		return "paused"
+	}
+	return t.DaemonPaused.Render("‖ paused")
 }
 
 // SectionTitle renders a section heading.

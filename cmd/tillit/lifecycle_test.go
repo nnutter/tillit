@@ -222,6 +222,69 @@ func TestStopKillStopsValidationDescendants(t *testing.T) {
 	}, 5*time.Second, 20*time.Millisecond)
 }
 
+func TestStatusInProcessDaemonStopsChildOnSIGTERM(t *testing.T) {
+	gittest.WithSetenvEnviron(t)
+	bin := filepath.Join(t.TempDir(), "tillit")
+	build := exec.CommandContext(t.Context(), "go", "build", "-buildvcs=false", "-o", bin, ".")
+	buildOut, err := build.CombinedOutput()
+	require.NoError(t, err, "%s", buildOut)
+	home := t.TempDir()
+	env := cleanTestEnv(home)
+	repo := newLifecycleRepo(t, env)
+	marker := filepath.Join(repo, "status-child.pid")
+	script := fmt.Sprintf("trap '' INT TERM; echo $$ > %s; exec sleep 60", marker)
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".tillit", "config.json"), []byte(fmt.Sprintf(`{"validate":{"command":[%q,"-c",%q]}}`, "/bin/sh", script)), 0o644))
+	commit := exec.CommandContext(t.Context(), "git", "commit", "-am", "stubborn validation")
+	commit.Dir, commit.Env = repo, env
+	out, err := commit.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+
+	inR, inW, err := os.Pipe()
+	require.NoError(t, err)
+	defer func() { _ = inR.Close(); _ = inW.Close() }()
+
+	statusCmd := exec.CommandContext(t.Context(), bin, "status", "--interactive")
+	statusCmd.Dir = repo
+	statusCmd.Env = env
+	statusCmd.Stdin = inR
+	require.NoError(t, statusCmd.Start())
+	t.Cleanup(func() { _ = statusCmd.Process.Kill() })
+	done := make(chan error, 1)
+	go func() { done <- statusCmd.Wait() }()
+
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(marker)
+		return err == nil
+	}, 10*time.Second, 20*time.Millisecond)
+
+	running, err := daemon.Running(repo)
+	require.NoError(t, err)
+	require.True(t, running)
+
+	pidText, err := os.ReadFile(marker)
+	require.NoError(t, err)
+	childPID, err := strconv.Atoi(strings.TrimSpace(string(pidText)))
+	require.NoError(t, err)
+
+	require.NoError(t, statusCmd.Process.Signal(syscall.SIGTERM))
+
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		require.FailNow(t, "tillit status did not exit after SIGTERM")
+	}
+
+	require.Eventually(t, func() bool {
+		err := syscall.Kill(childPID, 0)
+		return errors.Is(err, syscall.ESRCH)
+	}, 5*time.Second, 20*time.Millisecond)
+
+	running, err = daemon.Running(repo)
+	require.NoError(t, err)
+	require.False(t, running)
+}
+
 func cleanTestEnv(home string) []string {
 	var env []string
 	for _, entry := range os.Environ() {

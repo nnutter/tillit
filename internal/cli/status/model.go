@@ -29,6 +29,8 @@ type KeyMap struct {
 	Bottom      key.Binding
 	Detail      key.Binding
 	Retry       key.Binding
+	Pause       key.Binding
+	Stop        key.Binding
 	Quit        key.Binding
 	QuitAndStop key.Binding
 	Help        key.Binding
@@ -38,13 +40,13 @@ type KeyMap struct {
 func (k KeyMap) FullHelp() [][]key.Binding {
 	return [][]key.Binding{
 		{k.Up, k.Down, k.PageUp, k.PageDown, k.Top, k.Bottom},
-		{k.Detail, k.Retry, k.Help, k.Quit, k.ForceQuit},
-		{k.QuitAndStop},
+		{k.Detail, k.Retry, k.Pause, k.Stop, k.Help},
+		{k.Quit, k.QuitAndStop, k.ForceQuit},
 	}
 }
 
 func (k KeyMap) ShortHelp() []key.Binding {
-	return []key.Binding{k.Up, k.Down, k.Detail, k.Retry, k.Help}
+	return []key.Binding{k.Up, k.Down, k.Detail, k.Retry, k.Pause, k.Stop, k.Help}
 }
 
 func defaultKeyMap() KeyMap {
@@ -81,6 +83,16 @@ func defaultKeyMap() KeyMap {
 			key.WithKeys("r"),
 			key.WithHelp("r", "retry"),
 		),
+		Pause: key.NewBinding(
+			key.WithKeys("p"),
+			key.WithHelp("p", "pause/resume"),
+			key.WithDisabled(),
+		),
+		Stop: key.NewBinding(
+			key.WithKeys("s"),
+			key.WithHelp("s", "stop validation"),
+			key.WithDisabled(),
+		),
 		Quit: key.NewBinding(
 			key.WithKeys("q", "esc"),
 			key.WithHelp("q", "quit"),
@@ -100,6 +112,12 @@ func defaultKeyMap() KeyMap {
 	}
 }
 
+type daemonController interface {
+	Paused() bool
+	TogglePause() bool
+	StopValidation() bool
+}
+
 // model is the Bubble Tea model for `tillit status`.
 // It periodically refreshes from the daemon so that pending/running states
 // transition to passed/failed without manual restart.
@@ -114,6 +132,8 @@ type model struct {
 	interval   time.Duration
 	fetchErr   error
 	stopDaemon bool
+	controller daemonController
+	paused     bool
 
 	width  int
 	height int
@@ -129,6 +149,175 @@ type model struct {
 	detailViewport viewport.Model
 	detailLoading  bool
 	pendingG       bool // for vim-style gg
+}
+
+func (m model) Init() tea.Cmd {
+	if m.repo == "" {
+		return nil
+	}
+	return m.refreshCmd()
+}
+
+func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case refreshMsg:
+		return updateRefreshMsg(&m, msg)
+	case feedbackMsg:
+		return updateFeedbackMsg(&m, msg)
+	case retryMsg:
+		return updateRetryMsg(&m, msg)
+	case tea.WindowSizeMsg:
+		return updateWindowSizeMsg(&m, msg)
+	case tea.BackgroundColorMsg:
+		return updateBackgroundMsg(&m, msg)
+	case tea.KeyPressMsg:
+		return updateKeyMsg(&m, msg)
+	default:
+		return updateOtherMsg(&m, msg)
+	}
+}
+
+func (m model) View() tea.View {
+	var b strings.Builder
+
+	b.WriteString(statusTitle(m.daemon, m.paused, m.theme))
+	b.WriteByte('\n')
+	b.WriteString(styledStatusMetadata(m.triggers, m.branch.Snapshot, m.theme))
+	b.WriteString("\n\n")
+
+	b.WriteString(buildSummary(m.branch, m.verification, m.theme))
+	b.WriteString("\n\n")
+
+	// Table.
+	b.WriteString(m.table.View())
+	b.WriteString(identityWarning(m.branch))
+	b.WriteString("\n\n")
+
+	// Help footer.
+	b.WriteString(m.help.View(m.keys))
+	if m.fetchErr != nil {
+		b.WriteString("\n")
+		b.WriteString(m.theme.Help.Render(fmt.Sprintf("refresh error: %v", m.fetchErr)))
+	}
+
+	// Apply document padding.
+	content := b.String()
+	if m.theme.ColorEnabled {
+		content = m.theme.Document.PaddingTop(0).Render(content)
+	}
+
+	// Overlay the feedback pop-over when a commit is selected.
+	if m.showDetail {
+		overlay := m.renderDetail()
+		if overlay != "" {
+			content = overlayWith(content, overlay, m.width, m.height)
+		}
+	}
+
+	v := tea.NewView(content)
+	v.AltScreen = true
+	v.WindowTitle = "Tillit"
+	return v
+}
+
+func (m *model) rebuildTableLocked() {
+	cols, rows := buildTableData(m.branch, m.verification, m.theme, m.table.Cursor(), m.tableWidth())
+	m.table.SetColumns(cols)
+	m.table.SetRows(rows)
+}
+
+func (m model) refreshCmd() tea.Cmd {
+	if m.repo == "" {
+		return nil
+	}
+	repo := m.repo
+	interval := m.interval
+	return tea.Tick(interval, func(_ time.Time) tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return fetchStatusMsg(ctx, repo)
+	})
+}
+
+func (m model) renderDetail() string {
+	// Title for the pop-over.
+	outcome := m.detailOutcome
+	// Fall back to the branch outcome if feedback not yet loaded.
+	if outcome.Hash == "" && isDetailHashNonEmpty(&m) {
+		for _, o := range m.branch.Outcomes {
+			if o.Hash == m.detailHash {
+				outcome = o
+				break
+			}
+		}
+	}
+	title := fmt.Sprintf("Feedback — %s  %s", ui.ShortHash(outcome.Hash), outcome.Subject)
+	if m.detailLoading {
+		title += "  (loading…)"
+	}
+
+	// Build the pop-over body with a scrollable viewport.
+	inner := strings.Builder{}
+	inner.WriteString(m.theme.DetailTitle.Render(title))
+	inner.WriteString("\n")
+	if m.detailLoading {
+		inner.WriteString(m.detailViewport.View())
+	} else {
+		inner.WriteString(m.detailViewport.View())
+	}
+	inner.WriteString("\n")
+	inner.WriteString(m.theme.DetailFooter.Render(detailFooter(outcome.State, m.theme.ColorEnabled)))
+
+	body := inner.String()
+	if m.theme.ColorEnabled {
+		body = m.theme.DetailBorder.Render(body)
+		// Also render with a faint background dim via lipgloss?
+	}
+	return body
+}
+
+func (m *model) setController(ctrl daemonController) {
+	m.controller = ctrl
+	if ctrl == nil {
+		return
+	}
+	m.paused = ctrl.Paused()
+	m.keys.Pause.SetEnabled(true)
+	m.keys.Stop.SetEnabled(true)
+	m.keys.QuitAndStop.SetEnabled(false)
+}
+
+func (m *model) syncSelectionIndicator() {
+	if len(m.branch.Outcomes) == 0 {
+		return
+	}
+	rows := m.table.Rows()
+	cursor := m.table.Cursor()
+	changed := false
+	for i := range rows {
+		if len(rows[i]) == 0 {
+			continue
+		}
+		want := " "
+		if i == cursor {
+			want = m.theme.SymSelected
+		}
+		if rows[i][0] == want {
+			continue
+		}
+		rows[i][0] = want
+		changed = true
+	}
+	if changed {
+		m.table.UpdateViewport()
+	}
+}
+
+func (m model) tableWidth() int {
+	if m.width <= 0 {
+		return defaultTableWidth
+	}
+	return max(40, m.width-4)
 }
 
 type refreshMsg struct {
@@ -406,164 +595,6 @@ func overlayWith(base, overlay string, width, height int) string {
 	)
 }
 
-func (m model) Init() tea.Cmd {
-	if m.repo == "" {
-		return nil
-	}
-	return m.refreshCmd()
-}
-
-func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	switch msg := msg.(type) {
-	case refreshMsg:
-		return updateRefreshMsg(&m, msg)
-	case feedbackMsg:
-		return updateFeedbackMsg(&m, msg)
-	case retryMsg:
-		return updateRetryMsg(&m, msg)
-	case tea.WindowSizeMsg:
-		return updateWindowSizeMsg(&m, msg)
-	case tea.BackgroundColorMsg:
-		return updateBackgroundMsg(&m, msg)
-	case tea.KeyPressMsg:
-		return updateKeyMsg(&m, msg)
-	default:
-		return updateOtherMsg(&m, msg)
-	}
-}
-
-func (m model) View() tea.View {
-	var b strings.Builder
-
-	b.WriteString(statusTitle(m.daemon, m.theme))
-	b.WriteByte('\n')
-	b.WriteString(styledStatusMetadata(m.triggers, m.branch.Snapshot, m.theme))
-	b.WriteString("\n\n")
-
-	b.WriteString(buildSummary(m.branch, m.verification, m.theme))
-	b.WriteString("\n\n")
-
-	// Table.
-	b.WriteString(m.table.View())
-	b.WriteString(identityWarning(m.branch))
-	b.WriteString("\n\n")
-
-	// Help footer.
-	b.WriteString(m.help.View(m.keys))
-	if m.fetchErr != nil {
-		b.WriteString("\n")
-		b.WriteString(m.theme.Help.Render(fmt.Sprintf("refresh error: %v", m.fetchErr)))
-	}
-
-	// Apply document padding.
-	content := b.String()
-	if m.theme.ColorEnabled {
-		content = m.theme.Document.PaddingTop(0).Render(content)
-	}
-
-	// Overlay the feedback pop-over when a commit is selected.
-	if m.showDetail {
-		overlay := m.renderDetail()
-		if overlay != "" {
-			content = overlayWith(content, overlay, m.width, m.height)
-		}
-	}
-
-	v := tea.NewView(content)
-	v.AltScreen = true
-	v.WindowTitle = "Tillit"
-	return v
-}
-
-func (m *model) rebuildTableLocked() {
-	cols, rows := buildTableData(m.branch, m.verification, m.theme, m.table.Cursor(), m.tableWidth())
-	m.table.SetColumns(cols)
-	m.table.SetRows(rows)
-}
-
-func (m model) refreshCmd() tea.Cmd {
-	if m.repo == "" {
-		return nil
-	}
-	repo := m.repo
-	interval := m.interval
-	return tea.Tick(interval, func(_ time.Time) tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		return fetchStatusMsg(ctx, repo)
-	})
-}
-
-func (m model) renderDetail() string {
-	// Title for the pop-over.
-	outcome := m.detailOutcome
-	// Fall back to the branch outcome if feedback not yet loaded.
-	if outcome.Hash == "" && isDetailHashNonEmpty(&m) {
-		for _, o := range m.branch.Outcomes {
-			if o.Hash == m.detailHash {
-				outcome = o
-				break
-			}
-		}
-	}
-	title := fmt.Sprintf("Feedback — %s  %s", ui.ShortHash(outcome.Hash), outcome.Subject)
-	if m.detailLoading {
-		title += "  (loading…)"
-	}
-
-	// Build the pop-over body with a scrollable viewport.
-	inner := strings.Builder{}
-	inner.WriteString(m.theme.DetailTitle.Render(title))
-	inner.WriteString("\n")
-	if m.detailLoading {
-		inner.WriteString(m.detailViewport.View())
-	} else {
-		inner.WriteString(m.detailViewport.View())
-	}
-	inner.WriteString("\n")
-	inner.WriteString(m.theme.DetailFooter.Render(detailFooter(outcome.State, m.theme.ColorEnabled)))
-
-	body := inner.String()
-	if m.theme.ColorEnabled {
-		body = m.theme.DetailBorder.Render(body)
-		// Also render with a faint background dim via lipgloss?
-	}
-	return body
-}
-
-func (m *model) syncSelectionIndicator() {
-	if len(m.branch.Outcomes) == 0 {
-		return
-	}
-	rows := m.table.Rows()
-	cursor := m.table.Cursor()
-	changed := false
-	for i := range rows {
-		if len(rows[i]) == 0 {
-			continue
-		}
-		want := " "
-		if i == cursor {
-			want = m.theme.SymSelected
-		}
-		if rows[i][0] == want {
-			continue
-		}
-		rows[i][0] = want
-		changed = true
-	}
-	if changed {
-		m.table.UpdateViewport()
-	}
-}
-
-func (m model) tableWidth() int {
-	if m.width <= 0 {
-		return defaultTableWidth
-	}
-	return max(40, m.width-4)
-}
-
 func detailFooter(state string, colorEnabled bool) string {
 	sep := "  "
 	footer := "gg/G top/bottom  ^b/^f page  up/down scroll  esc to close"
@@ -692,6 +723,10 @@ func updateKeyMsg(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return openDetail(m)
 	case key.Matches(msg, m.keys.Retry):
 		return retrySelected(m)
+	case key.Matches(msg, m.keys.Pause):
+		return togglePause(m)
+	case key.Matches(msg, m.keys.Stop):
+		return stopValidation(m)
 	}
 	var cmd tea.Cmd
 	m.table, cmd = m.table.Update(msg)
@@ -736,6 +771,25 @@ func updateDetailKey(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	m.detailViewport, cmd = m.detailViewport.Update(msg)
 	return *m, cmd
+}
+
+func togglePause(m *model) (tea.Model, tea.Cmd) {
+	if m.controller == nil {
+		return *m, nil
+	}
+	m.paused = m.controller.TogglePause()
+	return *m, nil
+}
+
+func stopValidation(m *model) (tea.Model, tea.Cmd) {
+	if m.controller == nil {
+		return *m, nil
+	}
+	if !m.controller.StopValidation() {
+		return *m, nil
+	}
+	m.paused = m.controller.Paused()
+	return *m, m.refreshCmd()
 }
 
 func openDetail(m *model) (tea.Model, tea.Cmd) {

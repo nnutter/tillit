@@ -23,7 +23,10 @@ func renderStatic(w io.Writer, branch auditor.BranchResult, verification verifie
 	return renderPlain(w, branch, verification, daemonState, triggers, theme)
 }
 
-func statusTitle(daemonState daemon.State, theme ui.Theme) string {
+func statusTitle(daemonState daemon.State, paused bool, theme ui.Theme) string {
+	if paused {
+		return theme.Title.Render("Tillit") + " " + theme.DaemonPausedBadge()
+	}
 	return theme.Title.Render("Tillit") + " " + theme.DaemonBadge(daemonState.Running, daemonState.NeedsRestart)
 }
 
@@ -46,7 +49,7 @@ func styledStatusMetadata(triggers string, snapshot commitstack.Snapshot, theme 
 func renderPlain(w io.Writer, branch auditor.BranchResult, verification verifier.BranchResult, daemonState daemon.State, triggers string, theme ui.Theme) error {
 	var b strings.Builder
 
-	b.WriteString(statusTitle(daemonState, theme))
+	b.WriteString(statusTitle(daemonState, false, theme))
 	b.WriteByte('\n')
 
 	b.WriteString(triggersLabel(triggers))
@@ -131,7 +134,7 @@ func plainVerification(out verifier.BranchOutcome) string {
 func renderColor(w io.Writer, branch auditor.BranchResult, verification verifier.BranchResult, daemonState daemon.State, triggers string, theme ui.Theme) error {
 	var b strings.Builder
 
-	b.WriteString(statusTitle(daemonState, theme))
+	b.WriteString(statusTitle(daemonState, false, theme))
 	b.WriteByte('\n')
 	b.WriteString(styledStatusMetadata(triggers, branch.Snapshot, theme))
 	b.WriteString("\n\n")
