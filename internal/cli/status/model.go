@@ -315,14 +315,19 @@ func tableStyles(theme ui.Theme) table.Styles {
 const (
 	defaultTableWidth = 80
 	minSubjectWidth   = 14
-	fixedColumnsWidth = 68 // Include two padding cells per column, including Subject.
+	fixedColumnsWidth = 60 // Include two padding cells per column, including Subject.
 )
 
 func buildTableData(branch auditor.BranchResult, verification verifier.BranchResult, theme ui.Theme, cursor, tableWidth int) ([]table.Column, []table.Row) {
-	subjectWidth := max(minSubjectWidth, tableWidth-fixedColumnsWidth)
+	ids := stackIDs(branch.Snapshot.Stacks)
+	idWidth := 7
+	for _, id := range ids {
+		idWidth = max(idWidth, len(id))
+	}
+	subjectWidth := max(minSubjectWidth, tableWidth-fixedColumnsWidth-idWidth)
 	cols := []table.Column{
 		{Title: "", Width: 1},
-		{Title: "Commit", Width: 8},
+		{Title: "ID", Width: idWidth},
 		{Title: "Validation", Width: 10},
 		{Title: "Verification", Width: 12},
 		{Title: "Change", Width: 7},
@@ -331,6 +336,10 @@ func buildTableData(branch auditor.BranchResult, verification verifier.BranchRes
 		{Title: "Commit Subject", Width: subjectWidth},
 	}
 
+	return cols, buildTableRows(branch, verification, theme, cursor, subjectWidth, ids)
+}
+
+func buildTableRows(branch auditor.BranchResult, verification verifier.BranchResult, theme ui.Theme, cursor, subjectWidth int, ids map[string]string) []table.Row {
 	byHash := make(map[string]verifier.BranchOutcome, len(verification.Outcomes))
 	for _, out := range verification.Outcomes {
 		byHash[out.Hash] = out
@@ -342,18 +351,18 @@ func buildTableData(branch auditor.BranchResult, verification verifier.BranchRes
 		if i == cursor {
 			indicator = theme.SymSelected
 		}
-		hash := ui.ShortHash(item.Hash)
+		id := idForTip(ids, item.Hash)
 		val := theme.ValidationBadge(item.State)
 		vOut := byHash[item.Hash]
 		verif := verificationBadge(vOut, theme)
 		subject := truncateSubject(item.Subject, subjectWidth)
 
-		rows = append(rows, table.Row{indicator, hash, val, verif, item.Identities.Change, item.Identities.Code, item.Identities.Commits, subject})
+		rows = append(rows, table.Row{indicator, id, val, verif, item.Identities.Change, item.Identities.Code, item.Identities.Commits, subject})
 	}
 	if len(rows) == 0 {
 		rows = []table.Row{{" ", "", "", "", "", "", "", "No commits selected for this branch"}}
 	}
-	return cols, rows
+	return rows
 }
 
 func verificationBadge(out verifier.BranchOutcome, theme ui.Theme) string {

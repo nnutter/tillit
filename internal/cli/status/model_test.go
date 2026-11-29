@@ -126,7 +126,7 @@ func TestSelectedRowShowsIndicatorWithoutIndenting(t *testing.T) {
 	}
 
 	view := m.View().Content
-	header := findLine(view, "Commit")
+	header := findLine(view, "ID")
 	row0 := findLine(view, "First commit")
 	row1 := findLine(view, "Second commit")
 	require.NotEmpty(t, header)
@@ -135,7 +135,7 @@ func TestSelectedRowShowsIndicatorWithoutIndenting(t *testing.T) {
 
 	assert.Contains(t, row0, "▸")
 	assert.NotContains(t, row1, "▸")
-	assert.Equal(t, colOf(header, "Commit"), colOf(row0, "aaaaaaa"), "selected row should align with header")
+	assert.Equal(t, colOf(header, "ID"), colOf(row0, "aaaaaaa"), "selected row should align with header")
 	assert.Equal(t, colOf(row0, "aaaaaaa"), colOf(row1, "bbbbbbb"), "selected and unselected rows should align")
 
 	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
@@ -206,11 +206,12 @@ func TestTableColumnOrderAndExpandedSubject(t *testing.T) {
 	}
 	require.NotEmpty(t, header)
 
-	commitPos := strings.Index(header, "Commit")
+	idPos := strings.Index(header, "ID")
 	validPos := strings.Index(header, "Validation")
 	verifPos := strings.Index(header, "Verification")
 	subjPos := strings.Index(header, "Commit Subject")
-	assert.Less(t, commitPos, validPos)
+	require.NotEqual(t, -1, idPos)
+	assert.Less(t, idPos, validPos)
 	assert.Less(t, validPos, verifPos)
 	assert.Less(t, verifPos, subjPos)
 	assert.Contains(t, plain, longSubject)
@@ -220,6 +221,22 @@ func TestTableColumnOrderAndExpandedSubject(t *testing.T) {
 	assert.Contains(t, plain, "current")
 	assert.Contains(t, plain, "stale")
 	assert.Contains(t, plain, "Warning: Change-Id is missing")
+}
+
+func TestTableShowsMostStableStackID(t *testing.T) {
+	branch, verification := sampleStatusData()
+	branch.Outcomes = append(branch.Outcomes, auditor.BranchOutcome{Hash: "ddddddd1111111", Subject: "Empty stack", State: "pending"})
+	branch.Snapshot.Stacks = []commitstack.Stack{
+		{Tip: branch.Outcomes[0].Hash, Key: branch.Outcomes[0].Hash, ChangeID: "I0123456789abcdef0123456789abcdef01234567", PatchHash: "v2:9876543210"},
+		{Tip: branch.Outcomes[1].Hash, Key: branch.Outcomes[1].Hash, PatchHash: "v2:fedcba9876543210"},
+		{Tip: branch.Outcomes[2].Hash, Key: "ccccccc1111111..ddddddd1111111"},
+	}
+	m := NewModel(branch, verification, daemon.State{}, ui.New(false, true))
+	view := stripANSI(m.View().Content)
+	assert.Contains(t, view, "I0123456")
+	assert.NotContains(t, view, "v2:9876543")
+	assert.Contains(t, view, "v2:fedcba9")
+	assert.Contains(t, view, "ccccccc..ddddddd")
 }
 
 func TestViewShowsDaemonNeedsRestart(t *testing.T) {

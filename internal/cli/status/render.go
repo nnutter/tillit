@@ -70,9 +70,10 @@ func renderPlain(w io.Writer, branch auditor.BranchResult, verification verifier
 	for _, out := range verification.Outcomes {
 		byHash[out.Hash] = out
 	}
+	ids := stackIDs(branch.Snapshot.Stacks)
 	for _, item := range branch.Outcomes {
 		verif := plainVerification(byHash[item.Hash])
-		line := fmt.Sprintf("%s %s %s", item.Hash, item.Subject, item.State)
+		line := fmt.Sprintf("%s %s %s", idForTip(ids, item.Hash), item.Subject, item.State)
 		if item.Error != "" {
 			line = fmt.Sprintf("%s: %s", line, item.Error)
 		}
@@ -198,6 +199,7 @@ type statusSummary struct {
 }
 
 type statusCommit struct {
+	ID string `json:"id"`
 	auditor.IdentityStatus
 	TestedTip    string             `json:"tested_tip,omitempty"`
 	Hash         string             `json:"commit"`
@@ -228,10 +230,12 @@ func renderJSON(w io.Writer, branch auditor.BranchResult, verification verifier.
 		byHash[out.Hash] = out
 	}
 
+	ids := stackIDs(branch.Snapshot.Stacks)
 	commits := make([]statusCommit, 0, len(branch.Outcomes))
 	for _, item := range branch.Outcomes {
 		commits = append(commits, statusCommit{
 			Hash:           item.Hash,
+			ID:             idForTip(ids, item.Hash),
 			IdentityStatus: item.Identities,
 			TestedTip:      item.TestedTip,
 			Subject:        item.Subject,

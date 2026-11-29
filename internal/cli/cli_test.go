@@ -41,8 +41,8 @@ func TestStatusShowsEveryBranchCommit(t *testing.T) {
 	require.NoError(t, err)
 	out := execute(t, dir, "status", "--simple")
 	require.Contains(t, out, "daemon: stopped")
-	require.Contains(t, out, first.String()+" first failure failed")
-	require.Contains(t, out, second.String()+" later pending pending")
+	require.Contains(t, out, first.String()[:7]+" first failure failed")
+	require.Contains(t, out, second.String()[:7]+" later pending pending")
 	require.Contains(t, out, "Change: — | Code: — | Commits: current | Warning: Change-Id is missing")
 	running, err := daemon.Running(dir)
 	require.NoError(t, err)
@@ -79,6 +79,7 @@ func TestStatusJSON(t *testing.T) {
 		Commits []struct {
 			auditor.IdentityStatus
 			TestedTip    string `json:"tested_tip"`
+			ID           string `json:"id"`
 			Commit       string `json:"commit"`
 			Subject      string `json:"subject"`
 			Validation   string `json:"validation"`
@@ -96,6 +97,7 @@ func TestStatusJSON(t *testing.T) {
 	require.Equal(t, 2, report.Summary.Verification["pending"])
 	require.Len(t, report.Commits, 2)
 	require.Equal(t, first.String(), report.Commits[0].Commit)
+	require.Equal(t, first.String()[:7], report.Commits[0].ID)
 	require.Equal(t, "failed", report.Commits[0].Validation)
 	require.Equal(t, first.String(), report.Commits[0].TestedTip)
 	require.Equal(t, auditor.IdentityStatus{Change: "—", Code: "—", Commits: "current", Warning: "Change-Id is missing"}, report.Commits[0].IdentityStatus)
@@ -154,7 +156,7 @@ func TestStatusReportsAutomaticBranchVerification(t *testing.T) {
 			wt, err := repo.Worktree()
 			require.NoError(t, err)
 			sig := &object.Signature{Name: "Test", Email: "test@example.com", When: time.Now()}
-			rename, err := wt.Commit("rename", &git.CommitOptions{Author: sig})
+			_, err = wt.Commit("rename", &git.CommitOptions{Author: sig})
 			require.NoError(t, err)
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "main.go"), []byte("package p\nfunc f() int { var z = 1; return z }\n"), 0o644))
 			_, err = wt.Add("main.go")
@@ -165,7 +167,7 @@ func TestStatusReportsAutomaticBranchVerification(t *testing.T) {
 			mixed, err := wt.Commit("other change", &git.CommitOptions{Author: sig})
 			require.NoError(t, err)
 			before := execute(t, dir, "status", "--no-start")
-			require.Contains(t, before, rename.String()+" rename")
+			require.Regexp(t, `v2:[a-f0-9]{7} rename `, before)
 			require.Contains(t, before, "verification: pending")
 			ctx, cancel := context.WithCancel(t.Context())
 			done := make(chan error, 1)
@@ -183,11 +185,11 @@ func TestStatusReportsAutomaticBranchVerification(t *testing.T) {
 			}
 			require.True(t, ok, "status: %s; error: %v", out, err)
 			out = execute(t, dir, "status", "--no-start")
-			require.Contains(t, out, mixed.String()+" other change")
+			require.Regexp(t, `v2:[a-f0-9]{7} other change `, out)
 			if configured {
 				require.Eventually(t, func() bool {
 					out = execute(t, dir, "status", "--no-start")
-					return strings.Contains(out, rename.String()+" rename failed")
+					return strings.Contains(out, " rename failed")
 				}, 10*time.Second, 100*time.Millisecond, "status: %s", out)
 			} else {
 				require.Contains(t, out, "validate command is not configured")
