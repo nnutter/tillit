@@ -1,0 +1,7 @@
+{
+  "name": "tillit-feedback",
+  "version": "0.1.0",
+  "description": "Surface Tillit validation failures in Codex.",
+  "license": "MIT",
+  "hooks": "./hooks/hooks.json"
+}

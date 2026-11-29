@@ -1,5 +1,5 @@
 ---
-name: tillit
+name: tillit-feedback
 description: Retrieve Tillit validation feedback for failed branch commits and resolve fixable failures with commit-stack fixup commits.
 ---
 

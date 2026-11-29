@@ -1,0 +1,7 @@
+name: tillit-feedback
+version: 0.1.0
+description: Surface Tillit validation failures in Hermes.
+license: MIT
+requires_hermes: ">=0.23.5"
+provides_hooks:
+  - pre_llm_call
