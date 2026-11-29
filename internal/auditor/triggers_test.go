@@ -21,7 +21,9 @@ func TestValidationTriggersSelectCompletedRuns(t *testing.T) {
 		changeCommand bool
 		reuse         bool
 	}{
-		{name: "default runs for a message rewrite", changeID: true},
+		{name: "default matches across a message rewrite", changeID: true, reuse: true},
+		{name: "default runs for a patch edit", changeID: true, editPatch: true},
+		{name: "commits runs for a message rewrite", triggers: []string{"commits"}, changeID: true},
 		{name: "change ignores a patch edit", triggers: []string{"change"}, changeID: true, editPatch: true, reuse: true},
 		{name: "code matches across a message rewrite", triggers: []string{"code"}, reuse: true},
 		{name: "code runs for a patch edit", triggers: []string{"code"}, editPatch: true},
@@ -94,7 +96,7 @@ func checkRewriteIdentities(t *testing.T, hasChange, editPatch, changedCommand b
 func TestValidationUsesNewestMatchingRun(t *testing.T) {
 	dir := validationRepo(t)
 	log := filepath.Join(t.TempDir(), "log")
-	writeTriggerConfig(t, dir, log, "", nil)
+	writeTriggerConfig(t, dir, log, "", []string{"commits"})
 	runGit(t, dir, "commit", "--allow-empty", "-m", stackMessage("first", true))
 	first := validateOne(t, dir)
 	runGit(t, dir, "commit", "--amend", "--allow-empty", "-m", stackMessage("second", true))

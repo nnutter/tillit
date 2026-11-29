@@ -79,7 +79,7 @@ func configText(t *testing.T, gitDir string, scope config.Scope) string {
 func TestTriggersReplaceAcrossLayersAndPreserveCommands(t *testing.T) {
 	gitDir := tempGitDir(t)
 	cfg := load(t, gitDir)
-	require.Equal(t, []config.Trigger{config.TriggerChange, config.TriggerCode, config.TriggerCommits}, cfg.Triggers)
+	require.Equal(t, []config.Trigger{config.TriggerChange, config.TriggerCode}, cfg.Triggers)
 	require.NoError(t, config.Set(gitDir, config.ScopeGlobal, "validate.triggers", []string{"change"}))
 	require.NoError(t, config.Set(gitDir, config.ScopeWorktree, "validate.command", []string{"echo", "check"}))
 	require.NoError(t, config.Set(gitDir, config.ScopeWorktree, "validate.triggers", []string{"code"}))

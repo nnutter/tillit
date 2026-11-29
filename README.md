@@ -22,7 +22,7 @@ Run `tillit stop` to stop the daemon in either mode.
 The daemon selects commits using the branch's upstream or the default branch's fork point.
 Validation runs a configured command in a separate detached Git worktree.
 Tillit reuses the latest pass or failure for the same command when the stack identities selected by `validate.triggers` match.
-The default checks the Change-Id, patch, and commit range.
+The default checks the Change-Id and patch.
 Set `validate.triggers` to a nonempty list of `change`, `code`, and `commits` to choose which identities to check.
 The daemon retries infrastructure errors.
 `feedback` reports cached failures and command output without rerunning checks.

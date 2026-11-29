@@ -19,8 +19,8 @@ const (
 	TriggerCommits Trigger = "commits"
 )
 
-func allTriggers() []Trigger {
-	return []Trigger{TriggerChange, TriggerCode, TriggerCommits}
+func defaultTriggers() []Trigger {
+	return []Trigger{TriggerChange, TriggerCode}
 }
 
 func checkTriggerList(values *[]string) error {
