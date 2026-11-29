@@ -12,6 +12,8 @@ import (
 	"github.com/nnutter/commitstack"
 )
 
+const singleFileChangeRequired = "commit must modify exactly one file"
+
 type treeEntry struct {
 	mode   string
 	object string
@@ -128,7 +130,7 @@ func eligibleChange(before, after map[string]treeEntry) (string, string) {
 		}
 	}
 	if count != 1 {
-		return "", "commit must modify exactly one file"
+		return "", singleFileChangeRequired
 	}
 	if !regularGoChange(changed, before, after) {
 		return "", "change must modify one regular Go file without changing its mode"

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -13,19 +14,7 @@ import (
 )
 
 func TestBranchVerificationRetriesReportedError(t *testing.T) {
-	repo := t.TempDir()
-	gitTest(t, repo, "init", "-q")
-	writeTestFile(t, repo, "a.go", "package p\nfunc f() int { var x = 1; return x }\n")
-	gitTest(t, repo, "add", ".")
-	gitTest(t, repo, "commit", "-qm", "base")
-	gitTest(t, repo, "branch", "base")
-	gitTest(t, repo, "config", "push.default", "current")
-	branch := gitTest(t, repo, "branch", "--show-current")
-	gitTest(t, repo, "config", "branch."+branch+".remote", ".")
-	gitTest(t, repo, "config", "branch."+branch+".merge", "refs/heads/base")
-	writeTestFile(t, repo, "a.go", "package p\nfunc f() int { var value = 1; return value }\n")
-	gitTest(t, repo, "add", ".")
-	gitTest(t, repo, "commit", "-qm", "rename")
+	repo := verificationBranch(t, "")
 	// Warm the stack patch cache so only verification needs the hidden blob.
 	_, err := verifier.ReportBranch(t.Context(), repo)
 	require.NoError(t, err)
@@ -54,22 +43,11 @@ func TestBranchVerificationRetriesReportedError(t *testing.T) {
 }
 
 func TestBranchVerificationPersistence(t *testing.T) {
-	repo := t.TempDir()
-	gitTest(t, repo, "init", "-q")
-	writeTestFile(t, repo, "a.go", "package p\nfunc f() int { var x = 1; return x }\n")
-	gitTest(t, repo, "add", ".")
-	gitTest(t, repo, "commit", "-qm", "base")
-	gitTest(t, repo, "branch", "base")
-	gitTest(t, repo, "config", "push.default", "current")
-	branch := gitTest(t, repo, "branch", "--show-current")
-	gitTest(t, repo, "config", "branch."+branch+".remote", ".")
-	gitTest(t, repo, "config", "branch."+branch+".merge", "refs/heads/base")
-	writeTestFile(t, repo, "a.go", "package p\nfunc f() int { var value = 1; return value }\n")
-	gitTest(t, repo, "add", ".")
-	gitTest(t, repo, "commit", "-qm", "rename")
+	repo := verificationBranch(t, "")
 	writeTestFile(t, repo, "note", "change")
 	gitTest(t, repo, "add", ".")
 	gitTest(t, repo, "commit", "-qm", "bypassed")
+	tip := gitTest(t, repo, "rev-parse", "HEAD^")
 	path := filepath.Join(repo, ".git", "tillit", "state.db")
 	before, err := verifier.ReportBranch(t.Context(), repo)
 	require.NoError(t, err)
@@ -83,7 +61,18 @@ func TestBranchVerificationPersistence(t *testing.T) {
 	require.NoError(t, err)
 	_, err = legacy.ExecContext(t.Context(), `CREATE TABLE verification (commit_hash TEXT NOT NULL, patch_id TEXT NOT NULL, change_id TEXT NOT NULL, passed INTEGER NOT NULL, created TEXT NOT NULL); INSERT INTO verification VALUES ('legacy', '', '', 1, 'then')`)
 	require.NoError(t, err)
+	_, err = legacy.ExecContext(t.Context(), `CREATE TABLE semantic_verification (
+		commit_hash TEXT NOT NULL, analyzer TEXT NOT NULL, language TEXT NOT NULL, runtime TEXT NOT NULL,
+		result TEXT NOT NULL, PRIMARY KEY (commit_hash, analyzer, language, runtime)
+	)`)
+	require.NoError(t, err)
+	_, err = legacy.ExecContext(t.Context(), `INSERT INTO semantic_verification VALUES (?, ?, ?, ?, '{"Status":"rejected","Reason":"tip-only result"}')`,
+		tip, verifier.AnalyzerVersion, "go1.27", runtime.Version())
+	require.NoError(t, err)
 	require.NoError(t, legacy.Close())
+	before, err = verifier.ReportBranch(t.Context(), repo)
+	require.NoError(t, err)
+	require.Nil(t, before.Outcomes[0].Result)
 	first, err := verifier.VerifyBranch(t.Context(), repo)
 	require.NoError(t, err)
 	require.Len(t, first.Outcomes, 2)
@@ -98,7 +87,7 @@ func TestBranchVerificationPersistence(t *testing.T) {
 	var legacyCount int
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM verification WHERE passed=1`).Scan(&legacyCount))
 	require.Equal(t, 1, legacyCount)
-	_, err = db.ExecContext(t.Context(), `UPDATE semantic_verification SET analyzer='old' WHERE commit_hash=?`, first.Outcomes[0].Hash)
+	_, err = db.ExecContext(t.Context(), `UPDATE semantic_verification_by_patch SET analyzer='old' WHERE commit_hash=?`, first.Outcomes[0].Hash)
 	require.NoError(t, err)
 	report, err = verifier.ReportBranch(t.Context(), repo)
 	require.NoError(t, err)
@@ -109,15 +98,84 @@ func TestBranchVerificationPersistence(t *testing.T) {
 	require.Equal(t, first, again)
 
 	// Out-of-spec cached state (e.g. legacy "unsupported" status) self-heals.
-	_, err = db.ExecContext(t.Context(), `UPDATE semantic_verification SET result='{"Status":"unsupported","Reason":"old"}' WHERE commit_hash=?`, first.Outcomes[1].Hash)
+	_, err = db.ExecContext(t.Context(), `UPDATE semantic_verification_by_patch SET result='{"Status":"unsupported","Reason":"old"}' WHERE commit_hash=?`, first.Outcomes[0].Hash)
 	require.NoError(t, err)
 	report, err = verifier.ReportBranch(t.Context(), repo)
 	require.NoError(t, err)
-	require.Nil(t, report.Outcomes[1].Result)
+	require.Nil(t, report.Outcomes[0].Result)
 	healed, err := verifier.VerifyBranch(t.Context(), repo)
 	require.NoError(t, err)
-	require.Equal(t, verifier.Bypassed, healed.Outcomes[1].Result.Status)
+	require.Equal(t, verifier.Verified, healed.Outcomes[0].Result.Status)
 	report, err = verifier.ReportBranch(t.Context(), repo)
 	require.NoError(t, err)
 	require.Equal(t, healed, report)
+}
+
+const (
+	beforeRename = "package p\nfunc f() int { var x = 1; return x }\n"
+	afterRename  = "package p\nfunc f() int { var value = 1; return value }\n"
+)
+
+func verificationBranch(t *testing.T, extra string) string {
+	t.Helper()
+	repo := t.TempDir()
+	gitTest(t, repo, "init", "-q", "-b", "feature")
+	writeTestFile(t, repo, "a.go", beforeRename+extra)
+	gitTest(t, repo, "add", ".")
+	gitTest(t, repo, "commit", "-qm", "base")
+	gitTest(t, repo, "branch", "base")
+	gitTest(t, repo, "config", "push.default", "current")
+	gitTest(t, repo, "config", "branch.feature.remote", ".")
+	gitTest(t, repo, "config", "branch.feature.merge", "refs/heads/base")
+	writeTestFile(t, repo, "a.go", afterRename+extra)
+	gitTest(t, repo, "add", ".")
+	gitTest(t, repo, "commit", "-qm", "rename")
+	return repo
+}
+
+func TestBranchVerificationReusesProofOnlyForMatchingInputs(t *testing.T) {
+	const trailing = "\n\n\n\nfunc unrelated() int { return 1 }\n"
+	repo := verificationBranch(t, trailing)
+	first, err := verifier.VerifyBranch(t.Context(), repo)
+	require.NoError(t, err)
+	require.Equal(t, verifier.Verified, first.Outcomes[0].Result.Status)
+	original := first.Snapshot.Stacks[0]
+
+	// The read-only report can show the original proof immediately after a rewrite.
+	gitTest(t, repo, "commit", "--amend", "-qm", "rewrite")
+	rewritten, err := verifier.ReportBranch(t.Context(), repo)
+	require.NoError(t, err)
+	require.NotEqual(t, original.Tip, rewritten.Outcomes[0].Hash)
+	require.Equal(t, original.PatchHash, rewritten.Snapshot.Stacks[0].PatchHash)
+	require.Equal(t, first.Outcomes[0].Result, rewritten.Outcomes[0].Result)
+
+	// This declaration sits beyond the diff context and changes both blobs.
+	gitTest(t, repo, "switch", "-q", "base")
+	writeTestFile(t, repo, "a.go", beforeRename+"\n\n\n\ntype unrelated int\n")
+	gitTest(t, repo, "add", ".")
+	gitTest(t, repo, "commit", "-qm", "upstream declaration")
+	gitTest(t, repo, "switch", "-q", "feature")
+	gitTest(t, repo, "rebase", "base")
+	rebased, err := verifier.ReportBranch(t.Context(), repo)
+	require.NoError(t, err)
+	require.Equal(t, original.PatchHash, rebased.Snapshot.Stacks[0].PatchHash)
+	require.Nil(t, rebased.Outcomes[0].Result)
+	rechecked, err := verifier.VerifyBranch(t.Context(), repo)
+	require.NoError(t, err)
+	require.Equal(t, verifier.Bypassed, rechecked.Outcomes[0].Result.Status)
+	require.Contains(t, rechecked.Outcomes[0].Result.Reason, "before:")
+
+	// Even matching blobs cannot prove a change when the file gains a sibling.
+	gitTest(t, repo, "switch", "-q", "base")
+	gitTest(t, repo, "reset", "--hard", original.Base)
+	writeTestFile(t, repo, "sibling.go", "package p\n")
+	gitTest(t, repo, "add", ".")
+	gitTest(t, repo, "commit", "-qm", "upstream sibling")
+	gitTest(t, repo, "switch", "-q", "feature")
+	gitTest(t, repo, "rebase", "--onto", "base", rebased.Snapshot.Base)
+	ineligible, err := verifier.ReportBranch(t.Context(), repo)
+	require.NoError(t, err)
+	require.Equal(t, original.PatchHash, ineligible.Snapshot.Stacks[0].PatchHash)
+	require.Equal(t, verifier.Bypassed, ineligible.Outcomes[0].Result.Status)
+	require.Equal(t, "Go file has a sibling Go file", ineligible.Outcomes[0].Result.Reason)
 }
