@@ -1,4 +1,4 @@
-package auditor_test
+package validator_test
 
 import (
 	"errors"

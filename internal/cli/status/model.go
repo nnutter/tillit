@@ -14,9 +14,9 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/nnutter/commitstack"
 
-	"github.com/nnutter/tillit/internal/auditor"
 	"github.com/nnutter/tillit/internal/daemon"
 	"github.com/nnutter/tillit/internal/ui"
+	"github.com/nnutter/tillit/internal/validator"
 	"github.com/nnutter/tillit/internal/verifier"
 )
 
@@ -124,7 +124,7 @@ type daemonController interface {
 // transition to passed/failed without manual restart.
 type model struct {
 	theme        ui.Theme
-	branch       auditor.BranchResult
+	branch       validator.BranchResult
 	verification verifier.BranchResult
 	daemon       daemon.State
 	triggers     string
@@ -147,7 +147,7 @@ type model struct {
 	// Pop-over feedback detail.
 	showDetail     bool
 	detailHash     string
-	detailOutcome  auditor.BranchOutcome
+	detailOutcome  validator.BranchOutcome
 	detailViewport viewport.Model
 	detailLoading  bool
 	pendingG       bool // for vim-style gg
@@ -327,7 +327,7 @@ func (m model) tableWidth() int {
 
 type refreshMsg struct {
 	gen          uint64
-	branch       auditor.BranchResult
+	branch       validator.BranchResult
 	verification verifier.BranchResult
 	daemon       daemon.State
 	triggers     string
@@ -336,7 +336,7 @@ type refreshMsg struct {
 
 type feedbackMsg struct {
 	hash    string
-	outcome auditor.BranchOutcome
+	outcome validator.BranchOutcome
 	err     error
 }
 
@@ -348,12 +348,12 @@ type retryMsg struct {
 }
 
 // NewModel creates a status model.
-func NewModel(branch auditor.BranchResult, verification verifier.BranchResult, daemonState daemon.State, theme ui.Theme) model {
+func NewModel(branch validator.BranchResult, verification verifier.BranchResult, daemonState daemon.State, theme ui.Theme) model {
 	return NewModelWithRepo(branch, verification, daemonState, theme, "", 250*time.Millisecond)
 }
 
 // NewModelWithRepo creates a status model with periodic refresh.
-func NewModelWithRepo(branch auditor.BranchResult, verification verifier.BranchResult, daemonState daemon.State, theme ui.Theme, repo string, interval time.Duration) model {
+func NewModelWithRepo(branch validator.BranchResult, verification verifier.BranchResult, daemonState daemon.State, theme ui.Theme, repo string, interval time.Duration) model {
 	if interval <= 0 {
 		interval = 250 * time.Millisecond
 	}
@@ -405,7 +405,7 @@ func fetchStatusMsg(ctx context.Context, repo string) refreshMsg {
 	if err != nil {
 		return refreshMsg{fetchErr: fmt.Errorf("report daemon: %w", err)}
 	}
-	branch, err := auditor.ReportBranch(ctx, repo)
+	branch, err := validator.ReportBranch(ctx, repo)
 	if err != nil {
 		return refreshMsg{fetchErr: err}
 	}
@@ -426,7 +426,7 @@ func fetchStatusMsg(ctx context.Context, repo string) refreshMsg {
 }
 
 func fetchFeedbackMsg(ctx context.Context, repo, hash string) feedbackMsg {
-	result, err := auditor.ReportEvidence(ctx, repo)
+	result, err := validator.ReportEvidence(ctx, repo)
 	if err != nil {
 		return feedbackMsg{hash: hash, err: err}
 	}
@@ -444,10 +444,10 @@ func resetStackMsg(ctx context.Context, repo, hash string, stack commitstack.Sta
 		valErr, verErr     error
 	)
 	if hasStack {
-		resetVal, valErr = auditor.ResetStackValidation(ctx, repo, stack)
+		resetVal, valErr = validator.ResetStackValidation(ctx, repo, stack)
 		resetVer, verErr = verifier.ResetStackVerification(ctx, repo, stack)
 	} else {
-		resetVal, valErr = auditor.ResetValidation(ctx, repo, hash)
+		resetVal, valErr = validator.ResetValidation(ctx, repo, hash)
 		resetVer, verErr = verifier.ResetVerification(ctx, repo, hash)
 	}
 	if valErr != nil {
@@ -460,11 +460,11 @@ func resetStackMsg(ctx context.Context, repo, hash string, stack commitstack.Sta
 }
 
 func isNonEmpty(s string) bool { return s != "" }
-func hasFailureTitle(f auditor.Failure) bool {
+func hasFailureTitle(f validator.Failure) bool {
 	return isNonEmpty(f.Kind) || isNonEmpty(f.Package) || isNonEmpty(f.Test)
 }
 
-func formatFeedbackHeader(outcome auditor.BranchOutcome, theme ui.Theme) string {
+func formatFeedbackHeader(outcome validator.BranchOutcome, theme ui.Theme) string {
 	var b strings.Builder
 	b.WriteString(theme.DetailTitle.Render(fmt.Sprintf("Commit %s  %s", ui.ShortHash(outcome.Hash), outcome.Subject)))
 	if outcome.Reused() {
@@ -480,7 +480,7 @@ func formatFeedbackHeader(outcome auditor.BranchOutcome, theme ui.Theme) string 
 	return b.String()
 }
 
-func formatFeedbackBody(ev *auditor.Evidence) string {
+func formatFeedbackBody(ev *validator.Evidence) string {
 	var b strings.Builder
 	b.WriteString("\n")
 	b.WriteString(fmt.Sprintf("  Command: %q\n", ev.Command))
@@ -509,7 +509,7 @@ func formatFeedbackBody(ev *auditor.Evidence) string {
 	return b.String()
 }
 
-func formatFeedback(outcome auditor.BranchOutcome, theme ui.Theme) string {
+func formatFeedback(outcome validator.BranchOutcome, theme ui.Theme) string {
 	var b strings.Builder
 	b.WriteString(formatFeedbackHeader(outcome, theme))
 	if outcome.Evidence == nil {
@@ -540,7 +540,7 @@ const (
 	fixedColumnsWidth = 60 // Include two padding cells per column, including Subject.
 )
 
-func buildTableData(branch auditor.BranchResult, verification verifier.BranchResult, theme ui.Theme, cursor, tableWidth int) ([]table.Column, []table.Row) {
+func buildTableData(branch validator.BranchResult, verification verifier.BranchResult, theme ui.Theme, cursor, tableWidth int) ([]table.Column, []table.Row) {
 	ids := stackIDs(branch.Snapshot.Stacks)
 	idWidth := 7
 	for _, id := range ids {
@@ -561,7 +561,7 @@ func buildTableData(branch auditor.BranchResult, verification verifier.BranchRes
 	return cols, buildTableRows(branch, verification, theme, cursor, subjectWidth, ids)
 }
 
-func buildTableRows(branch auditor.BranchResult, verification verifier.BranchResult, theme ui.Theme, cursor, subjectWidth int, ids map[string]string) []table.Row {
+func buildTableRows(branch validator.BranchResult, verification verifier.BranchResult, theme ui.Theme, cursor, subjectWidth int, ids map[string]string) []table.Row {
 	byHash := make(map[string]verifier.BranchOutcome, len(verification.Outcomes))
 	for _, out := range verification.Outcomes {
 		byHash[out.Hash] = out
@@ -901,7 +901,7 @@ func stackForHash(stacks []commitstack.Stack, hash string) (commitstack.Stack, b
 	return commitstack.Stack{}, false
 }
 
-func retryOutcome(m *model, outcome auditor.BranchOutcome) (tea.Model, tea.Cmd) {
+func retryOutcome(m *model, outcome validator.BranchOutcome) (tea.Model, tea.Cmd) {
 	if outcome.State == "running" {
 		return *m, nil
 	}
@@ -936,7 +936,7 @@ func shouldOverlay(width, height int) bool {
 	return isPositive(width) && isPositive(height)
 }
 
-func countValidation(outcomes []auditor.BranchOutcome) (passed, failed, pending, running, errCount int) {
+func countValidation(outcomes []validator.BranchOutcome) (passed, failed, pending, running, errCount int) {
 	for _, o := range outcomes {
 		switch o.State {
 		case "passed":
@@ -978,7 +978,7 @@ func countVerification(outcomes []verifier.BranchOutcome) (verified, rejected, b
 	return
 }
 
-func buildSummary(branch auditor.BranchResult, verification verifier.BranchResult, theme ui.Theme) string {
+func buildSummary(branch validator.BranchResult, verification verifier.BranchResult, theme ui.Theme) string {
 	passed, failed, pending, running, errCount := countValidation(branch.Outcomes)
 	verified, rejected, bypassed, vpending, verr := countVerification(verification.Outcomes)
 
@@ -1031,6 +1031,6 @@ func appendPendingVerif(parts string, vpending, verr int, theme ui.Theme, label 
 
 // Ensure imports used.
 var (
-	_ = auditor.BranchResult{}
+	_ = validator.BranchResult{}
 	_ = verifier.BranchResult{}
 )

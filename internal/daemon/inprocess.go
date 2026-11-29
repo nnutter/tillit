@@ -8,9 +8,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/nnutter/tillit/internal/auditor"
 	"github.com/nnutter/tillit/internal/daemonlog"
 	"github.com/nnutter/tillit/internal/repository"
+	"github.com/nnutter/tillit/internal/validator"
 	"github.com/nnutter/tillit/internal/verifier"
 )
 
@@ -122,7 +122,7 @@ func (c *Controller) runOnce(ctx context.Context) {
 	c.mu.Lock()
 	c.valCancel = valCancel
 	c.mu.Unlock()
-	_, _ = auditor.ValidateBranch(valCtx, c.repoPath)
+	_, _ = validator.ValidateBranch(valCtx, c.repoPath)
 	c.mu.Lock()
 	c.valCancel = nil
 	c.mu.Unlock()
@@ -141,7 +141,7 @@ func StartInProcess(ctx context.Context, repoPath string) (*Controller, error) {
 		releaseWorktreeLock(lock, gitDir)
 		return nil, err
 	}
-	runCtx, cancel := context.WithCancel(auditor.WithOutput(ctx, log))
+	runCtx, cancel := context.WithCancel(validator.WithOutput(ctx, log))
 	c := &Controller{
 		repoPath: repoPath,
 		lock:     lock,

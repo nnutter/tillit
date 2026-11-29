@@ -17,9 +17,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/nnutter/tillit/internal/auditor"
 	"github.com/nnutter/tillit/internal/daemon"
 	"github.com/nnutter/tillit/internal/ui"
+	"github.com/nnutter/tillit/internal/validator"
 	"github.com/nnutter/tillit/internal/verifier"
 )
 
@@ -29,26 +29,26 @@ func stripANSI(s string) string {
 	return ansiPattern.ReplaceAllString(s, "")
 }
 
-func sampleStatusData() (auditor.BranchResult, verifier.BranchResult) {
-	branch := auditor.BranchResult{
+func sampleStatusData() (validator.BranchResult, verifier.BranchResult) {
+	branch := validator.BranchResult{
 		Snapshot: commitstack.Snapshot{
 			Branch: "feature",
 			Head:   "aaaaaaa1111111",
 			Base:   "00000000000000",
 		},
-		Outcomes: []auditor.BranchOutcome{
+		Outcomes: []validator.BranchOutcome{
 			{
 				Hash:       "aaaaaaa1111111",
 				Subject:    "First commit",
 				State:      "passed",
-				Identities: auditor.IdentityStatus{Change: "ok", Code: "stale", Commits: "stale"},
+				Identities: validator.IdentityStatus{Change: "ok", Code: "stale", Commits: "stale"},
 			},
 			{
 				Hash:       "bbbbbbb2222222",
 				Subject:    "Second commit",
 				State:      "error",
 				Error:      "validate command is not configured",
-				Identities: auditor.IdentityStatus{Change: "—", Code: "new", Commits: "new", Warning: "Change-Id is missing"},
+				Identities: validator.IdentityStatus{Change: "—", Code: "new", Commits: "new", Warning: "Change-Id is missing"},
 			},
 		},
 	}
@@ -222,7 +222,7 @@ func TestTableColumnOrderAndExpandedSubject(t *testing.T) {
 
 func TestTableShowsMostStableStackID(t *testing.T) {
 	branch, verification := sampleStatusData()
-	branch.Outcomes = append(branch.Outcomes, auditor.BranchOutcome{Hash: "ddddddd1111111", Subject: "Empty stack", State: "pending"})
+	branch.Outcomes = append(branch.Outcomes, validator.BranchOutcome{Hash: "ddddddd1111111", Subject: "Empty stack", State: "pending"})
 	branch.Snapshot.Stacks = []commitstack.Stack{
 		{Tip: branch.Outcomes[0].Hash, Key: branch.Outcomes[0].Hash, ChangeID: "I0123456789abcdef0123456789abcdef01234567", PatchHash: "v2:9876543210"},
 		{Tip: branch.Outcomes[1].Hash, Key: branch.Outcomes[1].Hash, PatchHash: "v2:fedcba9876543210"},
@@ -246,7 +246,7 @@ func TestViewShowsDaemonNeedsRestart(t *testing.T) {
 	assert.Contains(t, stripANSI(stale.View().Content), "▶ running (needs restart)")
 }
 
-func setupFailedRepo(t *testing.T) (string, auditor.BranchResult) {
+func setupFailedRepo(t *testing.T) (string, validator.BranchResult) {
 	t.Helper()
 	gittest.WithSetenvEnviron(t)
 	dir := t.TempDir()
@@ -284,7 +284,7 @@ func setupFailedRepo(t *testing.T) (string, auditor.BranchResult) {
 	writeCfg([]string{"sh", "-c", "exit 1"})
 	runGit("commit", "-m", "fails")
 
-	branch, err := auditor.ValidateBranch(t.Context(), dir)
+	branch, err := validator.ValidateBranch(t.Context(), dir)
 	require.NoError(t, err)
 	require.Len(t, branch.Outcomes, 2)
 	require.Equal(t, "passed", branch.Outcomes[0].State)
@@ -330,7 +330,7 @@ func TestRetryKeyResetsValidationToPending(t *testing.T) {
 	assert.NotContains(t, view, "✓ passed")
 	assert.NotContains(t, view, "✗ failed")
 
-	report, err := auditor.ReportBranch(t.Context(), dir)
+	report, err := validator.ReportBranch(t.Context(), dir)
 	require.NoError(t, err)
 	require.Equal(t, "pending", report.Outcomes[0].State)
 	require.Equal(t, "pending", report.Outcomes[1].State)

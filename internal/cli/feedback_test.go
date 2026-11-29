@@ -11,7 +11,7 @@ import (
 	"github.com/go-git/go-git/v6/plumbing/object"
 	"github.com/stretchr/testify/require"
 
-	"github.com/nnutter/tillit/internal/auditor"
+	"github.com/nnutter/tillit/internal/validator"
 )
 
 func TestFeedbackReportsGoFailureWithoutRunningChecks(t *testing.T) {
@@ -21,7 +21,7 @@ func TestFeedbackReportsGoFailureWithoutRunningChecks(t *testing.T) {
 
 	pending := execute(t, dir, "feedback", "--json")
 	require.Contains(t, pending, `"validation":"pending"`)
-	_, err := auditor.ValidateBranch(t.Context(), dir)
+	_, err := validator.ValidateBranch(t.Context(), dir)
 	require.NoError(t, err)
 	info, err := os.Stat(filepath.Join(dir, ".git", "tillit", "state.db"))
 	require.NoError(t, err)
@@ -31,9 +31,9 @@ func TestFeedbackReportsGoFailureWithoutRunningChecks(t *testing.T) {
 	t.Setenv("GOFLAGS", "-unrecognized-test-option")
 	out := execute(t, dir, "feedback", "--json")
 	var report struct {
-		Version int                     `json:"version"`
-		Summary map[string]int          `json:"summary"`
-		Commits []auditor.BranchOutcome `json:"commits"`
+		Version int                       `json:"version"`
+		Summary map[string]int            `json:"summary"`
+		Commits []validator.BranchOutcome `json:"commits"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(out), &report))
 	require.Equal(t, 1, report.Version)
@@ -53,9 +53,9 @@ func TestFeedbackReportsGoFailureWithoutRunningChecks(t *testing.T) {
 	require.Contains(t, execute(t, dir, "feedback"), "intentional failure")
 }
 
-func checkBuildFailure(t *testing.T, failures []auditor.Failure) []auditor.Failure {
+func checkBuildFailure(t *testing.T, failures []validator.Failure) []validator.Failure {
 	t.Helper()
-	var tests []auditor.Failure
+	var tests []validator.Failure
 	for _, failure := range failures {
 		if failure.Kind == "test" {
 			tests = append(tests, failure)
@@ -69,7 +69,7 @@ func checkBuildFailure(t *testing.T, failures []auditor.Failure) []auditor.Failu
 	return tests
 }
 
-func checkIsolatedFailure(t *testing.T, failure auditor.Failure) {
+func checkIsolatedFailure(t *testing.T, failure validator.Failure) {
 	t.Helper()
 	require.Equal(t, "test", failure.Kind)
 	require.Equal(t, "example.com/fixture", failure.Package)
@@ -84,7 +84,7 @@ func checkIsolatedFailure(t *testing.T, failure auditor.Failure) {
 	require.NotContains(t, rerun.Output, "passing sibling")
 }
 
-func checkOrderDependentFailure(t *testing.T, failure auditor.Failure) {
+func checkOrderDependentFailure(t *testing.T, failure validator.Failure) {
 	t.Helper()
 	require.Equal(t, "TestOrderDependent", failure.Test)
 	require.Len(t, failure.Reproductions, 2)

@@ -1,4 +1,4 @@
-package auditor_test
+package validator_test
 
 import (
 	"database/sql"
@@ -9,7 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/nnutter/tillit/internal/auditor"
+	"github.com/nnutter/tillit/internal/validator"
 )
 
 func TestValidationTriggersSelectCompletedRuns(t *testing.T) {
@@ -53,7 +53,7 @@ func TestValidationTriggersSelectCompletedRuns(t *testing.T) {
 			runGit(t, dir, "commit", "--amend", "-m", stackMessage("rewritten", tc.changeID))
 			current := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
 
-			report, err := auditor.ReportBranch(t.Context(), dir)
+			report, err := validator.ReportBranch(t.Context(), dir)
 			require.NoError(t, err)
 			require.Len(t, report.Outcomes, 1)
 			require.Equal(t, current, report.Outcomes[0].Hash)
@@ -74,12 +74,12 @@ func TestValidationTriggersSelectCompletedRuns(t *testing.T) {
 	}
 }
 
-func checkRewriteIdentities(t *testing.T, hasChange, editPatch, changedCommand bool, got auditor.IdentityStatus) {
+func checkRewriteIdentities(t *testing.T, hasChange, editPatch, changedCommand bool, got validator.IdentityStatus) {
 	t.Helper()
-	want := auditor.IdentityStatus{Change: "ok", Code: "ok", Commits: "stale"}
+	want := validator.IdentityStatus{Change: "ok", Code: "ok", Commits: "stale"}
 	switch {
 	case changedCommand:
-		want = auditor.IdentityStatus{Change: "new", Code: "new", Commits: "new"}
+		want = validator.IdentityStatus{Change: "new", Code: "new", Commits: "new"}
 	case editPatch:
 		want.Code = "stale"
 	}
@@ -125,21 +125,21 @@ func TestValidationReadsLegacyExactTip(t *testing.T) {
 	_, err = db.ExecContext(t.Context(), `INSERT INTO branch_validation VALUES (?, ?, 'failed', 'legacy failure')`,
 		tip, "9425fd86620576ee4c2786262d88a7c6066749f56b9c020f0a6850ff4b53b5f6")
 	require.NoError(t, err)
-	report, err := auditor.ReportBranch(t.Context(), dir)
+	report, err := validator.ReportBranch(t.Context(), dir)
 	require.NoError(t, err)
 	require.Len(t, report.Outcomes, 1)
 	require.Equal(t, "legacy failure", report.Outcomes[0].Error)
 	require.Equal(t, tip, report.Outcomes[0].TestedTip)
-	migrated, err := auditor.ValidateBranch(t.Context(), dir)
+	migrated, err := validator.ValidateBranch(t.Context(), dir)
 	require.NoError(t, err)
 	require.Equal(t, report.Outcomes, migrated.Outcomes)
 	runGit(t, dir, "commit", "--amend", "--allow-empty", "-m", stackMessage("rewrite", true))
 	require.Equal(t, "passed", validateOne(t, dir).State)
 }
 
-func validateOne(t *testing.T, dir string) auditor.BranchOutcome {
+func validateOne(t *testing.T, dir string) validator.BranchOutcome {
 	t.Helper()
-	out, err := auditor.ValidateBranch(t.Context(), dir)
+	out, err := validator.ValidateBranch(t.Context(), dir)
 	require.NoError(t, err)
 	require.Len(t, out.Outcomes, 1)
 	return out.Outcomes[0]

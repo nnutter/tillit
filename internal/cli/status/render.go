@@ -9,14 +9,14 @@ import (
 	"charm.land/bubbles/v2/table"
 	"github.com/nnutter/commitstack"
 
-	"github.com/nnutter/tillit/internal/auditor"
 	"github.com/nnutter/tillit/internal/daemon"
 	"github.com/nnutter/tillit/internal/ui"
+	"github.com/nnutter/tillit/internal/validator"
 	"github.com/nnutter/tillit/internal/verifier"
 )
 
 // renderStatic writes the non-interactive status view.
-func renderStatic(w io.Writer, branch auditor.BranchResult, verification verifier.BranchResult, daemonState daemon.State, triggers string, theme ui.Theme) error {
+func renderStatic(w io.Writer, branch validator.BranchResult, verification verifier.BranchResult, daemonState daemon.State, triggers string, theme ui.Theme) error {
 	if theme.ColorEnabled {
 		return renderColor(w, branch, verification, daemonState, triggers, theme)
 	}
@@ -46,7 +46,7 @@ func styledStatusMetadata(triggers string, snapshot commitstack.Snapshot, theme 
 	return theme.BranchInfo.Render(line)
 }
 
-func renderPlain(w io.Writer, branch auditor.BranchResult, verification verifier.BranchResult, daemonState daemon.State, triggers string, theme ui.Theme) error {
+func renderPlain(w io.Writer, branch validator.BranchResult, verification verifier.BranchResult, daemonState daemon.State, triggers string, theme ui.Theme) error {
 	var b strings.Builder
 
 	b.WriteString(statusTitle(daemonState, false, theme))
@@ -98,7 +98,7 @@ func renderPlain(w io.Writer, branch auditor.BranchResult, verification verifier
 	return err
 }
 
-func identityWarning(branch auditor.BranchResult) string {
+func identityWarning(branch validator.BranchResult) string {
 	for _, outcome := range branch.Outcomes {
 		if outcome.Identities.Warning != "" {
 			return "\nWarning: " + outcome.Identities.Warning + " for stacks marked — in Change."
@@ -107,7 +107,7 @@ func identityWarning(branch auditor.BranchResult) string {
 	return ""
 }
 
-func plainSummary(branch auditor.BranchResult, verification verifier.BranchResult) string {
+func plainSummary(branch validator.BranchResult, verification verifier.BranchResult) string {
 	passed, failed, pending, running, errCount := countValidation(branch.Outcomes)
 	verified, rejected, bypassed, vpending, verr := countVerification(verification.Outcomes)
 	return fmt.Sprintf("summary: %d commits — validation: %d passed, %d failed, %d pending, %d running, %d error  •  verification: %d verified, %d rejected, %d bypassed, %d pending, %d error",
@@ -131,7 +131,7 @@ func plainVerification(out verifier.BranchOutcome) string {
 // renderColor draws the full styled view (TTY or forced color).
 // It uses bubble's table component for commits, lipgloss for header
 // and daemon badges, and the semantic theme for state colors.
-func renderColor(w io.Writer, branch auditor.BranchResult, verification verifier.BranchResult, daemonState daemon.State, triggers string, theme ui.Theme) error {
+func renderColor(w io.Writer, branch validator.BranchResult, verification verifier.BranchResult, daemonState daemon.State, triggers string, theme ui.Theme) error {
 	var b strings.Builder
 
 	b.WriteString(statusTitle(daemonState, false, theme))
@@ -186,7 +186,7 @@ type statusSummary struct {
 
 type statusCommit struct {
 	ID string `json:"id"`
-	auditor.IdentityStatus
+	validator.IdentityStatus
 	TestedTip    string             `json:"tested_tip,omitempty"`
 	Hash         string             `json:"commit"`
 	Subject      string             `json:"subject"`
@@ -201,7 +201,7 @@ type statusVerification struct {
 	Error  string `json:"error,omitempty"`
 }
 
-func renderJSON(w io.Writer, branch auditor.BranchResult, verification verifier.BranchResult, daemonState daemon.State) error {
+func renderJSON(w io.Writer, branch validator.BranchResult, verification verifier.BranchResult, daemonState daemon.State) error {
 	daemonLabel := "stopped"
 	needsRestart := false
 	if daemonState.Running {

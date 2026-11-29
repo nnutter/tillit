@@ -15,11 +15,11 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
-	"github.com/nnutter/tillit/internal/auditor"
 	"github.com/nnutter/tillit/internal/config"
 	"github.com/nnutter/tillit/internal/daemon"
 	"github.com/nnutter/tillit/internal/repository"
 	"github.com/nnutter/tillit/internal/ui"
+	"github.com/nnutter/tillit/internal/validator"
 	"github.com/nnutter/tillit/internal/verifier"
 )
 
@@ -135,14 +135,14 @@ func shouldStartInProcess(running, noStart bool) bool {
 	return !noStart
 }
 
-func collectStatus(cmd *cobra.Command, repo string) (daemon.State, auditor.BranchResult, verifier.BranchResult, error) {
+func collectStatus(cmd *cobra.Command, repo string) (daemon.State, validator.BranchResult, verifier.BranchResult, error) {
 	daemonState, err := daemon.Status(repo)
 	if err != nil {
-		return daemon.State{}, auditor.BranchResult{}, verifier.BranchResult{}, fmt.Errorf("report daemon: %w", err)
+		return daemon.State{}, validator.BranchResult{}, verifier.BranchResult{}, fmt.Errorf("report daemon: %w", err)
 	}
-	branch, err := auditor.ReportBranch(cmd.Context(), repo)
+	branch, err := validator.ReportBranch(cmd.Context(), repo)
 	if err != nil {
-		return daemonState, auditor.BranchResult{}, verifier.BranchResult{}, err
+		return daemonState, validator.BranchResult{}, verifier.BranchResult{}, err
 	}
 	normalizeValidationRunning(&branch, daemonState.Running)
 	verification, err := branchVerification(cmd, repo, branch.Snapshot)
@@ -177,7 +177,7 @@ func isTerminal(w io.Writer) bool {
 	return false
 }
 
-func runInteractive(cmd *cobra.Command, repo string, branch auditor.BranchResult, verification verifier.BranchResult, daemonState daemon.State, triggers string, theme ui.Theme, interval time.Duration, noStart bool) error {
+func runInteractive(cmd *cobra.Command, repo string, branch validator.BranchResult, verification verifier.BranchResult, daemonState daemon.State, triggers string, theme ui.Theme, interval time.Duration, noStart bool) error {
 	var ctrl *daemon.Controller
 	if shouldStartInProcess(daemonState.Running, noStart) {
 		ctrl, daemonState = startInProcessDaemon(cmd, repo)
@@ -266,7 +266,7 @@ func sameSnapshot(a, b commitstack.Snapshot) bool {
 // the daemon is not active. The daemon persists "running" while a validation
 // command executes; if it later stops before finishing (crash, SIGTERM), the
 // row would otherwise stay "running" forever.
-func normalizeValidationRunning(branch *auditor.BranchResult, daemonRunning bool) {
+func normalizeValidationRunning(branch *validator.BranchResult, daemonRunning bool) {
 	if daemonRunning {
 		return
 	}

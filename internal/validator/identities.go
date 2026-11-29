@@ -1,4 +1,4 @@
-package auditor
+package validator
 
 import "github.com/nnutter/commitstack"
 

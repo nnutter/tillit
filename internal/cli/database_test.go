@@ -8,12 +8,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/nnutter/tillit/internal/auditor"
+	"github.com/nnutter/tillit/internal/validator"
 )
 
 func TestStatusWaitsForTransientDatabaseWriter(t *testing.T) {
 	dir := cleanRepo(t)
-	_, err := auditor.ValidateBranch(t.Context(), dir)
+	_, err := validator.ValidateBranch(t.Context(), dir)
 	require.NoError(t, err)
 	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, ".git", "tillit", "state.db"))
 	require.NoError(t, err)

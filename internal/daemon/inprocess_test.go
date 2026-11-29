@@ -11,8 +11,8 @@ import (
 	"github.com/nnutter/gittest"
 	"github.com/stretchr/testify/require"
 
-	"github.com/nnutter/tillit/internal/auditor"
 	"github.com/nnutter/tillit/internal/daemon"
+	"github.com/nnutter/tillit/internal/validator"
 )
 
 func TestInProcessPauseAndStopValidation(t *testing.T) {
@@ -45,7 +45,7 @@ func TestInProcessPauseAndStopValidation(t *testing.T) {
 
 	// After stopping validation while paused, the commit returns to pending and stays pending.
 	require.Eventually(t, func() bool {
-		res, err := auditor.ReportBranch(t.Context(), repo)
+		res, err := validator.ReportBranch(t.Context(), repo)
 		if err != nil {
 			return false
 		}
@@ -58,7 +58,7 @@ func TestInProcessPauseAndStopValidation(t *testing.T) {
 	// Switch to a fast passing command while paused; it should not run until resumed.
 	require.NoError(t, os.WriteFile(cfgPath, []byte(`{"validate":{"command":["true"]}}`), 0o644))
 	time.Sleep(400 * time.Millisecond)
-	res, err := auditor.ReportBranch(t.Context(), repo)
+	res, err := validator.ReportBranch(t.Context(), repo)
 	require.NoError(t, err)
 	require.Len(t, res.Outcomes, 1)
 	require.Equal(t, "pending", res.Outcomes[0].State)
@@ -67,7 +67,7 @@ func TestInProcessPauseAndStopValidation(t *testing.T) {
 	ctrl.SetPaused(false)
 	require.False(t, ctrl.Paused())
 	require.Eventually(t, func() bool {
-		res, err := auditor.ReportBranch(t.Context(), repo)
+		res, err := validator.ReportBranch(t.Context(), repo)
 		if err != nil {
 			return false
 		}

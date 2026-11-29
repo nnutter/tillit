@@ -9,7 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/nnutter/tillit/internal/auditor"
+	"github.com/nnutter/tillit/internal/validator"
 )
 
 // New builds the feedback command.
@@ -25,12 +25,12 @@ func New() *cobra.Command {
 }
 
 type report struct {
-	Version  int                     `json:"version"`
-	Branch   string                  `json:"branch"`
-	Tip      string                  `json:"tip"`
-	Boundary string                  `json:"boundary"`
-	Summary  map[string]int          `json:"summary"`
-	Commits  []auditor.BranchOutcome `json:"commits"`
+	Version  int                       `json:"version"`
+	Branch   string                    `json:"branch"`
+	Tip      string                    `json:"tip"`
+	Boundary string                    `json:"boundary"`
+	Summary  map[string]int            `json:"summary"`
+	Commits  []validator.BranchOutcome `json:"commits"`
 }
 
 func run(cmd *cobra.Command, _ []string) error {
@@ -38,7 +38,7 @@ func run(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	result, err := auditor.ReportEvidence(cmd.Context(), ".")
+	result, err := validator.ReportEvidence(cmd.Context(), ".")
 	if err != nil {
 		return fmt.Errorf("report validation: %w", err)
 	}
@@ -49,7 +49,7 @@ func run(cmd *cobra.Command, _ []string) error {
 	return printReport(cmd.OutOrStdout(), report)
 }
 
-func makeReport(result auditor.BranchResult) report {
+func makeReport(result validator.BranchResult) report {
 	summary := map[string]int{"passed": 0, "failed": 0, "pending": 0, "running": 0, "error": 0}
 	for _, commit := range result.Outcomes {
 		summary[commit.State]++
@@ -79,7 +79,7 @@ func printReport(w io.Writer, report report) error {
 	return err
 }
 
-func printEvidence(w *strings.Builder, evidence *auditor.Evidence) {
+func printEvidence(w *strings.Builder, evidence *validator.Evidence) {
 	_, _ = fmt.Fprintf(w, "  Command: %q\n", evidence.Command)
 	if len(evidence.Failures) == 0 {
 		_, _ = fmt.Fprintln(w, strings.TrimRight(evidence.Output, "\n"))
@@ -97,7 +97,7 @@ func printEvidence(w *strings.Builder, evidence *auditor.Evidence) {
 	}
 }
 
-func printReproductions(w *strings.Builder, runs []auditor.Reproduction) {
+func printReproductions(w *strings.Builder, runs []validator.Reproduction) {
 	for _, run := range runs {
 		_, _ = fmt.Fprintf(w, "    Rerun (%s): %q\n", run.State, run.Command)
 	}

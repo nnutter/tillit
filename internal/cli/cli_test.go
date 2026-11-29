@@ -19,9 +19,9 @@ import (
 
 	"github.com/nnutter/gittest"
 
-	"github.com/nnutter/tillit/internal/auditor"
 	"github.com/nnutter/tillit/internal/cli"
 	"github.com/nnutter/tillit/internal/daemon"
+	"github.com/nnutter/tillit/internal/validator"
 )
 
 func TestStatusShowsEveryBranchCommit(t *testing.T) {
@@ -36,7 +36,7 @@ func TestStatusShowsEveryBranchCommit(t *testing.T) {
 	sig := &object.Signature{Name: "Test", Email: "test@example.com", When: time.Now()}
 	first, err := wt.Commit("first failure", &git.CommitOptions{Author: sig, AllowEmptyCommits: true})
 	require.NoError(t, err)
-	_, err = auditor.ValidateBranch(t.Context(), dir)
+	_, err = validator.ValidateBranch(t.Context(), dir)
 	require.NoError(t, err)
 	second, err := wt.Commit("later pending", &git.CommitOptions{Author: sig, AllowEmptyCommits: true})
 	require.NoError(t, err)
@@ -64,7 +64,7 @@ func TestStatusJSON(t *testing.T) {
 	sig := &object.Signature{Name: "Test", Email: "test@example.com", When: time.Now()}
 	first, err := wt.Commit("first failure", &git.CommitOptions{Author: sig, AllowEmptyCommits: true})
 	require.NoError(t, err)
-	_, err = auditor.ValidateBranch(t.Context(), dir)
+	_, err = validator.ValidateBranch(t.Context(), dir)
 	require.NoError(t, err)
 	second, err := wt.Commit("later pending", &git.CommitOptions{Author: sig, AllowEmptyCommits: true})
 	require.NoError(t, err)
@@ -81,7 +81,7 @@ func TestStatusJSON(t *testing.T) {
 			Verification map[string]int `json:"verification"`
 		} `json:"summary"`
 		Commits []struct {
-			auditor.IdentityStatus
+			validator.IdentityStatus
 			TestedTip    string `json:"tested_tip"`
 			ID           string `json:"id"`
 			Commit       string `json:"commit"`
@@ -104,7 +104,7 @@ func TestStatusJSON(t *testing.T) {
 	require.Equal(t, first.String()[:7], report.Commits[0].ID)
 	require.Equal(t, "failed", report.Commits[0].Validation)
 	require.Equal(t, first.String(), report.Commits[0].TestedTip)
-	require.Equal(t, auditor.IdentityStatus{Change: "—", Code: "—", Commits: "ok", Warning: "Change-Id is missing"}, report.Commits[0].IdentityStatus)
+	require.Equal(t, validator.IdentityStatus{Change: "—", Code: "—", Commits: "ok", Warning: "Change-Id is missing"}, report.Commits[0].IdentityStatus)
 	require.Equal(t, "bypassed", report.Commits[0].Verification.Status)
 	require.Equal(t, second.String(), report.Commits[1].Commit)
 	require.Equal(t, "pending", report.Commits[1].Validation)
