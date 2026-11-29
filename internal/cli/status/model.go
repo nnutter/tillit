@@ -537,7 +537,7 @@ func tableStyles(theme ui.Theme) table.Styles {
 const (
 	defaultTableWidth = 80
 	minSubjectWidth   = 14
-	fixedColumnsWidth = 60 // Include two padding cells per column, including Subject.
+	fixedColumnsWidth = 57 // Include two padding cells per column, including Subject.
 )
 
 func buildTableData(branch validator.BranchResult, verification verifier.BranchResult, theme ui.Theme, cursor, tableWidth int) ([]table.Column, []table.Row) {
@@ -552,8 +552,8 @@ func buildTableData(branch validator.BranchResult, verification verifier.BranchR
 		{Title: "ID", Width: idWidth},
 		{Title: "Validation", Width: 10},
 		{Title: "Verification", Width: 12},
-		{Title: "Change", Width: 7},
-		{Title: "Code", Width: 7},
+		{Title: "Change", Width: 6},
+		{Title: "Code", Width: 5},
 		{Title: "Commits", Width: 7},
 		{Title: "Subject", Width: subjectWidth},
 	}
