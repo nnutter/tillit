@@ -19,6 +19,24 @@ import (
 
 var ErrCommandNotConfigured = errors.New("validate command is not configured")
 
+type outputWriterKey struct{}
+
+// WithOutput directs streamed validation command output to w instead of os.Stderr.
+func WithOutput(ctx context.Context, w io.Writer) context.Context {
+	return context.WithValue(ctx, outputWriterKey{}, w)
+}
+
+func outputWriter(ctx context.Context) io.Writer {
+	w, ok := ctx.Value(outputWriterKey{}).(io.Writer)
+	if !ok {
+		return os.Stderr
+	}
+	if w == nil {
+		return os.Stderr
+	}
+	return w
+}
+
 func checkout(ctx context.Context, gitDir, hash string) error {
 	dest, err := repository.CheckoutDir(gitDir)
 	if err != nil {
@@ -69,7 +87,7 @@ func runCommand(ctx context.Context, gitDir string, command []string, collectGoE
 	cmd.Env = commandEnv()
 	var capture outputCapture
 	var events goEvents
-	var stream io.Writer = io.MultiWriter(&capture, os.Stderr)
+	var stream io.Writer = io.MultiWriter(&capture, outputWriter(ctx))
 	if collectGoEvents {
 		stream = io.MultiWriter(stream, &events)
 	}

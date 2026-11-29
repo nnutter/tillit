@@ -1,6 +1,7 @@
 package auditor
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -11,6 +12,20 @@ import (
 
 	"github.com/nnutter/tillit/internal/repository"
 )
+
+func TestWithOutputRedirectsCommandStream(t *testing.T) {
+	gitDir := t.TempDir()
+	dest, err := repository.CheckoutDir(gitDir)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(dest, 0o755))
+
+	var buf bytes.Buffer
+	ctx := WithOutput(t.Context(), &buf)
+	passed, _, err := runCommand(ctx, gitDir, []string{"sh", "-c", "echo redirected-output"}, false)
+	require.NoError(t, err)
+	require.True(t, passed)
+	require.Contains(t, buf.String(), "redirected-output")
+}
 
 func TestRunCommandCancellationIsNotValidationFailure(t *testing.T) {
 	gitDir := t.TempDir()

@@ -145,6 +145,14 @@ func recordBranchOutcome(ctx context.Context, db *sql.DB, key string, stack comm
 	return err
 }
 
+func clearRunningOutcome(ctx context.Context, db *sql.DB, key, hash string) error {
+	_, err := db.ExecContext(ctx, `
+		DELETE FROM branch_validation
+		WHERE commit_hash = ? AND input = ? AND state = 'running'
+	`, hash, key)
+	return err
+}
+
 type validationStore struct {
 	db            *sql.DB
 	hasEvidence   bool

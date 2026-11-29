@@ -191,6 +191,7 @@ func validateStack(ctx context.Context, db statedb, repo repoType, gitDir, dest 
 		outcome = runBranchCommand(ctx, gitDir, validation.config.Command, outcome)
 	}
 	if ctx.Err() != nil {
+		_ = clearRunningOutcome(context.WithoutCancel(ctx), db.DB, validation.commandKey, outcome.Hash)
 		return outcome, false, ctx.Err()
 	}
 	finished, err := finishBranchValidation(ctx, db, gitDir, dest, validation.commandKey, stack, outcome)
