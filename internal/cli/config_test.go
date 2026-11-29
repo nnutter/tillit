@@ -13,16 +13,17 @@ import (
 	"github.com/nnutter/tillit/internal/cli"
 )
 
-func TestConfigCommandsEditTheWorktreeFile(t *testing.T) {
+func TestConfigCommandsEditTheWorktreeRootFile(t *testing.T) {
 	dir := cleanRepo(t)
 
-	require.NoFileExists(t, filepath.Join(dir, ".git", "tillit", "config.json"))
+	require.NoFileExists(t, filepath.Join(dir, ".tillit", "config.json"))
 	_, err := runCLI(t, dir, "config", "get", "validate.command")
 	require.ErrorContains(t, err, "unset")
 
 	execute(t, dir, "config", "set", "validate.command", `["go","test","-count=1","hello world"]`)
 	require.Equal(t, "go\ntest\n-count=1\nhello world\n", execute(t, dir, "config", "get", "validate.command"))
-	require.FileExists(t, filepath.Join(dir, ".git", "tillit", "config.json"))
+	require.FileExists(t, filepath.Join(dir, ".tillit", "config.json"))
+	require.NoFileExists(t, filepath.Join(dir, ".git", "tillit", "config.json"))
 	home, err := os.UserHomeDir()
 	require.NoError(t, err)
 	require.NoFileExists(t, filepath.Join(home, ".config", "tillit", "config.json"))
@@ -41,6 +42,7 @@ func TestConfigScopeFlagsChooseTheFile(t *testing.T) {
 	require.NoError(t, err)
 	require.FileExists(t, filepath.Join(home, ".config", "tillit", "config.json"))
 	require.NoFileExists(t, filepath.Join(dir, ".git", "tillit", "config.json"))
+	require.NoFileExists(t, filepath.Join(dir, ".tillit", "config.json"))
 
 	shown := execute(t, dir, "config", "show")
 	require.Contains(t, shown, "from-global")
@@ -54,18 +56,30 @@ func TestConfigScopeFlagsChooseTheFile(t *testing.T) {
 	require.NoFileExists(t, filepath.Join(worktreeGitDir(t, worktree), "tillit", "config.json"))
 	require.Equal(t, "repository\n", execute(t, worktree, "config", "get", "validate.command"))
 
-	_, err = runCLI(t, dir, "config", "show", "--global", "--repository")
-	require.ErrorContains(t, err, "scope")
+	execute(t, worktree, "config", "set", "--worktree", "validate.command", `["worktree"]`)
+	require.FileExists(t, filepath.Join(worktreeGitDir(t, worktree), "tillit", "config.json"))
+	require.NoFileExists(t, filepath.Join(worktree, ".tillit", "config.json"))
+	require.Equal(t, "worktree\n", execute(t, worktree, "config", "get", "validate.command"))
+	require.Equal(t, "worktree\n", execute(t, worktree, "config", "get", "--worktree", "validate.command"))
+	require.Equal(t, "repository\n", execute(t, worktree, "config", "get", "--repository", "validate.command"))
+
+	for _, pair := range [][]string{
+		{"--global", "--repository"},
+		{"--global", "--worktree"},
+		{"--repository", "--worktree"},
+	} {
+		_, err = runCLI(t, dir, append([]string{"config", "show"}, pair...)...)
+		require.ErrorContains(t, err, "scope")
+	}
 }
 
 func TestConfigReadsWorktreeRootFromSubdirectory(t *testing.T) {
 	dir := cleanRepo(t)
 	subdir := filepath.Join(dir, "nested")
 	require.NoError(t, os.MkdirAll(subdir, 0o755))
-	execute(t, dir, "config", "set", "validate.command", `["external"]`)
-	path := filepath.Join(dir, ".tillit", "config.json")
-	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-	require.NoError(t, os.WriteFile(path, []byte(`{"validate":{"command":["root"]}}`), 0o644))
+	execute(t, dir, "config", "set", "--worktree", "validate.command", `["external"]`)
+	execute(t, subdir, "config", "set", "validate.command", `["root"]`)
+	require.FileExists(t, filepath.Join(dir, ".tillit", "config.json"))
 	require.Equal(t, "root\n", execute(t, subdir, "config", "get", "validate.command"))
 }
 
@@ -80,7 +94,7 @@ func TestConfigRejectsUnknownKeys(t *testing.T) {
 	dir := cleanRepo(t)
 	_, err := runCLI(t, dir, "config", "set", "validate.nope", `["x"]`)
 	require.ErrorContains(t, err, "nope")
-	require.NoFileExists(t, filepath.Join(dir, ".git", "tillit", "config.json"))
+	require.NoFileExists(t, filepath.Join(dir, ".tillit", "config.json"))
 }
 
 func complete(t *testing.T, args ...string) string {

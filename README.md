@@ -32,8 +32,8 @@ For supported Go test arguments, the daemon reruns failing tests with an anchore
 If the isolated run passes, Tillit may rerun the original test selection in just that package.
 Reruns are bounded and never change the original validation result.
 
-Set shared configuration with `tillit config set --global` or `tillit config set --repository`.
-Without a scope flag, changes go to the current worktree's Git directory.
+Without a scope flag, `tillit config` writes to `.tillit/config.json` at the worktree root.
+Use `--worktree` for the current worktree's Git directory, `--repository` for the Git repository (shared across all worktrees), or `--global` for your user configuration.
 A committed `.tillit/config.json` takes precedence for the commit being checked.
 Run `tillit config --help` for configuration commands.
 

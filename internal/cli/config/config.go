@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"strings"
@@ -19,7 +20,8 @@ func New() *cobra.Command {
 		Args:  cobra.NoArgs,
 	}
 	command.PersistentFlags().Bool("global", false, "use the user configuration file")
-	command.PersistentFlags().Bool("repository", false, "use the repository configuration file")
+	command.PersistentFlags().Bool("repository", false, "use the Git repository configuration file (shared across all worktrees)")
+	command.PersistentFlags().Bool("worktree", false, "use the worktree Git directory configuration file")
 	command.AddCommand(newShow(), newGet(), newSet(), newAppend(), newRemove())
 	return command
 }
@@ -106,7 +108,7 @@ func runGet(cmd *cobra.Command, args []string) error {
 }
 
 func runSet(cmd *cobra.Command, args []string) error {
-	gitDir, scope, err := prepare(cmd, tillitconfig.ScopeWorktree)
+	gitDir, scope, err := prepare(cmd, tillitconfig.ScopeWorktreeRoot)
 	if err != nil {
 		return err
 	}
@@ -118,7 +120,7 @@ func runSet(cmd *cobra.Command, args []string) error {
 }
 
 func runAppend(cmd *cobra.Command, args []string) error {
-	gitDir, scope, err := prepare(cmd, tillitconfig.ScopeWorktree)
+	gitDir, scope, err := prepare(cmd, tillitconfig.ScopeWorktreeRoot)
 	if err != nil {
 		return err
 	}
@@ -126,7 +128,7 @@ func runAppend(cmd *cobra.Command, args []string) error {
 }
 
 func runRemove(cmd *cobra.Command, args []string) error {
-	gitDir, scope, err := prepare(cmd, tillitconfig.ScopeWorktree)
+	gitDir, scope, err := prepare(cmd, tillitconfig.ScopeWorktreeRoot)
 	if err != nil {
 		return err
 	}
@@ -156,32 +158,29 @@ func currentGitDir() (string, error) {
 }
 
 func scopeOf(cmd *cobra.Command, fallback tillitconfig.Scope) (tillitconfig.Scope, error) {
-	global, err := cmd.Flags().GetBool("global")
-	if err != nil {
-		return "", err
+	flags := []struct {
+		name  string
+		scope tillitconfig.Scope
+	}{
+		{name: "global", scope: tillitconfig.ScopeGlobal},
+		{name: "repository", scope: tillitconfig.ScopeRepository},
+		{name: "worktree", scope: tillitconfig.ScopeWorktree},
 	}
-	repositoryScope, err := cmd.Flags().GetBool("repository")
-	if err != nil {
-		return "", err
+	var selected tillitconfig.Scope
+	for _, flag := range flags {
+		set, err := cmd.Flags().GetBool(flag.name)
+		if err != nil {
+			return "", err
+		}
+		if !set {
+			continue
+		}
+		if selected != "" {
+			return "", errors.New("config scope flags --global, --repository, and --worktree are mutually exclusive")
+		}
+		selected = flag.scope
 	}
-	return chooseScope(global, repositoryScope, fallback)
-}
-
-func chooseScope(global, repositoryScope bool, fallback tillitconfig.Scope) (tillitconfig.Scope, error) {
-	if global {
-		return globalScope(repositoryScope)
-	}
-	if repositoryScope {
-		return tillitconfig.ScopeRepository, nil
-	}
-	return fallback, nil
-}
-
-func globalScope(repositoryScope bool) (tillitconfig.Scope, error) {
-	if repositoryScope {
-		return "", errors.New("config scope cannot be both global and repository")
-	}
-	return tillitconfig.ScopeGlobal, nil
+	return cmp.Or(selected, fallback), nil
 }
 
 func completeConfigKey(_ *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
