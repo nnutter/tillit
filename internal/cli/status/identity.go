@@ -2,6 +2,7 @@ package status
 
 import (
 	"cmp"
+	"fmt"
 	"strings"
 
 	"github.com/nnutter/commitstack"
@@ -17,8 +18,32 @@ func stackIDs(stacks []commitstack.Stack) map[string]string {
 	return ids
 }
 
+func stackFixups(stacks []commitstack.Stack) map[string]int {
+	fixups := make(map[string]int, len(stacks))
+	for _, stack := range stacks {
+		if n := len(stack.Commits) - 1; n > 0 {
+			fixups[stack.Tip] = n
+		}
+	}
+	return fixups
+}
+
 func idForTip(ids map[string]string, tip string) string {
 	return cmp.Or(ids[tip], ui.ShortHash(tip))
+}
+
+func formatTableID(id string, fixups int, theme ui.Theme) string {
+	if fixups <= 0 {
+		return id
+	}
+	return id + " " + theme.FixupBadge(fixups)
+}
+
+func tableIDWidth(id string, fixups int) int {
+	if fixups <= 0 {
+		return len(id)
+	}
+	return len(id) + len(fmt.Sprintf(" +%d", fixups))
 }
 
 func shortStackID(stack commitstack.Stack) string {

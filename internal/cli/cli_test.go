@@ -113,6 +113,47 @@ func TestStatusJSON(t *testing.T) {
 	require.False(t, running)
 }
 
+func TestStatusReportsFixupCommits(t *testing.T) {
+	dir := cleanRepo(t)
+	repo, err := git.PlainOpen(dir)
+	require.NoError(t, err)
+	defer func() { _ = repo.Close() }()
+	wt, err := repo.Worktree()
+	require.NoError(t, err)
+	sig := &object.Signature{Name: "Test", Email: "test@example.com", When: time.Now()}
+	_, err = wt.Commit("stacked change", &git.CommitOptions{Author: sig, AllowEmptyCommits: true})
+	require.NoError(t, err)
+	_, err = wt.Commit("fixup! stacked change", &git.CommitOptions{Author: sig, AllowEmptyCommits: true})
+	require.NoError(t, err)
+	_, err = wt.Commit("clean change", &git.CommitOptions{Author: sig, AllowEmptyCommits: true})
+	require.NoError(t, err)
+
+	simple := execute(t, dir, "status", "--simple")
+	var stackedLine, cleanLine string
+	for line := range strings.SplitSeq(simple, "\n") {
+		if strings.Contains(line, "stacked change") {
+			stackedLine = line
+		}
+		if strings.Contains(line, "clean change") {
+			cleanLine = line
+		}
+	}
+	require.Contains(t, stackedLine, "| Fixups: 1")
+	require.NotContains(t, cleanLine, "Fixups:")
+
+	rawJSON := execute(t, dir, "status", "--json")
+	var report struct {
+		Commits []struct {
+			Fixups *int `json:"fixups"`
+		} `json:"commits"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(rawJSON), &report))
+	require.Len(t, report.Commits, 2)
+	require.NotNil(t, report.Commits[0].Fixups)
+	require.Equal(t, 1, *report.Commits[0].Fixups)
+	require.Nil(t, report.Commits[1].Fixups, "clean commit should omit fixups from JSON")
+}
+
 func TestStatusShowsDaemonNeedsRestart(t *testing.T) {
 	dir := cleanRepo(t)
 	ctx, cancel := context.WithCancel(t.Context())

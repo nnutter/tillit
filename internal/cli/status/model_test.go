@@ -234,6 +234,46 @@ func TestTableShowsMostStableStackID(t *testing.T) {
 	assert.NotContains(t, view, "v2:9876543")
 	assert.Contains(t, view, "v2:fedcba9")
 	assert.Contains(t, view, "ccccccc..ddddddd")
+	assert.NotContains(t, view, "fixup commits to squash")
+}
+
+func TestTableShowsFixupMarkerOnID(t *testing.T) {
+	branch, verification := sampleStatusData()
+	branch.Snapshot.Stacks = []commitstack.Stack{
+		{
+			Tip:      branch.Outcomes[0].Hash,
+			Key:      "11111111111111.." + branch.Outcomes[0].Hash,
+			ChangeID: "I0123456789abcdef0123456789abcdef01234567",
+			Commits:  []string{"11111111111111", "22222222222222", branch.Outcomes[0].Hash},
+		},
+		{
+			Tip:       branch.Outcomes[1].Hash,
+			Key:       branch.Outcomes[1].Hash,
+			PatchHash: "v2:fedcba9876543210",
+			Commits:   []string{branch.Outcomes[1].Hash},
+		},
+	}
+
+	m := NewModelWithRepo(branch, verification, daemon.State{Running: true}, ui.New(true, true), "/tmp/repo", 250*time.Millisecond)
+	view := stripANSI(m.View().Content)
+
+	var row0, row1 string
+	for line := range strings.SplitSeq(view, "\n") {
+		if strings.Contains(line, "First commit") {
+			row0 = line
+		}
+		if strings.Contains(line, "Second commit") {
+			row1 = line
+		}
+	}
+	require.NotEmpty(t, row0)
+	require.NotEmpty(t, row1)
+
+	assert.Contains(t, row0, "I0123456 +2")
+	assert.NotContains(t, row0, "+2 First commit")
+	assert.NotContains(t, row1, "+")
+	assert.Equal(t, lipgloss.Width(row0[:strings.Index(row0, "✓ passed")]), lipgloss.Width(row1[:strings.Index(row1, "⚠ error")]), "ID width should accommodate +N without shifting columns")
+	assert.Contains(t, view, "Note: 1 stack has fixup commits to squash (+N in ID).")
 }
 
 func TestViewShowsDaemonNeedsRestart(t *testing.T) {

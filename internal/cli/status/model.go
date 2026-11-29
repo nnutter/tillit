@@ -193,6 +193,7 @@ func (m model) View() tea.View {
 	// Table.
 	b.WriteString(m.table.View())
 	b.WriteString(identityWarning(m.branch))
+	b.WriteString(fixupNotice(m.branch))
 	b.WriteString("\n\n")
 
 	// Help footer.
@@ -542,9 +543,10 @@ const (
 
 func buildTableData(branch validator.BranchResult, verification verifier.BranchResult, theme ui.Theme, cursor, tableWidth int) ([]table.Column, []table.Row) {
 	ids := stackIDs(branch.Snapshot.Stacks)
+	fixups := stackFixups(branch.Snapshot.Stacks)
 	idWidth := 7
-	for _, id := range ids {
-		idWidth = max(idWidth, len(id))
+	for tip, id := range ids {
+		idWidth = max(idWidth, tableIDWidth(id, fixups[tip]))
 	}
 	subjectWidth := max(minSubjectWidth, tableWidth-fixedColumnsWidth-idWidth)
 	cols := []table.Column{
@@ -558,10 +560,10 @@ func buildTableData(branch validator.BranchResult, verification verifier.BranchR
 		{Title: "Subject", Width: subjectWidth},
 	}
 
-	return cols, buildTableRows(branch, verification, theme, cursor, subjectWidth, ids)
+	return cols, buildTableRows(branch, verification, theme, cursor, subjectWidth, ids, fixups)
 }
 
-func buildTableRows(branch validator.BranchResult, verification verifier.BranchResult, theme ui.Theme, cursor, subjectWidth int, ids map[string]string) []table.Row {
+func buildTableRows(branch validator.BranchResult, verification verifier.BranchResult, theme ui.Theme, cursor, subjectWidth int, ids map[string]string, fixups map[string]int) []table.Row {
 	byHash := make(map[string]verifier.BranchOutcome, len(verification.Outcomes))
 	for _, out := range verification.Outcomes {
 		byHash[out.Hash] = out
@@ -573,7 +575,7 @@ func buildTableRows(branch validator.BranchResult, verification verifier.BranchR
 		if i == cursor {
 			indicator = theme.SymSelected
 		}
-		id := idForTip(ids, item.Hash)
+		id := formatTableID(idForTip(ids, item.Hash), fixups[item.Hash], theme)
 		val := theme.ValidationBadge(item.State)
 		vOut := byHash[item.Hash]
 		verif := verificationBadge(vOut, theme)

@@ -77,6 +77,7 @@ func renderPlain(w io.Writer, branch validator.BranchResult, verification verifi
 		byHash[out.Hash] = out
 	}
 	ids := stackIDs(branch.Snapshot.Stacks)
+	fixups := stackFixups(branch.Snapshot.Stacks)
 	for _, item := range branch.Outcomes {
 		verif := plainVerification(byHash[item.Hash])
 		line := fmt.Sprintf("%s %s %s", idForTip(ids, item.Hash), item.Subject, item.State)
@@ -87,6 +88,9 @@ func renderPlain(w io.Writer, branch validator.BranchResult, verification verifi
 			line, verif, item.Identities.Change, item.Identities.Code, item.Identities.Commits)
 		if item.Identities.Warning != "" {
 			line += " | Warning: " + item.Identities.Warning
+		}
+		if n := fixups[item.Hash]; n > 0 {
+			line += fmt.Sprintf(" | Fixups: %d", n)
 		}
 		b.WriteString(line + "\n")
 	}
@@ -105,6 +109,22 @@ func identityWarning(branch validator.BranchResult) string {
 		}
 	}
 	return ""
+}
+
+func fixupNotice(branch validator.BranchResult) string {
+	var count int
+	for _, stack := range branch.Snapshot.Stacks {
+		if len(stack.Commits) > 1 {
+			count++
+		}
+	}
+	if count == 0 {
+		return ""
+	}
+	if count == 1 {
+		return "\nNote: 1 stack has fixup commits to squash (+N in ID)."
+	}
+	return fmt.Sprintf("\nNote: %d stacks have fixup commits to squash (+N in ID).", count)
 }
 
 func plainSummary(branch validator.BranchResult, verification verifier.BranchResult) string {
@@ -155,6 +175,7 @@ func renderColor(w io.Writer, branch validator.BranchResult, verification verifi
 	// Table header is already styled via tableStyles.
 	b.WriteString(t.View())
 	b.WriteString(identityWarning(branch))
+	b.WriteString(fixupNotice(branch))
 	b.WriteString("\n\n")
 
 	// Footer hint - help style.
@@ -190,6 +211,7 @@ type statusCommit struct {
 	TestedTip    string             `json:"tested_tip,omitempty"`
 	Hash         string             `json:"commit"`
 	Subject      string             `json:"subject"`
+	Fixups       int                `json:"fixups,omitzero"`
 	Validation   string             `json:"validation"`
 	Error        string             `json:"error,omitempty"`
 	Verification statusVerification `json:"verification"`
@@ -217,6 +239,7 @@ func renderJSON(w io.Writer, branch validator.BranchResult, verification verifie
 	}
 
 	ids := stackIDs(branch.Snapshot.Stacks)
+	fixups := stackFixups(branch.Snapshot.Stacks)
 	commits := make([]statusCommit, 0, len(branch.Outcomes))
 	for _, item := range branch.Outcomes {
 		commits = append(commits, statusCommit{
@@ -225,6 +248,7 @@ func renderJSON(w io.Writer, branch validator.BranchResult, verification verifie
 			IdentityStatus: item.Identities,
 			TestedTip:      item.TestedTip,
 			Subject:        item.Subject,
+			Fixups:         fixups[item.Hash],
 			Validation:     item.State,
 			Error:          item.Error,
 			Verification:   jsonVerification(byHash[item.Hash]),
