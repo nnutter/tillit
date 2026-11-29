@@ -102,6 +102,7 @@ type model struct {
 	branch       auditor.BranchResult
 	verification verifier.BranchResult
 	daemon       daemon.State
+	triggers     string
 
 	repo     string
 	interval time.Duration
@@ -127,6 +128,7 @@ type refreshMsg struct {
 	branch       auditor.BranchResult
 	verification verifier.BranchResult
 	daemon       daemon.State
+	triggers     string
 	fetchErr     error
 }
 
@@ -216,6 +218,7 @@ func fetchStatusMsg(ctx context.Context, repo string) refreshMsg {
 		branch:       branch,
 		verification: verification,
 		daemon:       daemonState,
+		triggers:     validationTriggers(repo),
 	}
 }
 
@@ -425,26 +428,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m model) View() tea.View {
 	var b strings.Builder
 
-	// Header - semantic.
-	b.WriteString(m.theme.Title.Render("Tillit"))
-	b.WriteString("\n")
-
-	daemonStr := m.theme.DaemonBadge(m.daemon.Running, m.daemon.NeedsRestart)
-	if m.theme.ColorEnabled {
-		daemonStr = m.theme.BranchInfo.Render("Daemon: ") + daemonStr
-	} else {
-		daemonStr = fmt.Sprintf("daemon: %s", daemonStr)
-	}
-	if len(m.branch.Snapshot.Branch) > 0 {
-		branchLine := fmt.Sprintf("Branch: %s   Head: %s   Base: %s",
-			m.branch.Snapshot.Branch,
-			ui.ShortHash(m.branch.Snapshot.Head),
-			ui.ShortHash(m.branch.Snapshot.Base),
-		)
-		b.WriteString(lipgloss.JoinHorizontal(lipgloss.Left, m.theme.BranchInfo.Render(branchLine), "   ", daemonStr))
-	} else {
-		b.WriteString(daemonStr)
-	}
+	b.WriteString(statusTitle(m.daemon, m.theme))
+	b.WriteByte('\n')
+	b.WriteString(styledStatusMetadata(m.triggers, m.branch.Snapshot, m.theme))
 	b.WriteString("\n\n")
 
 	b.WriteString(buildSummary(m.branch, m.verification, m.theme))
@@ -465,7 +451,7 @@ func (m model) View() tea.View {
 	// Apply document padding.
 	content := b.String()
 	if m.theme.ColorEnabled {
-		content = m.theme.Document.Render(content)
+		content = m.theme.Document.PaddingTop(0).Render(content)
 	}
 
 	// Overlay the feedback pop-over when a commit is selected.
@@ -590,6 +576,7 @@ func updateRefreshMsg(m *model, msg refreshMsg) (tea.Model, tea.Cmd) {
 		m.branch = msg.branch
 		m.verification = msg.verification
 		m.daemon = msg.daemon
+		m.triggers = msg.triggers
 		m.rebuildTableLocked()
 		if isShowingDetail(m) {
 			return *m, m.refreshCmd()

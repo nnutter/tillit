@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"charm.land/bubbles/v2/table"
-	"charm.land/lipgloss/v2"
+	"github.com/nnutter/commitstack"
 
 	"github.com/nnutter/tillit/internal/auditor"
 	"github.com/nnutter/tillit/internal/daemon"
@@ -16,38 +16,51 @@ import (
 )
 
 // renderStatic writes the non-interactive status view.
-func renderStatic(w io.Writer, branch auditor.BranchResult, verification verifier.BranchResult, daemonState daemon.State, theme ui.Theme) error {
+func renderStatic(w io.Writer, branch auditor.BranchResult, verification verifier.BranchResult, daemonState daemon.State, triggers string, theme ui.Theme) error {
 	if theme.ColorEnabled {
-		return renderColor(w, branch, verification, daemonState, theme)
+		return renderColor(w, branch, verification, daemonState, triggers, theme)
 	}
-	return renderPlain(w, branch, verification, daemonState, theme)
+	return renderPlain(w, branch, verification, daemonState, triggers, theme)
 }
 
-func renderPlain(w io.Writer, branch auditor.BranchResult, verification verifier.BranchResult, daemonState daemon.State, theme ui.Theme) error {
-	// Header - plain but improved over the historic single line.
-	// Keep historics: "daemon: running" substring is produced.
-	// Use theme (which is plain) for consistent rendering.
+func statusTitle(daemonState daemon.State, theme ui.Theme) string {
+	return theme.Title.Render("Tillit") + " " + theme.DaemonBadge(daemonState.Running, daemonState.NeedsRestart)
+}
+
+func triggersLabel(triggers string) string {
+	if triggers == "" {
+		triggers = "unavailable"
+	}
+	return "Triggers: " + triggers
+}
+
+func styledStatusMetadata(triggers string, snapshot commitstack.Snapshot, theme ui.Theme) string {
+	line := triggersLabel(triggers)
+	if snapshot.Branch != "" {
+		line += fmt.Sprintf("   Branch: %s   Head: %s   Base: %s",
+			snapshot.Branch, ui.ShortHash(snapshot.Head), ui.ShortHash(snapshot.Base))
+	}
+	return theme.BranchInfo.Render(line)
+}
+
+func renderPlain(w io.Writer, branch auditor.BranchResult, verification verifier.BranchResult, daemonState daemon.State, triggers string, theme ui.Theme) error {
 	var b strings.Builder
 
-	// Title
-	b.WriteString("Tillit\n")
-	b.WriteString(strings.Repeat("=", 30) + "\n")
+	b.WriteString(statusTitle(daemonState, theme))
+	b.WriteByte('\n')
 
-	// Daemon line - keep legacy "daemon:" prefix for compatibility.
-	fmt.Fprintf(&b, "daemon: %s\n", theme.DaemonBadge(daemonState.Running, daemonState.NeedsRestart))
-
-	// Branch info
+	b.WriteString(triggersLabel(triggers))
 	if len(branch.Snapshot.Branch) > 0 {
-		fmt.Fprintf(&b, "branch: %s\n", branch.Snapshot.Branch)
+		fmt.Fprintf(&b, "   branch: %s", branch.Snapshot.Branch)
 		// Tip and boundary are helpful for debugging.
 		if branch.Snapshot.Head != "" {
-			fmt.Fprintf(&b, "head: %s\n", branch.Snapshot.Head)
+			fmt.Fprintf(&b, "   head: %s", branch.Snapshot.Head)
 		}
 		if branch.Snapshot.Base != "" {
-			fmt.Fprintf(&b, "base: %s\n", branch.Snapshot.Base)
+			fmt.Fprintf(&b, "   base: %s", branch.Snapshot.Base)
 		}
 	}
-	b.WriteString("\n")
+	b.WriteString("\n" + strings.Repeat("=", 30) + "\n\n")
 
 	// Summary - plain counts, helpful scanning.
 	// This replaces invisible counts previously. Always printed.
@@ -115,32 +128,12 @@ func plainVerification(out verifier.BranchOutcome) string {
 // renderColor draws the full styled view (TTY or forced color).
 // It uses bubble's table component for commits, lipgloss for header
 // and daemon badges, and the semantic theme for state colors.
-func renderColor(w io.Writer, branch auditor.BranchResult, verification verifier.BranchResult, daemonState daemon.State, theme ui.Theme) error {
+func renderColor(w io.Writer, branch auditor.BranchResult, verification verifier.BranchResult, daemonState daemon.State, triggers string, theme ui.Theme) error {
 	var b strings.Builder
 
-	// Title on its own line.
-	b.WriteString(theme.Title.Render("Tillit"))
-	b.WriteString("\n")
-
-	// Branch + daemon metadata line.
-	daemonStr := theme.DaemonBadge(daemonState.Running, daemonState.NeedsRestart)
-	daemonLine := fmt.Sprintf("daemon: %s", daemonStr)
-	if theme.ColorEnabled {
-		prefix := theme.BranchInfo.Render("Daemon:")
-		daemonLine = lipgloss.JoinHorizontal(lipgloss.Left,
-			prefix, " ", daemonStr,
-		)
-	}
-	if len(branch.Snapshot.Branch) > 0 {
-		branchLine := fmt.Sprintf("Branch: %s   Head: %s   Base: %s",
-			branch.Snapshot.Branch,
-			ui.ShortHash(branch.Snapshot.Head),
-			ui.ShortHash(branch.Snapshot.Base),
-		)
-		b.WriteString(lipgloss.JoinHorizontal(lipgloss.Left, theme.BranchInfo.Render(branchLine), "   ", daemonLine))
-	} else {
-		b.WriteString(daemonLine)
-	}
+	b.WriteString(statusTitle(daemonState, theme))
+	b.WriteByte('\n')
+	b.WriteString(styledStatusMetadata(triggers, branch.Snapshot, theme))
 	b.WriteString("\n\n")
 
 	b.WriteString(buildSummary(branch, verification, theme))
@@ -167,7 +160,7 @@ func renderColor(w io.Writer, branch auditor.BranchResult, verification verifier
 	b.WriteString("\n")
 
 	// Document padding.
-	content := theme.Document.Render(b.String())
+	content := theme.Document.PaddingTop(0).Render(b.String())
 	_, err := io.WriteString(w, content)
 	return err
 }

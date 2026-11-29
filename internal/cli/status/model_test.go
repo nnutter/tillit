@@ -160,17 +160,14 @@ func TestViewOmitsAutoRefreshFooter(t *testing.T) {
 func TestHeaderLayout(t *testing.T) {
 	branch, verification := sampleStatusData()
 	m := NewModelWithRepo(branch, verification, daemon.State{Running: true}, ui.New(true, true), "/tmp/repo", 250*time.Millisecond)
+	m.triggers = "code, commits"
 
 	view := m.View()
 	assert.Equal(t, "Tillit", view.WindowTitle)
 
 	lines := strings.Split(stripANSI(view.Content), "\n")
-	titleIdx, metaIdx, validIdx := -1, -1, -1
+	metaIdx, validIdx := -1, -1
 	for i, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "Tillit" {
-			titleIdx = i
-		}
 		if strings.Contains(line, "Branch:") {
 			metaIdx = i
 		}
@@ -179,11 +176,11 @@ func TestHeaderLayout(t *testing.T) {
 		}
 	}
 
-	require.NotEqual(t, -1, titleIdx, "expected standalone Tillit title line")
-	require.NotEqual(t, -1, metaIdx, "expected branch metadata line")
+	require.Equal(t, 1, metaIdx, "expected branch metadata on the second line")
 	require.NotEqual(t, -1, validIdx, "expected validation summary line")
-	assert.Equal(t, strings.Index(lines[metaIdx], "Branch:"), strings.Index(lines[titleIdx], "Tillit"), "Tillit title should align with Branch without extra indent")
-	assert.Contains(t, lines[metaIdx], "Daemon:")
+	assert.Equal(t, "Tillit ● running", strings.TrimSpace(lines[0]))
+	assert.Equal(t, "Triggers: code, commits   Branch: feature   Head: aaaaaaa   Base: 0000000", strings.TrimSpace(lines[metaIdx]))
+	assert.Equal(t, strings.Index(lines[metaIdx], "Triggers:"), strings.Index(lines[0], "Tillit"), "Tillit title should align with Triggers")
 	assert.Equal(t, metaIdx+2, validIdx, "expected blank line between metadata line and summaries")
 	assert.Empty(t, strings.TrimSpace(lines[metaIdx+1]))
 }

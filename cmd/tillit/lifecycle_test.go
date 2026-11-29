@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"os"
@@ -105,14 +106,27 @@ func checkForeground(t *testing.T, bin, repo string, env []string, interrupt boo
 	t.Cleanup(func() { _ = cmd.Process.Kill() })
 	result := make(chan error, 1)
 	go func() { result <- cmd.Wait() }()
-	status := func() string {
-		check := exec.CommandContext(t.Context(), bin, "--repo", repo, "status", "--no-start")
+	status := func() (string, error) {
+		check := exec.CommandContext(t.Context(), bin, "--repo", repo, "status", "--json")
 		check.Env = env
-		out, _ := check.CombinedOutput()
-		return string(out)
+		out, err := check.CombinedOutput()
+		if err != nil {
+			return "", fmt.Errorf("read status: %w: %s", err, out)
+		}
+		var report struct {
+			Daemon string `json:"daemon"`
+		}
+		if err := json.Unmarshal(out, &report); err != nil {
+			return "", fmt.Errorf("decode status: %w", err)
+		}
+		return report.Daemon, nil
 	}
 	require.Eventually(t, func() bool {
-		return strings.Contains(status(), "daemon: running")
+		state, err := status()
+		if err != nil {
+			return false
+		}
+		return state == "running"
 	}, 10*time.Second, 50*time.Millisecond)
 	if interrupt {
 		require.NoError(t, cmd.Process.Signal(os.Interrupt))
@@ -128,7 +142,9 @@ func checkForeground(t *testing.T, bin, repo string, env []string, interrupt boo
 	case <-time.After(5 * time.Second):
 		require.FailNow(t, "foreground daemon did not exit")
 	}
-	require.Contains(t, status(), "daemon: stopped")
+	state, err := status()
+	require.NoError(t, err)
+	require.Equal(t, "stopped", state)
 }
 
 func TestStopKillStopsValidationDescendants(t *testing.T) {

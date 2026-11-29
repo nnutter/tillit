@@ -27,6 +27,7 @@ import (
 func TestStatusShowsEveryBranchCommit(t *testing.T) {
 	dir := cleanRepo(t)
 	writeConfig(t, dir, []string{"false"}, "")
+	execute(t, dir, "config", "set", "validate.triggers", `["commits","code"]`)
 	repo, err := git.PlainOpen(dir)
 	require.NoError(t, err)
 	defer func() { _ = repo.Close() }()
@@ -40,7 +41,10 @@ func TestStatusShowsEveryBranchCommit(t *testing.T) {
 	second, err := wt.Commit("later pending", &git.CommitOptions{Author: sig, AllowEmptyCommits: true})
 	require.NoError(t, err)
 	out := execute(t, dir, "status", "--simple")
-	require.Contains(t, out, "daemon: stopped")
+	header, rest, _ := strings.Cut(out, "\n")
+	metadata, _, _ := strings.Cut(rest, "\n")
+	require.Equal(t, "Tillit stopped", header)
+	require.Contains(t, metadata, "Triggers: commits, code   branch: ")
 	require.Contains(t, out, first.String()[:7]+" first failure failed")
 	require.Contains(t, out, second.String()[:7]+" later pending pending")
 	require.Contains(t, out, "Change: — | Code: — | Commits: current | Warning: Change-Id is missing")
@@ -131,7 +135,8 @@ func TestStatusShowsDaemonNeedsRestart(t *testing.T) {
 	require.NoError(t, os.WriteFile(versionPath, []byte("stale-fingerprint\n"), 0o600))
 
 	simple := execute(t, dir, "status", "--simple")
-	require.Contains(t, simple, "daemon: running (needs restart)")
+	header, _, _ := strings.Cut(simple, "\n")
+	require.Equal(t, "Tillit running (needs restart)", header)
 
 	rawJSON := execute(t, dir, "status", "--json")
 	var report struct {
