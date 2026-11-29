@@ -253,6 +253,18 @@ func TestResetFailedValidation(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, reset)
 
+	// The failed run still supplies the comparison while retry is pending.
+	reset, err = auditor.ResetFailedValidation(t.Context(), dir, failedHash)
+	require.NoError(t, err)
+	require.True(t, reset)
+	pending, err := auditor.ReportBranch(t.Context(), dir)
+	require.NoError(t, err)
+	require.Equal(t, "pending", pending.Outcomes[1].State)
+	require.Equal(t, result.Outcomes[1].Identities, pending.Outcomes[1].Identities)
+	result, err = auditor.ValidateBranch(t.Context(), dir)
+	require.NoError(t, err)
+	require.Equal(t, "failed", result.Outcomes[1].State)
+
 	runGit(t, dir, "commit", "--amend", "-m", stackMessage("rewritten flaky", true))
 	current := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
 	report, err := auditor.ReportEvidence(t.Context(), dir)

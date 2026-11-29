@@ -16,12 +16,6 @@ import (
 )
 
 // renderStatic writes the non-interactive status view.
-//
-// When theme.ColorEnabled is true the view is drawn with lipgloss
-// styling, tables and semantic colors. When false (piped or tests)
-// it falls back to a plain, greppable format that still contains
-// the historical substrings (hash + subject + state and
-// "verification: ..." ).
 func renderStatic(w io.Writer, branch auditor.BranchResult, verification verifier.BranchResult, daemonState daemon.State, theme ui.Theme) error {
 	if theme.ColorEnabled {
 		return renderColor(w, branch, verification, daemonState, theme)
@@ -61,11 +55,7 @@ func renderPlain(w io.Writer, branch auditor.BranchResult, verification verifier
 	b.WriteString(summary)
 	b.WriteString("\n\n")
 
-	// Commits - one per line, plain, preserving historic triple.
-	// Format: "<hash> <subject> <state> | verification: <verif>"
-	// Plus optional error suffix after state.
-	// This is intentionally not a table so that the triple
-	// "hash subject state" remains greppable as before.
+	// Print one row per stack with its display ID, state, and identity comparisons.
 	byHash := make(map[string]verifier.BranchOutcome, len(verification.Outcomes))
 	for _, out := range verification.Outcomes {
 		byHash[out.Hash] = out

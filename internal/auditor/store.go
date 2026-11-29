@@ -129,13 +129,18 @@ func recordBranchOutcome(ctx context.Context, db *sql.DB, key string, stack comm
 	if isCachedState(outcome.State) {
 		completedAt = time.Now().UnixNano()
 	}
+	// Keep the last completed identities available for status while the
+	// current attempt is running or has encountered an infrastructure error.
 	_, err := db.ExecContext(ctx, `
 		INSERT INTO branch_validation (commit_hash, input, state, error, evidence, change_id, patch_hash, stack_key, completed_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (commit_hash, input) DO UPDATE SET
 			state = excluded.state, error = excluded.error, evidence = excluded.evidence,
-			change_id = excluded.change_id, patch_hash = excluded.patch_hash, stack_key = excluded.stack_key,
-			completed_at = CASE WHEN branch_validation.state = excluded.state THEN branch_validation.completed_at ELSE excluded.completed_at END
+			change_id = CASE WHEN excluded.completed_at = 0 THEN branch_validation.change_id ELSE excluded.change_id END,
+			patch_hash = CASE WHEN excluded.completed_at = 0 THEN branch_validation.patch_hash ELSE excluded.patch_hash END,
+			stack_key = CASE WHEN excluded.completed_at = 0 THEN branch_validation.stack_key ELSE excluded.stack_key END,
+			completed_at = CASE WHEN excluded.completed_at = 0 OR branch_validation.state = excluded.state
+				THEN branch_validation.completed_at ELSE excluded.completed_at END
 	`, stack.Tip, key, outcome.State, outcome.Error, raw, stack.ChangeID, stack.PatchHash, stack.Key, completedAt)
 	return err
 }
@@ -207,7 +212,7 @@ func comparisonRun(ctx context.Context, store validationStore, stack commitstack
 	return scanValidationRun(store.db.QueryRowContext(ctx, `
 		SELECT commit_hash, state, error, '', change_id, patch_hash, stack_key
 		FROM branch_validation
-		WHERE input = ?1 AND state IN ('passed', 'failed') AND (
+		WHERE input = ?1 AND completed_at > 0 AND (
 			(stack_key <> '' AND stack_key = ?2)
 			OR (change_id <> '' AND change_id = ?3)
 			OR (patch_hash <> '' AND patch_hash = ?4)
@@ -269,8 +274,7 @@ func requestValidationRetry(ctx context.Context, db *sql.DB, stack commitstack.S
 		INSERT INTO branch_validation (commit_hash, input, state, error, change_id, patch_hash, stack_key)
 		VALUES (?, ?, 'retry', '', ?, ?, ?)
 		ON CONFLICT (commit_hash, input) DO UPDATE SET
-			state = excluded.state, error = '', evidence = '', completed_at = 0,
-			change_id = excluded.change_id, patch_hash = excluded.patch_hash, stack_key = excluded.stack_key
+			state = excluded.state, error = '', evidence = ''
 		WHERE branch_validation.state IN ('passed', 'failed')
 	`, stack.Tip, key, stack.ChangeID, stack.PatchHash, stack.Key)
 	if err != nil {
