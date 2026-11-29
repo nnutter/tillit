@@ -54,10 +54,16 @@ func ResetVerification(ctx context.Context, repoPath, hash string) (bool, error)
 	}
 	for _, stack := range snapshot.Stacks {
 		if stack.Tip == hash {
-			return resetStackVerification(ctx, repoPath, stack)
+			return ResetStackVerification(ctx, repoPath, stack)
 		}
 	}
 	return false, nil
+}
+
+// ResetStackVerification clears the cached verification result for a stack
+// already resolved by the caller.
+func ResetStackVerification(ctx context.Context, repoPath string, stack commitstack.Stack) (bool, error) {
+	return resetStackVerification(ctx, repoPath, stack)
 }
 
 func resetStackVerification(ctx context.Context, repoPath string, stack commitstack.Stack) (bool, error) {

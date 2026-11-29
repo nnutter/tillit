@@ -300,11 +300,18 @@ func TestRetryKeyResetsValidationToPending(t *testing.T) {
 	assert.Contains(t, stripANSI(m.View().Content), "r retry")
 
 	// Pressing r on a passed commit (cursor 0) resets it to pending.
+	staleGen := m.refreshGen
+	staleBranch := branch
 	next, cmd := m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
 	require.NotNil(t, cmd)
 	m = next.(model)
 	next, _ = m.Update(cmd())
 	m = next.(model)
+
+	// A stale refresh that started before retry must not revert the row to passed.
+	next, _ = m.Update(refreshMsg{gen: staleGen, branch: staleBranch, verification: verification, daemon: daemon.State{Running: true}})
+	m = next.(model)
+	require.Equal(t, "pending", m.branch.Outcomes[0].State)
 
 	// Move to the failed commit (cursor 1) and press r.
 	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})

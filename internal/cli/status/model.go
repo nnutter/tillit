@@ -12,6 +12,7 @@ import (
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/nnutter/commitstack"
 
 	"github.com/nnutter/tillit/internal/auditor"
 	"github.com/nnutter/tillit/internal/daemon"
@@ -134,6 +135,7 @@ type model struct {
 	stopDaemon bool
 	controller daemonController
 	paused     bool
+	refreshGen uint64
 
 	width  int
 	height int
@@ -232,10 +234,13 @@ func (m model) refreshCmd() tea.Cmd {
 	}
 	repo := m.repo
 	interval := m.interval
+	gen := m.refreshGen
 	return tea.Tick(interval, func(_ time.Time) tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		return fetchStatusMsg(ctx, repo)
+		msg := fetchStatusMsg(ctx, repo)
+		msg.gen = gen
+		return msg
 	})
 }
 
@@ -321,6 +326,7 @@ func (m model) tableWidth() int {
 }
 
 type refreshMsg struct {
+	gen          uint64
 	branch       auditor.BranchResult
 	verification verifier.BranchResult
 	daemon       daemon.State
@@ -432,9 +438,18 @@ func fetchFeedbackMsg(ctx context.Context, repo, hash string) feedbackMsg {
 	return feedbackMsg{hash: hash, err: fmt.Errorf("commit not found in feedback: %s", hash)}
 }
 
-func resetStackMsg(ctx context.Context, repo, hash string) retryMsg {
-	resetVal, valErr := auditor.ResetValidation(ctx, repo, hash)
-	resetVer, verErr := verifier.ResetVerification(ctx, repo, hash)
+func resetStackMsg(ctx context.Context, repo, hash string, stack commitstack.Stack, hasStack bool) retryMsg {
+	var (
+		resetVal, resetVer bool
+		valErr, verErr     error
+	)
+	if hasStack {
+		resetVal, valErr = auditor.ResetStackValidation(ctx, repo, stack)
+		resetVer, verErr = verifier.ResetStackVerification(ctx, repo, stack)
+	} else {
+		resetVal, valErr = auditor.ResetValidation(ctx, repo, hash)
+		resetVer, verErr = verifier.ResetVerification(ctx, repo, hash)
+	}
 	if valErr != nil {
 		return retryMsg{hash: hash, err: valErr}
 	}
@@ -614,6 +629,9 @@ func detailFooter(_ string, colorEnabled bool) string {
 }
 
 func updateRefreshMsg(m *model, msg refreshMsg) (tea.Model, tea.Cmd) {
+	if msg.gen < m.refreshGen {
+		return *m, m.refreshCmd()
+	}
 	m.fetchErr = msg.fetchErr
 	if msg.fetchErr == nil {
 		m.branch = msg.branch
@@ -648,6 +666,7 @@ func updateRetryMsg(m *model, msg retryMsg) (tea.Model, tea.Cmd) {
 	if !msg.anyReset() {
 		return *m, nil
 	}
+	m.refreshGen++
 	if msg.resetValidation {
 		clearValidationOutcome(m, msg.hash)
 	}
@@ -873,16 +892,27 @@ func retryDetail(m *model) (tea.Model, tea.Cmd) {
 	return *m, nil
 }
 
+func stackForHash(stacks []commitstack.Stack, hash string) (commitstack.Stack, bool) {
+	for _, stack := range stacks {
+		if stack.Tip == hash {
+			return stack, true
+		}
+	}
+	return commitstack.Stack{}, false
+}
+
 func retryOutcome(m *model, outcome auditor.BranchOutcome) (tea.Model, tea.Cmd) {
 	if outcome.State == "running" {
 		return *m, nil
 	}
+	m.refreshGen++
 	repo := m.repo
 	hash := outcome.Hash
+	stack, hasStack := stackForHash(m.branch.Snapshot.Stacks, hash)
 	return *m, func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		return resetStackMsg(ctx, repo, hash)
+		return resetStackMsg(ctx, repo, hash, stack, hasStack)
 	}
 }
 
