@@ -196,7 +196,7 @@ func TestTableColumnOrderAndExpandedSubject(t *testing.T) {
 
 	var header string
 	for line := range strings.SplitSeq(plain, "\n") {
-		if strings.Contains(line, "Commit Subject") {
+		if strings.Contains(line, "Subject") {
 			header = line
 			break
 		}
@@ -206,7 +206,7 @@ func TestTableColumnOrderAndExpandedSubject(t *testing.T) {
 	idPos := strings.Index(header, "ID")
 	validPos := strings.Index(header, "Validation")
 	verifPos := strings.Index(header, "Verification")
-	subjPos := strings.Index(header, "Commit Subject")
+	subjPos := strings.Index(header, "Subject")
 	require.NotEqual(t, -1, idPos)
 	assert.Less(t, idPos, validPos)
 	assert.Less(t, validPos, verifPos)

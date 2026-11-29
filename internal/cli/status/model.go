@@ -343,7 +343,7 @@ func buildTableData(branch auditor.BranchResult, verification verifier.BranchRes
 		{Title: "Change", Width: 7},
 		{Title: "Code", Width: 7},
 		{Title: "Commits", Width: 7},
-		{Title: "Commit Subject", Width: subjectWidth},
+		{Title: "Subject", Width: subjectWidth},
 	}
 
 	return cols, buildTableRows(branch, verification, theme, cursor, subjectWidth, ids)
