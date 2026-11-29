@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/nnutter/gittest"
 
+	"github.com/nnutter/tillit/internal/daemon"
 	"github.com/nnutter/tillit/internal/repository"
 )
 
@@ -68,8 +70,29 @@ func TestDetachedDaemonLifecycle(t *testing.T) {
 	require.NoError(t, err, "%s", out)
 	out, err = call(other, "start")
 	require.NoError(t, err, "%s", out)
-	out, err = call(other, "stop")
-	require.NoError(t, err, "%s", out)
+
+	t.Run("status quit", func(t *testing.T) {
+		cases := []struct {
+			key     string
+			running bool
+		}{
+			{key: "q", running: true},
+			{key: "Q", running: false},
+			{key: "Q", running: false},
+		}
+		for _, tc := range cases {
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			status := exec.CommandContext(ctx, bin, "--repo", other, "status", "--interactive", "--no-start")
+			status.Env = env
+			status.Stdin = strings.NewReader(tc.key)
+			out, err := status.CombinedOutput()
+			cancel()
+			require.NoError(t, err, "pressing %q: %s", tc.key, out)
+			running, err := daemon.Running(other)
+			require.NoError(t, err)
+			require.Equal(t, tc.running, running, "after pressing %q", tc.key)
+		}
+	})
 
 	gitDir := filepath.Join(repo, ".git")
 	checkout, err := repository.CheckoutDir(gitDir)

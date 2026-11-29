@@ -21,23 +21,25 @@ import (
 
 // KeyMap implements help.KeyMap for the status view.
 type KeyMap struct {
-	Up        key.Binding
-	Down      key.Binding
-	PageUp    key.Binding
-	PageDown  key.Binding
-	Top       key.Binding
-	Bottom    key.Binding
-	Detail    key.Binding
-	Retry     key.Binding
-	Quit      key.Binding
-	Help      key.Binding
-	ForceQuit key.Binding
+	Up          key.Binding
+	Down        key.Binding
+	PageUp      key.Binding
+	PageDown    key.Binding
+	Top         key.Binding
+	Bottom      key.Binding
+	Detail      key.Binding
+	Retry       key.Binding
+	Quit        key.Binding
+	QuitAndStop key.Binding
+	Help        key.Binding
+	ForceQuit   key.Binding
 }
 
 func (k KeyMap) FullHelp() [][]key.Binding {
 	return [][]key.Binding{
 		{k.Up, k.Down, k.PageUp, k.PageDown, k.Top, k.Bottom},
 		{k.Detail, k.Retry, k.Help, k.Quit, k.ForceQuit},
+		{k.QuitAndStop},
 	}
 }
 
@@ -83,6 +85,10 @@ func defaultKeyMap() KeyMap {
 			key.WithKeys("q", "esc"),
 			key.WithHelp("q", "quit"),
 		),
+		QuitAndStop: key.NewBinding(
+			key.WithKeys("Q"),
+			key.WithHelp("Q", "quit and stop daemon"),
+		),
 		Help: key.NewBinding(
 			key.WithKeys("?"),
 			key.WithHelp("?", "full help"),
@@ -104,9 +110,10 @@ type model struct {
 	daemon       daemon.State
 	triggers     string
 
-	repo     string
-	interval time.Duration
-	fetchErr error
+	repo       string
+	interval   time.Duration
+	fetchErr   error
+	stopDaemon bool
 
 	width  int
 	height int
@@ -666,6 +673,10 @@ func updateOtherMsg(m *model, msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func updateKeyMsg(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if key.Matches(msg, m.keys.QuitAndStop) {
+		m.stopDaemon = true
+		return *m, tea.Quit
+	}
 	if m.showDetail {
 		return updateDetailKey(m, msg)
 	}

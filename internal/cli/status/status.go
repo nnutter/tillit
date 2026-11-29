@@ -42,6 +42,7 @@ use --no-start to disable auto-start (--simple and --json imply --no-start).
 In the TUI, select a commit and press <enter> to see its feedback in a pop-over
 (scroll with ↑/↓, esc/enter to close). Press r on a failed commit to reset its
 validation to pending for retry.
+Press q to quit or Q to quit and stop the daemon.
 `,
 		Args: cobra.NoArgs,
 		RunE: run,
@@ -203,7 +204,7 @@ func runInteractive(cmd *cobra.Command, repo string, branch auditor.BranchResult
 		tea.WithInput(in),
 		// Ensure we handle resize automatically.
 	)
-	_, err := p.Run()
+	finalModel, err := p.Run()
 	if err != nil {
 		// If Bubble Tea cannot start (e.g., non-TTY piped), fall back to
 		// the lipgloss table rendering so the user still gets a
@@ -220,7 +221,17 @@ func runInteractive(cmd *cobra.Command, repo string, branch auditor.BranchResult
 			return nil
 		}
 	}
-	return nil
+	if !finalModel.(model).stopDaemon {
+		return nil
+	}
+	running, err := daemon.Running(repo)
+	if err != nil {
+		return fmt.Errorf("check daemon before stopping: %w", err)
+	}
+	if !running {
+		return nil
+	}
+	return daemon.Stop(cmd.Context(), repo, false)
 }
 
 func branchVerification(cmd *cobra.Command, repo string, snapshot commitstack.Snapshot) (verifier.BranchResult, error) {
