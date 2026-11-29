@@ -17,9 +17,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/nnutter/tillit/internal/auditor"
 	"github.com/nnutter/tillit/internal/daemon"
 	"github.com/nnutter/tillit/internal/ui"
+	"github.com/nnutter/tillit/internal/validator"
 	"github.com/nnutter/tillit/internal/verifier"
 )
 
@@ -29,26 +29,26 @@ func stripANSI(s string) string {
 	return ansiPattern.ReplaceAllString(s, "")
 }
 
-func sampleStatusData() (auditor.BranchResult, verifier.BranchResult) {
-	branch := auditor.BranchResult{
+func sampleStatusData() (validator.BranchResult, verifier.BranchResult) {
+	branch := validator.BranchResult{
 		Snapshot: commitstack.Snapshot{
 			Branch: "feature",
 			Head:   "aaaaaaa1111111",
 			Base:   "00000000000000",
 		},
-		Outcomes: []auditor.BranchOutcome{
+		Outcomes: []validator.BranchOutcome{
 			{
 				Hash:       "aaaaaaa1111111",
 				Subject:    "First commit",
 				State:      "passed",
-				Identities: auditor.IdentityStatus{Change: "current", Code: "stale", Commits: "stale"},
+				Identities: validator.IdentityStatus{Change: "ok", Code: "stale", Commits: "stale"},
 			},
 			{
 				Hash:       "bbbbbbb2222222",
 				Subject:    "Second commit",
 				State:      "error",
 				Error:      "validate command is not configured",
-				Identities: auditor.IdentityStatus{Change: "—", Code: "new", Commits: "new", Warning: "Change-Id is missing"},
+				Identities: validator.IdentityStatus{Change: "—", Code: "new", Commits: "new", Warning: "Change-Id is missing"},
 			},
 		},
 	}
@@ -178,7 +178,7 @@ func TestHeaderLayout(t *testing.T) {
 
 	require.Equal(t, 1, metaIdx, "expected branch metadata on the second line")
 	require.NotEqual(t, -1, validIdx, "expected validation summary line")
-	assert.Equal(t, "Tillit ● running", strings.TrimSpace(lines[0]))
+	assert.Equal(t, "Tillit ▶ running", strings.TrimSpace(lines[0]))
 	assert.Equal(t, "Triggers: code, commits   Branch: feature   Head: aaaaaaa   Base: 0000000", strings.TrimSpace(lines[metaIdx]))
 	assert.Equal(t, strings.Index(lines[metaIdx], "Triggers:"), strings.Index(lines[0], "Tillit"), "Tillit title should align with Triggers")
 	assert.Equal(t, metaIdx+2, validIdx, "expected blank line between metadata line and summaries")
@@ -196,7 +196,7 @@ func TestTableColumnOrderAndExpandedSubject(t *testing.T) {
 
 	var header string
 	for line := range strings.SplitSeq(plain, "\n") {
-		if strings.Contains(line, "Commit Subject") {
+		if strings.Contains(line, "Subject") {
 			header = line
 			break
 		}
@@ -206,7 +206,7 @@ func TestTableColumnOrderAndExpandedSubject(t *testing.T) {
 	idPos := strings.Index(header, "ID")
 	validPos := strings.Index(header, "Validation")
 	verifPos := strings.Index(header, "Verification")
-	subjPos := strings.Index(header, "Commit Subject")
+	subjPos := strings.Index(header, "Subject")
 	require.NotEqual(t, -1, idPos)
 	assert.Less(t, idPos, validPos)
 	assert.Less(t, validPos, verifPos)
@@ -215,14 +215,14 @@ func TestTableColumnOrderAndExpandedSubject(t *testing.T) {
 	assert.Contains(t, header, "Change")
 	assert.Contains(t, header, "Code")
 	assert.Contains(t, header, "Commits")
-	assert.Contains(t, plain, "current")
+	assert.Contains(t, plain, "ok")
 	assert.Contains(t, plain, "stale")
 	assert.Contains(t, plain, "Warning: Change-Id is missing")
 }
 
 func TestTableShowsMostStableStackID(t *testing.T) {
 	branch, verification := sampleStatusData()
-	branch.Outcomes = append(branch.Outcomes, auditor.BranchOutcome{Hash: "ddddddd1111111", Subject: "Empty stack", State: "pending"})
+	branch.Outcomes = append(branch.Outcomes, validator.BranchOutcome{Hash: "ddddddd1111111", Subject: "Empty stack", State: "pending"})
 	branch.Snapshot.Stacks = []commitstack.Stack{
 		{Tip: branch.Outcomes[0].Hash, Key: branch.Outcomes[0].Hash, ChangeID: "I0123456789abcdef0123456789abcdef01234567", PatchHash: "v2:9876543210"},
 		{Tip: branch.Outcomes[1].Hash, Key: branch.Outcomes[1].Hash, PatchHash: "v2:fedcba9876543210"},
@@ -234,6 +234,46 @@ func TestTableShowsMostStableStackID(t *testing.T) {
 	assert.NotContains(t, view, "v2:9876543")
 	assert.Contains(t, view, "v2:fedcba9")
 	assert.Contains(t, view, "ccccccc..ddddddd")
+	assert.NotContains(t, view, "fixup commits to squash")
+}
+
+func TestTableShowsFixupMarkerOnID(t *testing.T) {
+	branch, verification := sampleStatusData()
+	branch.Snapshot.Stacks = []commitstack.Stack{
+		{
+			Tip:      branch.Outcomes[0].Hash,
+			Key:      "11111111111111.." + branch.Outcomes[0].Hash,
+			ChangeID: "I0123456789abcdef0123456789abcdef01234567",
+			Commits:  []string{"11111111111111", "22222222222222", branch.Outcomes[0].Hash},
+		},
+		{
+			Tip:       branch.Outcomes[1].Hash,
+			Key:       branch.Outcomes[1].Hash,
+			PatchHash: "v2:fedcba9876543210",
+			Commits:   []string{branch.Outcomes[1].Hash},
+		},
+	}
+
+	m := NewModelWithRepo(branch, verification, daemon.State{Running: true}, ui.New(true, true), "/tmp/repo", 250*time.Millisecond)
+	view := stripANSI(m.View().Content)
+
+	var row0, row1 string
+	for line := range strings.SplitSeq(view, "\n") {
+		if strings.Contains(line, "First commit") {
+			row0 = line
+		}
+		if strings.Contains(line, "Second commit") {
+			row1 = line
+		}
+	}
+	require.NotEmpty(t, row0)
+	require.NotEmpty(t, row1)
+
+	assert.Contains(t, row0, "I0123456 +2")
+	assert.NotContains(t, row0, "+2 First commit")
+	assert.NotContains(t, row1, "+")
+	assert.Equal(t, lipgloss.Width(row0[:strings.Index(row0, "✓ passed")]), lipgloss.Width(row1[:strings.Index(row1, "⚠ error")]), "ID width should accommodate +N without shifting columns")
+	assert.Contains(t, view, "Note: 1 stack has fixup commits to squash (+N in ID).")
 }
 
 func TestViewShowsDaemonNeedsRestart(t *testing.T) {
@@ -243,10 +283,10 @@ func TestViewShowsDaemonNeedsRestart(t *testing.T) {
 	assert.NotContains(t, stripANSI(synced.View().Content), "(needs restart)")
 
 	stale := NewModelWithRepo(branch, verification, daemon.State{Running: true, NeedsRestart: true}, ui.New(true, true), "/tmp/repo", 250*time.Millisecond)
-	assert.Contains(t, stripANSI(stale.View().Content), "● running (needs restart)")
+	assert.Contains(t, stripANSI(stale.View().Content), "▶ running (needs restart)")
 }
 
-func setupFailedRepo(t *testing.T) (string, auditor.BranchResult) {
+func setupFailedRepo(t *testing.T) (string, validator.BranchResult) {
 	t.Helper()
 	gittest.WithSetenvEnviron(t)
 	dir := t.TempDir()
@@ -284,7 +324,7 @@ func setupFailedRepo(t *testing.T) (string, auditor.BranchResult) {
 	writeCfg([]string{"sh", "-c", "exit 1"})
 	runGit("commit", "-m", "fails")
 
-	branch, err := auditor.ValidateBranch(t.Context(), dir)
+	branch, err := validator.ValidateBranch(t.Context(), dir)
 	require.NoError(t, err)
 	require.Len(t, branch.Outcomes, 2)
 	require.Equal(t, "passed", branch.Outcomes[0].State)
@@ -292,17 +332,26 @@ func setupFailedRepo(t *testing.T) (string, auditor.BranchResult) {
 	return dir, branch
 }
 
-func TestRetryKeyResetsFailedValidationToPending(t *testing.T) {
+func TestRetryKeyResetsValidationToPending(t *testing.T) {
 	dir, branch := setupFailedRepo(t)
 	verification := verifier.BranchResult{Snapshot: branch.Snapshot}
 	m := NewModelWithRepo(branch, verification, daemon.State{Running: true}, ui.New(true, true), dir, 250*time.Millisecond)
 
 	assert.Contains(t, stripANSI(m.View().Content), "r retry")
 
-	// Pressing r on a passed commit (cursor 0) is a no-op.
+	// Pressing r on a passed commit (cursor 0) resets it to pending.
+	staleGen := m.refreshGen
+	staleBranch := branch
 	next, cmd := m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
-	assert.Nil(t, cmd)
+	require.NotNil(t, cmd)
 	m = next.(model)
+	next, _ = m.Update(cmd())
+	m = next.(model)
+
+	// A stale refresh that started before retry must not revert the row to passed.
+	next, _ = m.Update(refreshMsg{gen: staleGen, branch: staleBranch, verification: verification, daemon: daemon.State{Running: true}})
+	m = next.(model)
+	require.Equal(t, "pending", m.branch.Outcomes[0].State)
 
 	// Move to the failed commit (cursor 1) and press r.
 	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
@@ -316,14 +365,14 @@ func TestRetryKeyResetsFailedValidationToPending(t *testing.T) {
 	m = next.(model)
 
 	view := stripANSI(m.View().Content)
-	assert.Contains(t, view, "1 passed, 0 failed, 1 pending")
-	assert.Contains(t, view, "✓ passed")
+	assert.Contains(t, view, "0 passed, 0 failed, 2 pending")
 	assert.Contains(t, view, "○ pending")
+	assert.NotContains(t, view, "✓ passed")
 	assert.NotContains(t, view, "✗ failed")
 
-	report, err := auditor.ReportBranch(t.Context(), dir)
+	report, err := validator.ReportBranch(t.Context(), dir)
 	require.NoError(t, err)
-	require.Equal(t, "passed", report.Outcomes[0].State)
+	require.Equal(t, "pending", report.Outcomes[0].State)
 	require.Equal(t, "pending", report.Outcomes[1].State)
 }
 
@@ -353,4 +402,53 @@ func TestRetryKeyWorksFromDetailPopover(t *testing.T) {
 	assert.Contains(t, view, "1 passed, 0 failed, 1 pending")
 	assert.Contains(t, view, "○ pending")
 	assert.NotContains(t, view, "✗ failed")
+}
+
+type fakeController struct {
+	paused    bool
+	running   bool
+	stopCalls int
+}
+
+func (f *fakeController) Paused() bool { return f.paused }
+
+func (f *fakeController) StopValidation() bool {
+	if !f.running {
+		return false
+	}
+	f.stopCalls++
+	f.running = false
+	f.paused = true
+	return true
+}
+
+func (f *fakeController) TogglePause() bool {
+	f.paused = !f.paused
+	return f.paused
+}
+
+func TestModelPauseAndStopControls(t *testing.T) {
+	branch, verif := sampleStatusData()
+	theme := ui.New(false, true)
+	m := NewModel(branch, verif, daemon.State{Running: true}, theme)
+	ctrl := &fakeController{running: true}
+	m.setController(ctrl)
+
+	require.Contains(t, m.View().Content, "Tillit running")
+
+	next, _ := m.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
+	m = next.(model)
+	require.True(t, ctrl.paused)
+	require.Contains(t, m.View().Content, "Tillit paused")
+
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
+	m = next.(model)
+	require.False(t, ctrl.paused)
+	require.Contains(t, m.View().Content, "Tillit running")
+
+	next, _ = m.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
+	m = next.(model)
+	require.Equal(t, 1, ctrl.stopCalls)
+	require.True(t, ctrl.paused)
+	require.Contains(t, m.View().Content, "Tillit paused")
 }

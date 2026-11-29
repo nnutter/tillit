@@ -1,4 +1,4 @@
-package auditor_test
+package validator_test
 
 import (
 	"encoding/json/v2"
@@ -11,8 +11,8 @@ import (
 
 	"github.com/nnutter/gittest"
 
-	"github.com/nnutter/tillit/internal/auditor"
 	"github.com/nnutter/tillit/internal/repository"
+	"github.com/nnutter/tillit/internal/validator"
 )
 
 func TestValidateBranchRetriesInfrastructureErrors(t *testing.T) {
@@ -41,29 +41,29 @@ func TestValidateBranchRetriesInfrastructureErrors(t *testing.T) {
 	require.NoError(t, err)
 	writeFile(t, dest, "blocks checkout")
 
-	result, err := auditor.ValidateBranch(t.Context(), dir)
+	result, err := validator.ValidateBranch(t.Context(), dir)
 	require.NoError(t, err)
 	require.Equal(t, "error", result.Outcomes[0].State)
-	report, err := auditor.ReportBranch(t.Context(), dir)
+	report, err := validator.ReportBranch(t.Context(), dir)
 	require.NoError(t, err)
 	require.Equal(t, result.Outcomes, report.Outcomes)
 
 	require.NoError(t, os.Remove(dest))
-	result, err = auditor.ValidateBranch(t.Context(), dir)
+	result, err = validator.ValidateBranch(t.Context(), dir)
 	require.NoError(t, err)
 	require.Equal(t, "error", result.Outcomes[0].State)
 	require.Contains(t, result.Outcomes[0].Error, script)
-	report, err = auditor.ReportBranch(t.Context(), dir)
+	report, err = validator.ReportBranch(t.Context(), dir)
 	require.NoError(t, err)
 	require.Equal(t, result.Outcomes, report.Outcomes)
 
 	writeFile(t, script, "#!/bin/sh\nexit 0\n")
 	require.NoError(t, os.Chmod(script, 0o755))
-	result, err = auditor.ValidateBranch(t.Context(), dir)
+	result, err = validator.ValidateBranch(t.Context(), dir)
 	require.NoError(t, err)
 	require.Equal(t, "passed", result.Outcomes[0].State)
 	require.Empty(t, result.Outcomes[0].Error)
-	report, err = auditor.ReportBranch(t.Context(), dir)
+	report, err = validator.ReportBranch(t.Context(), dir)
 	require.NoError(t, err)
 	require.Equal(t, result.Outcomes, report.Outcomes)
 }
@@ -106,7 +106,7 @@ func TestValidateBranchHistoricalConfigAndCache(t *testing.T) {
 	runGit(t, dir, "worktree", "add", linked, "feature")
 	writeFile(t, filepath.Join(linked, "dirty"), "preserve")
 	before := runGit(t, linked, "status", "--porcelain")
-	report, err := auditor.ReportBranch(t.Context(), linked)
+	report, err := validator.ReportBranch(t.Context(), linked)
 	require.NoError(t, err)
 	require.Len(t, report.Outcomes, 2)
 	require.Equal(t, first, report.Outcomes[0].Hash)
@@ -115,7 +115,7 @@ func TestValidateBranchHistoricalConfigAndCache(t *testing.T) {
 	require.Equal(t, "pending", report.Outcomes[1].State)
 	_, err = os.Stat(log)
 	require.ErrorIs(t, err, os.ErrNotExist)
-	result, err := auditor.ValidateBranch(t.Context(), linked)
+	result, err := validator.ValidateBranch(t.Context(), linked)
 	require.NoError(t, err)
 	require.Equal(t, second, result.Snapshot.Head)
 	require.Len(t, result.Outcomes, 2)
@@ -135,7 +135,7 @@ func TestValidateBranchHistoricalConfigAndCache(t *testing.T) {
 	require.NoError(t, err)
 	marker := filepath.Join(dest, "cached-validation-marker")
 	writeFile(t, marker, "preserve")
-	cached, err := auditor.ValidateBranch(t.Context(), linked)
+	cached, err := validator.ValidateBranch(t.Context(), linked)
 	require.NoError(t, err)
 	require.Equal(t, result.Outcomes, cached.Outcomes)
 	require.Equal(t, "preserve", readFile(t, marker))
@@ -143,7 +143,7 @@ func TestValidateBranchHistoricalConfigAndCache(t *testing.T) {
 	require.Equal(t, before, runGit(t, linked, "status", "--porcelain"))
 	require.Equal(t, "preserve", readFile(t, filepath.Join(linked, "dirty")))
 	require.Equal(t, second, strings.TrimSpace(runGit(t, linked, "rev-parse", "HEAD")))
-	report, err = auditor.ReportBranch(t.Context(), linked)
+	report, err = validator.ReportBranch(t.Context(), linked)
 	require.NoError(t, err)
 	require.Equal(t, result.Outcomes, report.Outcomes)
 	require.Equal(t, lines, logLines(t, log))
@@ -166,23 +166,23 @@ func TestValidateBranchHistoricalConfigAndCache(t *testing.T) {
 		require.NoError(t, os.WriteFile(external, data, 0o644))
 	}
 	writeExternal("fail")
-	result, err = auditor.ValidateBranch(t.Context(), linked)
+	result, err = validator.ValidateBranch(t.Context(), linked)
 	require.NoError(t, err)
 	require.Equal(t, bad, result.Outcomes[2].Hash)
 	require.Equal(t, "error", result.Outcomes[2].State)
 	require.Equal(t, last, result.Outcomes[3].Hash)
 	require.Equal(t, "failed", result.Outcomes[3].State)
 	require.Len(t, logLines(t, log), 3)
-	_, err = auditor.ValidateBranch(t.Context(), linked)
+	_, err = validator.ValidateBranch(t.Context(), linked)
 	require.NoError(t, err)
 	require.Len(t, logLines(t, log), 3)
 	writeExternal("pass")
-	report, err = auditor.ReportBranch(t.Context(), linked)
+	report, err = validator.ReportBranch(t.Context(), linked)
 	require.NoError(t, err)
 	require.Equal(t, "error", report.Outcomes[2].State)
 	require.Equal(t, "pending", report.Outcomes[3].State)
 	require.Len(t, logLines(t, log), 3)
-	result, err = auditor.ValidateBranch(t.Context(), linked)
+	result, err = validator.ValidateBranch(t.Context(), linked)
 	require.NoError(t, err)
 	require.Equal(t, "passed", result.Outcomes[3].State)
 	require.Len(t, logLines(t, log), 4)
@@ -209,14 +209,14 @@ func TestReportBranchGroupsFixupsIntoOneStack(t *testing.T) {
 	runGit(t, dir, "commit", "-a", "-m", "fixup! add a")
 	tip := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
 
-	report, err := auditor.ReportBranch(t.Context(), dir)
+	report, err := validator.ReportBranch(t.Context(), dir)
 	require.NoError(t, err)
 	require.Len(t, report.Outcomes, 1)
 	require.Equal(t, tip, report.Outcomes[0].Hash)
 	require.Equal(t, "add a", report.Outcomes[0].Subject)
 }
 
-func TestResetFailedValidation(t *testing.T) {
+func TestResetValidation(t *testing.T) {
 	dir := validationRepo(t)
 
 	marker := filepath.Join(t.TempDir(), "should-pass")
@@ -239,46 +239,50 @@ func TestResetFailedValidation(t *testing.T) {
 	failedHash := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
 
 	// Resetting before any state database exists is a safe no-op.
-	reset, err := auditor.ResetFailedValidation(t.Context(), dir, failedHash)
+	reset, err := validator.ResetValidation(t.Context(), dir, failedHash)
 	require.NoError(t, err)
 	require.False(t, reset)
 
-	result, err := auditor.ValidateBranch(t.Context(), dir)
+	result, err := validator.ValidateBranch(t.Context(), dir)
 	require.NoError(t, err)
 	require.Equal(t, "passed", result.Outcomes[0].State)
 	require.Equal(t, "failed", result.Outcomes[1].State)
 
-	// Resetting a passed commit must leave it passed.
-	reset, err = auditor.ResetFailedValidation(t.Context(), dir, passedHash)
-	require.NoError(t, err)
-	require.False(t, reset)
-
-	// The failed run still supplies the comparison while retry is pending.
-	reset, err = auditor.ResetFailedValidation(t.Context(), dir, failedHash)
+	// Resetting a passed commit schedules it to re-run.
+	reset, err = validator.ResetValidation(t.Context(), dir, passedHash)
 	require.NoError(t, err)
 	require.True(t, reset)
-	pending, err := auditor.ReportBranch(t.Context(), dir)
+	pendingPassed, err := validator.ReportBranch(t.Context(), dir)
+	require.NoError(t, err)
+	require.Equal(t, "pending", pendingPassed.Outcomes[0].State)
+
+	// The failed run still supplies the comparison while retry is pending.
+	reset, err = validator.ResetValidation(t.Context(), dir, failedHash)
+	require.NoError(t, err)
+	require.True(t, reset)
+	pending, err := validator.ReportBranch(t.Context(), dir)
 	require.NoError(t, err)
 	require.Equal(t, "pending", pending.Outcomes[1].State)
 	require.Equal(t, result.Outcomes[1].Identities, pending.Outcomes[1].Identities)
-	result, err = auditor.ValidateBranch(t.Context(), dir)
+	result, err = validator.ValidateBranch(t.Context(), dir)
 	require.NoError(t, err)
+	require.Equal(t, "passed", result.Outcomes[0].State)
 	require.Equal(t, "failed", result.Outcomes[1].State)
 
 	runGit(t, dir, "commit", "--amend", "-m", stackMessage("rewritten flaky", true))
 	current := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
-	report, err := auditor.ReportEvidence(t.Context(), dir)
+	report, err := validator.ReportEvidence(t.Context(), dir)
 	require.NoError(t, err)
 	require.Equal(t, current, report.Outcomes[1].Hash)
 	require.Equal(t, failedHash, report.Outcomes[1].TestedTip)
 	require.Equal(t, "failed", report.Outcomes[1].State)
 	require.NotNil(t, report.Outcomes[1].Evidence)
 
-	reset, err = auditor.ResetFailedValidation(t.Context(), dir, current)
+	reset, err = validator.ResetValidation(t.Context(), dir, current)
 	require.NoError(t, err)
 	require.True(t, reset)
 
-	report, err = auditor.ReportBranch(t.Context(), dir)
+	report, err = validator.ReportBranch(t.Context(), dir)
 	require.NoError(t, err)
 	require.Equal(t, "passed", report.Outcomes[0].State)
 	require.Equal(t, "pending", report.Outcomes[1].State)
@@ -286,7 +290,7 @@ func TestResetFailedValidation(t *testing.T) {
 
 	// Subsequent validation reruns the reset commit and observes the new outcome.
 	writeFile(t, marker, "ok")
-	result, err = auditor.ValidateBranch(t.Context(), dir)
+	result, err = validator.ValidateBranch(t.Context(), dir)
 	require.NoError(t, err)
 	require.Equal(t, "passed", result.Outcomes[0].State)
 	require.Equal(t, "passed", result.Outcomes[1].State)

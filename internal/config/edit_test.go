@@ -79,7 +79,7 @@ func configText(t *testing.T, gitDir string, scope config.Scope) string {
 func TestTriggersReplaceAcrossLayersAndPreserveCommands(t *testing.T) {
 	gitDir := tempGitDir(t)
 	cfg := load(t, gitDir)
-	require.Equal(t, []config.Trigger{config.TriggerChange, config.TriggerCode, config.TriggerCommits}, cfg.Triggers)
+	require.Equal(t, []config.Trigger{config.TriggerChange, config.TriggerCode}, cfg.Triggers)
 	require.NoError(t, config.Set(gitDir, config.ScopeGlobal, "validate.triggers", []string{"change"}))
 	require.NoError(t, config.Set(gitDir, config.ScopeWorktree, "validate.command", []string{"echo", "check"}))
 	require.NoError(t, config.Set(gitDir, config.ScopeWorktree, "validate.triggers", []string{"code"}))
@@ -105,4 +105,24 @@ func TestRejectsInvalidTriggersInHistoricalConfig(t *testing.T) {
 		_, err := config.LoadHistorical(gitDir, []byte(`{"validate":{"triggers":`+value+`}}`))
 		require.ErrorContains(t, err, "triggers")
 	}
+}
+
+func TestWorktreeRootScopeEditsDotTillitConfig(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := t.TempDir()
+	gitDir := filepath.Join(root, ".git")
+	require.NoError(t, os.MkdirAll(gitDir, 0o755))
+
+	require.NoError(t, config.Set(gitDir, config.ScopeWorktree, "validate.command", []string{"from-worktree"}))
+	require.NoError(t, config.Set(gitDir, config.ScopeWorktreeRoot, "validate.command", []string{"from-root"}))
+	require.FileExists(t, filepath.Join(root, ".tillit", "config.json"))
+
+	command, err := config.Get(gitDir, config.ScopeEffective, "validate.command")
+	require.NoError(t, err)
+	require.Equal(t, "from-root\n", command)
+
+	require.NoError(t, config.Remove(gitDir, config.ScopeWorktreeRoot, "validate.command", "", false))
+	command, err = config.Get(gitDir, config.ScopeEffective, "validate.command")
+	require.NoError(t, err)
+	require.Equal(t, "from-worktree\n", command)
 }

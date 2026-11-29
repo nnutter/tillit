@@ -21,7 +21,6 @@ func New(version string) *cobra.Command {
 		Version: version,
 		Args:    cobra.NoArgs,
 	}
-	root.PersistentFlags().String("repo", ".", "path to the git worktree")
 	root.AddCommand(status.New(), config.New(), feedback.New(), clicmd.Start(), clicmd.Stop())
 	return root
 }

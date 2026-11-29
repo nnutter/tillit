@@ -22,7 +22,7 @@ Run `tillit stop` to stop the daemon in either mode.
 The daemon selects commits using the branch's upstream or the default branch's fork point.
 Validation runs a configured command in a separate detached Git worktree.
 Tillit reuses the latest pass or failure for the same command when the stack identities selected by `validate.triggers` match.
-The default checks the Change-Id, patch, and commit range.
+The default checks the Change-Id and patch.
 Set `validate.triggers` to a nonempty list of `change`, `code`, and `commits` to choose which identities to check.
 The daemon retries infrastructure errors.
 `feedback` reports cached failures and command output without rerunning checks.
@@ -32,8 +32,8 @@ For supported Go test arguments, the daemon reruns failing tests with an anchore
 If the isolated run passes, Tillit may rerun the original test selection in just that package.
 Reruns are bounded and never change the original validation result.
 
-Set shared configuration with `tillit config set --global` or `tillit config set --repository`.
-Without a scope flag, changes go to the current worktree's Git directory.
+Without a scope flag, `tillit config` writes to `.tillit/config.json` at the worktree root.
+Use `--worktree` for the current worktree's Git directory, `--repository` for the Git repository (shared across all worktrees), or `--global` for your user configuration.
 A committed `.tillit/config.json` takes precedence for the commit being checked.
 Run `tillit config --help` for configuration commands.
 

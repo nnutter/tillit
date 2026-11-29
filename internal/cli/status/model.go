@@ -12,10 +12,11 @@ import (
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/nnutter/commitstack"
 
-	"github.com/nnutter/tillit/internal/auditor"
 	"github.com/nnutter/tillit/internal/daemon"
 	"github.com/nnutter/tillit/internal/ui"
+	"github.com/nnutter/tillit/internal/validator"
 	"github.com/nnutter/tillit/internal/verifier"
 )
 
@@ -29,6 +30,8 @@ type KeyMap struct {
 	Bottom      key.Binding
 	Detail      key.Binding
 	Retry       key.Binding
+	Pause       key.Binding
+	Stop        key.Binding
 	Quit        key.Binding
 	QuitAndStop key.Binding
 	Help        key.Binding
@@ -38,13 +41,13 @@ type KeyMap struct {
 func (k KeyMap) FullHelp() [][]key.Binding {
 	return [][]key.Binding{
 		{k.Up, k.Down, k.PageUp, k.PageDown, k.Top, k.Bottom},
-		{k.Detail, k.Retry, k.Help, k.Quit, k.ForceQuit},
-		{k.QuitAndStop},
+		{k.Detail, k.Retry, k.Pause, k.Stop, k.Help},
+		{k.Quit, k.QuitAndStop, k.ForceQuit},
 	}
 }
 
 func (k KeyMap) ShortHelp() []key.Binding {
-	return []key.Binding{k.Up, k.Down, k.Detail, k.Retry, k.Help}
+	return []key.Binding{k.Up, k.Down, k.Detail, k.Retry, k.Pause, k.Stop, k.Help}
 }
 
 func defaultKeyMap() KeyMap {
@@ -81,6 +84,16 @@ func defaultKeyMap() KeyMap {
 			key.WithKeys("r"),
 			key.WithHelp("r", "retry"),
 		),
+		Pause: key.NewBinding(
+			key.WithKeys("p"),
+			key.WithHelp("p", "pause/resume"),
+			key.WithDisabled(),
+		),
+		Stop: key.NewBinding(
+			key.WithKeys("s"),
+			key.WithHelp("s", "stop validation"),
+			key.WithDisabled(),
+		),
 		Quit: key.NewBinding(
 			key.WithKeys("q", "esc"),
 			key.WithHelp("q", "quit"),
@@ -100,12 +113,18 @@ func defaultKeyMap() KeyMap {
 	}
 }
 
+type daemonController interface {
+	Paused() bool
+	TogglePause() bool
+	StopValidation() bool
+}
+
 // model is the Bubble Tea model for `tillit status`.
 // It periodically refreshes from the daemon so that pending/running states
 // transition to passed/failed without manual restart.
 type model struct {
 	theme        ui.Theme
-	branch       auditor.BranchResult
+	branch       validator.BranchResult
 	verification verifier.BranchResult
 	daemon       daemon.State
 	triggers     string
@@ -114,6 +133,9 @@ type model struct {
 	interval   time.Duration
 	fetchErr   error
 	stopDaemon bool
+	controller daemonController
+	paused     bool
+	refreshGen uint64
 
 	width  int
 	height int
@@ -125,14 +147,188 @@ type model struct {
 	// Pop-over feedback detail.
 	showDetail     bool
 	detailHash     string
-	detailOutcome  auditor.BranchOutcome
+	detailOutcome  validator.BranchOutcome
 	detailViewport viewport.Model
 	detailLoading  bool
 	pendingG       bool // for vim-style gg
 }
 
+func (m model) Init() tea.Cmd {
+	if m.repo == "" {
+		return nil
+	}
+	return m.refreshCmd()
+}
+
+func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case refreshMsg:
+		return updateRefreshMsg(&m, msg)
+	case feedbackMsg:
+		return updateFeedbackMsg(&m, msg)
+	case retryMsg:
+		return updateRetryMsg(&m, msg)
+	case tea.WindowSizeMsg:
+		return updateWindowSizeMsg(&m, msg)
+	case tea.BackgroundColorMsg:
+		return updateBackgroundMsg(&m, msg)
+	case tea.KeyPressMsg:
+		return updateKeyMsg(&m, msg)
+	default:
+		return updateOtherMsg(&m, msg)
+	}
+}
+
+func (m model) View() tea.View {
+	var b strings.Builder
+
+	b.WriteString(statusTitle(m.daemon, m.paused, m.theme))
+	b.WriteByte('\n')
+	b.WriteString(styledStatusMetadata(m.triggers, m.branch.Snapshot, m.theme))
+	b.WriteString("\n\n")
+
+	b.WriteString(buildSummary(m.branch, m.verification, m.theme))
+	b.WriteString("\n\n")
+
+	// Table.
+	b.WriteString(m.table.View())
+	b.WriteString(identityWarning(m.branch))
+	b.WriteString(fixupNotice(m.branch))
+	b.WriteString("\n\n")
+
+	// Help footer.
+	b.WriteString(m.help.View(m.keys))
+	if m.fetchErr != nil {
+		b.WriteString("\n")
+		b.WriteString(m.theme.Help.Render(fmt.Sprintf("refresh error: %v", m.fetchErr)))
+	}
+
+	// Apply document padding.
+	content := b.String()
+	if m.theme.ColorEnabled {
+		content = m.theme.Document.PaddingTop(0).Render(content)
+	}
+
+	// Overlay the feedback pop-over when a commit is selected.
+	if m.showDetail {
+		overlay := m.renderDetail()
+		if overlay != "" {
+			content = overlayWith(content, overlay, m.width, m.height)
+		}
+	}
+
+	v := tea.NewView(content)
+	v.AltScreen = true
+	v.WindowTitle = "Tillit"
+	return v
+}
+
+func (m *model) rebuildTableLocked() {
+	cols, rows := buildTableData(m.branch, m.verification, m.theme, m.table.Cursor(), m.tableWidth())
+	m.table.SetColumns(cols)
+	m.table.SetRows(rows)
+}
+
+func (m model) refreshCmd() tea.Cmd {
+	if m.repo == "" {
+		return nil
+	}
+	repo := m.repo
+	interval := m.interval
+	gen := m.refreshGen
+	return tea.Tick(interval, func(_ time.Time) tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		msg := fetchStatusMsg(ctx, repo)
+		msg.gen = gen
+		return msg
+	})
+}
+
+func (m model) renderDetail() string {
+	// Title for the pop-over.
+	outcome := m.detailOutcome
+	// Fall back to the branch outcome if feedback not yet loaded.
+	if outcome.Hash == "" && isDetailHashNonEmpty(&m) {
+		for _, o := range m.branch.Outcomes {
+			if o.Hash == m.detailHash {
+				outcome = o
+				break
+			}
+		}
+	}
+	title := fmt.Sprintf("Feedback — %s  %s", ui.ShortHash(outcome.Hash), outcome.Subject)
+	if m.detailLoading {
+		title += "  (loading…)"
+	}
+
+	// Build the pop-over body with a scrollable viewport.
+	inner := strings.Builder{}
+	inner.WriteString(m.theme.DetailTitle.Render(title))
+	inner.WriteString("\n")
+	if m.detailLoading {
+		inner.WriteString(m.detailViewport.View())
+	} else {
+		inner.WriteString(m.detailViewport.View())
+	}
+	inner.WriteString("\n")
+	inner.WriteString(m.theme.DetailFooter.Render(detailFooter(outcome.State, m.theme.ColorEnabled)))
+
+	body := inner.String()
+	if m.theme.ColorEnabled {
+		body = m.theme.DetailBorder.Render(body)
+		// Also render with a faint background dim via lipgloss?
+	}
+	return body
+}
+
+func (m *model) setController(ctrl daemonController) {
+	m.controller = ctrl
+	if ctrl == nil {
+		return
+	}
+	m.paused = ctrl.Paused()
+	m.keys.Pause.SetEnabled(true)
+	m.keys.Stop.SetEnabled(true)
+	m.keys.QuitAndStop.SetEnabled(false)
+}
+
+func (m *model) syncSelectionIndicator() {
+	if len(m.branch.Outcomes) == 0 {
+		return
+	}
+	rows := m.table.Rows()
+	cursor := m.table.Cursor()
+	changed := false
+	for i := range rows {
+		if len(rows[i]) == 0 {
+			continue
+		}
+		want := " "
+		if i == cursor {
+			want = m.theme.SymSelected
+		}
+		if rows[i][0] == want {
+			continue
+		}
+		rows[i][0] = want
+		changed = true
+	}
+	if changed {
+		m.table.UpdateViewport()
+	}
+}
+
+func (m model) tableWidth() int {
+	if m.width <= 0 {
+		return defaultTableWidth
+	}
+	return max(40, m.width-4)
+}
+
 type refreshMsg struct {
-	branch       auditor.BranchResult
+	gen          uint64
+	branch       validator.BranchResult
 	verification verifier.BranchResult
 	daemon       daemon.State
 	triggers     string
@@ -141,23 +337,24 @@ type refreshMsg struct {
 
 type feedbackMsg struct {
 	hash    string
-	outcome auditor.BranchOutcome
+	outcome validator.BranchOutcome
 	err     error
 }
 
 type retryMsg struct {
-	hash  string
-	reset bool
-	err   error
+	hash              string
+	resetValidation   bool
+	resetVerification bool
+	err               error
 }
 
 // NewModel creates a status model.
-func NewModel(branch auditor.BranchResult, verification verifier.BranchResult, daemonState daemon.State, theme ui.Theme) model {
+func NewModel(branch validator.BranchResult, verification verifier.BranchResult, daemonState daemon.State, theme ui.Theme) model {
 	return NewModelWithRepo(branch, verification, daemonState, theme, "", 250*time.Millisecond)
 }
 
 // NewModelWithRepo creates a status model with periodic refresh.
-func NewModelWithRepo(branch auditor.BranchResult, verification verifier.BranchResult, daemonState daemon.State, theme ui.Theme, repo string, interval time.Duration) model {
+func NewModelWithRepo(branch validator.BranchResult, verification verifier.BranchResult, daemonState daemon.State, theme ui.Theme, repo string, interval time.Duration) model {
 	if interval <= 0 {
 		interval = 250 * time.Millisecond
 	}
@@ -209,7 +406,7 @@ func fetchStatusMsg(ctx context.Context, repo string) refreshMsg {
 	if err != nil {
 		return refreshMsg{fetchErr: fmt.Errorf("report daemon: %w", err)}
 	}
-	branch, err := auditor.ReportBranch(ctx, repo)
+	branch, err := validator.ReportBranch(ctx, repo)
 	if err != nil {
 		return refreshMsg{fetchErr: err}
 	}
@@ -230,7 +427,7 @@ func fetchStatusMsg(ctx context.Context, repo string) refreshMsg {
 }
 
 func fetchFeedbackMsg(ctx context.Context, repo, hash string) feedbackMsg {
-	result, err := auditor.ReportEvidence(ctx, repo)
+	result, err := validator.ReportEvidence(ctx, repo)
 	if err != nil {
 		return feedbackMsg{hash: hash, err: err}
 	}
@@ -242,17 +439,33 @@ func fetchFeedbackMsg(ctx context.Context, repo, hash string) feedbackMsg {
 	return feedbackMsg{hash: hash, err: fmt.Errorf("commit not found in feedback: %s", hash)}
 }
 
-func resetFailedMsg(ctx context.Context, repo, hash string) retryMsg {
-	reset, err := auditor.ResetFailedValidation(ctx, repo, hash)
-	return retryMsg{hash: hash, reset: reset, err: err}
+func resetStackMsg(ctx context.Context, repo, hash string, stack commitstack.Stack, hasStack bool) retryMsg {
+	var (
+		resetVal, resetVer bool
+		valErr, verErr     error
+	)
+	if hasStack {
+		resetVal, valErr = validator.ResetStackValidation(ctx, repo, stack)
+		resetVer, verErr = verifier.ResetStackVerification(ctx, repo, stack)
+	} else {
+		resetVal, valErr = validator.ResetValidation(ctx, repo, hash)
+		resetVer, verErr = verifier.ResetVerification(ctx, repo, hash)
+	}
+	if valErr != nil {
+		return retryMsg{hash: hash, err: valErr}
+	}
+	if verErr != nil {
+		return retryMsg{hash: hash, err: verErr}
+	}
+	return retryMsg{hash: hash, resetValidation: resetVal, resetVerification: resetVer}
 }
 
 func isNonEmpty(s string) bool { return s != "" }
-func hasFailureTitle(f auditor.Failure) bool {
+func hasFailureTitle(f validator.Failure) bool {
 	return isNonEmpty(f.Kind) || isNonEmpty(f.Package) || isNonEmpty(f.Test)
 }
 
-func formatFeedbackHeader(outcome auditor.BranchOutcome, theme ui.Theme) string {
+func formatFeedbackHeader(outcome validator.BranchOutcome, theme ui.Theme) string {
 	var b strings.Builder
 	b.WriteString(theme.DetailTitle.Render(fmt.Sprintf("Commit %s  %s", ui.ShortHash(outcome.Hash), outcome.Subject)))
 	if outcome.Reused() {
@@ -268,7 +481,7 @@ func formatFeedbackHeader(outcome auditor.BranchOutcome, theme ui.Theme) string 
 	return b.String()
 }
 
-func formatFeedbackBody(ev *auditor.Evidence) string {
+func formatFeedbackBody(ev *validator.Evidence) string {
 	var b strings.Builder
 	b.WriteString("\n")
 	b.WriteString(fmt.Sprintf("  Command: %q\n", ev.Command))
@@ -297,7 +510,7 @@ func formatFeedbackBody(ev *auditor.Evidence) string {
 	return b.String()
 }
 
-func formatFeedback(outcome auditor.BranchOutcome, theme ui.Theme) string {
+func formatFeedback(outcome validator.BranchOutcome, theme ui.Theme) string {
 	var b strings.Builder
 	b.WriteString(formatFeedbackHeader(outcome, theme))
 	if outcome.Evidence == nil {
@@ -325,14 +538,15 @@ func tableStyles(theme ui.Theme) table.Styles {
 const (
 	defaultTableWidth = 80
 	minSubjectWidth   = 14
-	fixedColumnsWidth = 60 // Include two padding cells per column, including Subject.
+	fixedColumnsWidth = 57 // Include two padding cells per column, including Subject.
 )
 
-func buildTableData(branch auditor.BranchResult, verification verifier.BranchResult, theme ui.Theme, cursor, tableWidth int) ([]table.Column, []table.Row) {
+func buildTableData(branch validator.BranchResult, verification verifier.BranchResult, theme ui.Theme, cursor, tableWidth int) ([]table.Column, []table.Row) {
 	ids := stackIDs(branch.Snapshot.Stacks)
+	fixups := stackFixups(branch.Snapshot.Stacks)
 	idWidth := 7
-	for _, id := range ids {
-		idWidth = max(idWidth, len(id))
+	for tip, id := range ids {
+		idWidth = max(idWidth, tableIDWidth(id, fixups[tip]))
 	}
 	subjectWidth := max(minSubjectWidth, tableWidth-fixedColumnsWidth-idWidth)
 	cols := []table.Column{
@@ -340,16 +554,16 @@ func buildTableData(branch auditor.BranchResult, verification verifier.BranchRes
 		{Title: "ID", Width: idWidth},
 		{Title: "Validation", Width: 10},
 		{Title: "Verification", Width: 12},
-		{Title: "Change", Width: 7},
-		{Title: "Code", Width: 7},
+		{Title: "Change", Width: 6},
+		{Title: "Code", Width: 5},
 		{Title: "Commits", Width: 7},
-		{Title: "Commit Subject", Width: subjectWidth},
+		{Title: "Subject", Width: subjectWidth},
 	}
 
-	return cols, buildTableRows(branch, verification, theme, cursor, subjectWidth, ids)
+	return cols, buildTableRows(branch, verification, theme, cursor, subjectWidth, ids, fixups)
 }
 
-func buildTableRows(branch auditor.BranchResult, verification verifier.BranchResult, theme ui.Theme, cursor, subjectWidth int, ids map[string]string) []table.Row {
+func buildTableRows(branch validator.BranchResult, verification verifier.BranchResult, theme ui.Theme, cursor, subjectWidth int, ids map[string]string, fixups map[string]int) []table.Row {
 	byHash := make(map[string]verifier.BranchOutcome, len(verification.Outcomes))
 	for _, out := range verification.Outcomes {
 		byHash[out.Hash] = out
@@ -361,7 +575,7 @@ func buildTableRows(branch auditor.BranchResult, verification verifier.BranchRes
 		if i == cursor {
 			indicator = theme.SymSelected
 		}
-		id := idForTip(ids, item.Hash)
+		id := formatTableID(idForTip(ids, item.Hash), fixups[item.Hash], theme)
 		val := theme.ValidationBadge(item.State)
 		vOut := byHash[item.Hash]
 		verif := verificationBadge(vOut, theme)
@@ -406,178 +620,20 @@ func overlayWith(base, overlay string, width, height int) string {
 	)
 }
 
-func (m model) Init() tea.Cmd {
-	if m.repo == "" {
-		return nil
-	}
-	return m.refreshCmd()
-}
-
-func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	switch msg := msg.(type) {
-	case refreshMsg:
-		return updateRefreshMsg(&m, msg)
-	case feedbackMsg:
-		return updateFeedbackMsg(&m, msg)
-	case retryMsg:
-		return updateRetryMsg(&m, msg)
-	case tea.WindowSizeMsg:
-		return updateWindowSizeMsg(&m, msg)
-	case tea.BackgroundColorMsg:
-		return updateBackgroundMsg(&m, msg)
-	case tea.KeyPressMsg:
-		return updateKeyMsg(&m, msg)
-	default:
-		return updateOtherMsg(&m, msg)
-	}
-}
-
-func (m model) View() tea.View {
-	var b strings.Builder
-
-	b.WriteString(statusTitle(m.daemon, m.theme))
-	b.WriteByte('\n')
-	b.WriteString(styledStatusMetadata(m.triggers, m.branch.Snapshot, m.theme))
-	b.WriteString("\n\n")
-
-	b.WriteString(buildSummary(m.branch, m.verification, m.theme))
-	b.WriteString("\n\n")
-
-	// Table.
-	b.WriteString(m.table.View())
-	b.WriteString(identityWarning(m.branch))
-	b.WriteString("\n\n")
-
-	// Help footer.
-	b.WriteString(m.help.View(m.keys))
-	if m.fetchErr != nil {
-		b.WriteString("\n")
-		b.WriteString(m.theme.Help.Render(fmt.Sprintf("refresh error: %v", m.fetchErr)))
-	}
-
-	// Apply document padding.
-	content := b.String()
-	if m.theme.ColorEnabled {
-		content = m.theme.Document.PaddingTop(0).Render(content)
-	}
-
-	// Overlay the feedback pop-over when a commit is selected.
-	if m.showDetail {
-		overlay := m.renderDetail()
-		if overlay != "" {
-			content = overlayWith(content, overlay, m.width, m.height)
-		}
-	}
-
-	v := tea.NewView(content)
-	v.AltScreen = true
-	v.WindowTitle = "Tillit"
-	return v
-}
-
-func (m *model) rebuildTableLocked() {
-	cols, rows := buildTableData(m.branch, m.verification, m.theme, m.table.Cursor(), m.tableWidth())
-	m.table.SetColumns(cols)
-	m.table.SetRows(rows)
-}
-
-func (m model) refreshCmd() tea.Cmd {
-	if m.repo == "" {
-		return nil
-	}
-	repo := m.repo
-	interval := m.interval
-	return tea.Tick(interval, func(_ time.Time) tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		return fetchStatusMsg(ctx, repo)
-	})
-}
-
-func (m model) renderDetail() string {
-	// Title for the pop-over.
-	outcome := m.detailOutcome
-	// Fall back to the branch outcome if feedback not yet loaded.
-	if outcome.Hash == "" && isDetailHashNonEmpty(&m) {
-		for _, o := range m.branch.Outcomes {
-			if o.Hash == m.detailHash {
-				outcome = o
-				break
-			}
-		}
-	}
-	title := fmt.Sprintf("Feedback — %s  %s", ui.ShortHash(outcome.Hash), outcome.Subject)
-	if m.detailLoading {
-		title += "  (loading…)"
-	}
-
-	// Build the pop-over body with a scrollable viewport.
-	inner := strings.Builder{}
-	inner.WriteString(m.theme.DetailTitle.Render(title))
-	inner.WriteString("\n")
-	if m.detailLoading {
-		inner.WriteString(m.detailViewport.View())
-	} else {
-		inner.WriteString(m.detailViewport.View())
-	}
-	inner.WriteString("\n")
-	inner.WriteString(m.theme.DetailFooter.Render(detailFooter(outcome.State, m.theme.ColorEnabled)))
-
-	body := inner.String()
-	if m.theme.ColorEnabled {
-		body = m.theme.DetailBorder.Render(body)
-		// Also render with a faint background dim via lipgloss?
-	}
-	return body
-}
-
-func (m *model) syncSelectionIndicator() {
-	if len(m.branch.Outcomes) == 0 {
-		return
-	}
-	rows := m.table.Rows()
-	cursor := m.table.Cursor()
-	changed := false
-	for i := range rows {
-		if len(rows[i]) == 0 {
-			continue
-		}
-		want := " "
-		if i == cursor {
-			want = m.theme.SymSelected
-		}
-		if rows[i][0] == want {
-			continue
-		}
-		rows[i][0] = want
-		changed = true
-	}
-	if changed {
-		m.table.UpdateViewport()
-	}
-}
-
-func (m model) tableWidth() int {
-	if m.width <= 0 {
-		return defaultTableWidth
-	}
-	return max(40, m.width-4)
-}
-
-func detailFooter(state string, colorEnabled bool) string {
+func detailFooter(_ string, colorEnabled bool) string {
 	sep := "  "
 	footer := "gg/G top/bottom  ^b/^f page  up/down scroll  esc to close"
 	if colorEnabled {
 		sep = "  •  "
 		footer = "gg/G top/bottom  •  ^b/^f page  •  ↑/↓ scroll  •  esc to close"
 	}
-	if state == "failed" {
-		return "r retry" + sep + footer
-	}
-	return footer
+	return "r retry" + sep + footer
 }
 
 func updateRefreshMsg(m *model, msg refreshMsg) (tea.Model, tea.Cmd) {
+	if msg.gen < m.refreshGen {
+		return *m, m.refreshCmd()
+	}
 	m.fetchErr = msg.fetchErr
 	if msg.fetchErr == nil {
 		m.branch = msg.branch
@@ -609,17 +665,15 @@ func updateRetryMsg(m *model, msg retryMsg) (tea.Model, tea.Cmd) {
 		m.fetchErr = fmt.Errorf("retry validation: %w", msg.err)
 		return *m, nil
 	}
-	if !msg.reset {
+	if !msg.anyReset() {
 		return *m, nil
 	}
-	for i := range m.branch.Outcomes {
-		if m.branch.Outcomes[i].Hash == msg.hash {
-			m.branch.Outcomes[i].State = "pending"
-			m.branch.Outcomes[i].Error = ""
-			m.branch.Outcomes[i].Evidence = nil
-			m.branch.Outcomes[i].TestedTip = ""
-			break
-		}
+	m.refreshGen++
+	if msg.resetValidation {
+		clearValidationOutcome(m, msg.hash)
+	}
+	if msg.resetVerification {
+		clearVerificationOutcome(m, msg.hash)
 	}
 	if m.showDetail {
 		if m.detailHash == msg.hash {
@@ -630,6 +684,35 @@ func updateRetryMsg(m *model, msg retryMsg) (tea.Model, tea.Cmd) {
 	}
 	m.rebuildTableLocked()
 	return *m, nil
+}
+
+func (r retryMsg) anyReset() bool {
+	if r.resetValidation {
+		return true
+	}
+	return r.resetVerification
+}
+
+func clearValidationOutcome(m *model, hash string) {
+	for i := range m.branch.Outcomes {
+		if m.branch.Outcomes[i].Hash == hash {
+			m.branch.Outcomes[i].State = "pending"
+			m.branch.Outcomes[i].Error = ""
+			m.branch.Outcomes[i].Evidence = nil
+			m.branch.Outcomes[i].TestedTip = ""
+			return
+		}
+	}
+}
+
+func clearVerificationOutcome(m *model, hash string) {
+	for i := range m.verification.Outcomes {
+		if m.verification.Outcomes[i].Hash == hash {
+			m.verification.Outcomes[i].Result = nil
+			m.verification.Outcomes[i].Error = ""
+			return
+		}
+	}
 }
 
 func updateWindowSizeMsg(m *model, msg tea.WindowSizeMsg) (tea.Model, tea.Cmd) {
@@ -692,6 +775,10 @@ func updateKeyMsg(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return openDetail(m)
 	case key.Matches(msg, m.keys.Retry):
 		return retrySelected(m)
+	case key.Matches(msg, m.keys.Pause):
+		return togglePause(m)
+	case key.Matches(msg, m.keys.Stop):
+		return stopValidation(m)
 	}
 	var cmd tea.Cmd
 	m.table, cmd = m.table.Update(msg)
@@ -736,6 +823,25 @@ func updateDetailKey(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	m.detailViewport, cmd = m.detailViewport.Update(msg)
 	return *m, cmd
+}
+
+func togglePause(m *model) (tea.Model, tea.Cmd) {
+	if m.controller == nil {
+		return *m, nil
+	}
+	m.paused = m.controller.TogglePause()
+	return *m, nil
+}
+
+func stopValidation(m *model) (tea.Model, tea.Cmd) {
+	if m.controller == nil {
+		return *m, nil
+	}
+	if !m.controller.StopValidation() {
+		return *m, nil
+	}
+	m.paused = m.controller.Paused()
+	return *m, m.refreshCmd()
 }
 
 func openDetail(m *model) (tea.Model, tea.Cmd) {
@@ -788,16 +894,27 @@ func retryDetail(m *model) (tea.Model, tea.Cmd) {
 	return *m, nil
 }
 
-func retryOutcome(m *model, outcome auditor.BranchOutcome) (tea.Model, tea.Cmd) {
-	if outcome.State != "failed" {
+func stackForHash(stacks []commitstack.Stack, hash string) (commitstack.Stack, bool) {
+	for _, stack := range stacks {
+		if stack.Tip == hash {
+			return stack, true
+		}
+	}
+	return commitstack.Stack{}, false
+}
+
+func retryOutcome(m *model, outcome validator.BranchOutcome) (tea.Model, tea.Cmd) {
+	if outcome.State == "running" {
 		return *m, nil
 	}
+	m.refreshGen++
 	repo := m.repo
 	hash := outcome.Hash
+	stack, hasStack := stackForHash(m.branch.Snapshot.Stacks, hash)
 	return *m, func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		return resetFailedMsg(ctx, repo, hash)
+		return resetStackMsg(ctx, repo, hash, stack, hasStack)
 	}
 }
 
@@ -821,7 +938,7 @@ func shouldOverlay(width, height int) bool {
 	return isPositive(width) && isPositive(height)
 }
 
-func countValidation(outcomes []auditor.BranchOutcome) (passed, failed, pending, running, errCount int) {
+func countValidation(outcomes []validator.BranchOutcome) (passed, failed, pending, running, errCount int) {
 	for _, o := range outcomes {
 		switch o.State {
 		case "passed":
@@ -863,7 +980,7 @@ func countVerification(outcomes []verifier.BranchOutcome) (verified, rejected, b
 	return
 }
 
-func buildSummary(branch auditor.BranchResult, verification verifier.BranchResult, theme ui.Theme) string {
+func buildSummary(branch validator.BranchResult, verification verifier.BranchResult, theme ui.Theme) string {
 	passed, failed, pending, running, errCount := countValidation(branch.Outcomes)
 	verified, rejected, bypassed, vpending, verr := countVerification(verification.Outcomes)
 
@@ -916,6 +1033,6 @@ func appendPendingVerif(parts string, vpending, verr int, theme ui.Theme, label 
 
 // Ensure imports used.
 var (
-	_ = auditor.BranchResult{}
+	_ = validator.BranchResult{}
 	_ = verifier.BranchResult{}
 )

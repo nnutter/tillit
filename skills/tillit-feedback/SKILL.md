@@ -69,10 +69,16 @@ Before rewriting history, check that the working tree is clean and record a back
 git update-ref refs/agents/tillit-fixup/backup HEAD
 ```
 
+### Defer validation to a running daemon
+
+When `tillit status --json` reports `"daemon": "running"`, Tillit automatically runs the configured validation command against each updated commit stack.
+You may defer running the full validation command to Tillit instead of running it a second time yourself: commit your change, then poll `tillit status --json` or `tillit feedback --json` for the daemon's result.
+Run the validation command directly only if the daemon is stopped, or run a targeted reproduction command when debugging a failure before committing.
+
 ### Target stack is at HEAD
 
 1. Make the minimal fix needed for the failing validation check.
-1. Run the recorded validation command (or reproduction command from `evidence.failures[].reproductions`) to confirm the failure is resolved.
+1. If the daemon is not running (or to quickly check a narrow reproduction from `evidence.failures[].reproductions`), run the check locally to confirm the failure is resolved.
 1. Stage the changes and create a fixup commit targeting the stack tip:
 
 ```sh
@@ -88,7 +94,7 @@ feature_branch=$(git branch --show-current)
 git switch --detach "$target_tip"
 ```
 
-1. Implement the fix and run the failing validation command at this commit to confirm it passes.
+1. Implement the fix, running the failing validation command locally if the daemon is not running.
 1. Stage the changes and create the fixup commit:
 
 ```sh
@@ -110,6 +116,5 @@ Keep original and `fixup!` commits separate unless the user explicitly requests 
 ## Verify and report
 
 1. Confirm the checkout is back on the feature branch with a clean working tree.
-1. Run the repository's validation checks on the final branch tip.
-1. Check `tillit status --json` or `tillit feedback --json` after the daemon re-validates the updated stacks.
+1. If the daemon is running, defer full validation to Tillit and check `tillit status --json` or `tillit feedback --json` after it re-validates the updated stacks; otherwise run the repository's validation checks on the final branch tip.
 1. Report each failing stack tip: either the fixup commit created and its verification result, or why the failure was left unaddressed because it cannot be resolved at that commit alone.

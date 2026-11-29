@@ -19,9 +19,9 @@ import (
 
 	"github.com/nnutter/gittest"
 
-	"github.com/nnutter/tillit/internal/auditor"
 	"github.com/nnutter/tillit/internal/cli"
 	"github.com/nnutter/tillit/internal/daemon"
+	"github.com/nnutter/tillit/internal/validator"
 )
 
 func TestStatusShowsEveryBranchCommit(t *testing.T) {
@@ -36,7 +36,7 @@ func TestStatusShowsEveryBranchCommit(t *testing.T) {
 	sig := &object.Signature{Name: "Test", Email: "test@example.com", When: time.Now()}
 	first, err := wt.Commit("first failure", &git.CommitOptions{Author: sig, AllowEmptyCommits: true})
 	require.NoError(t, err)
-	_, err = auditor.ValidateBranch(t.Context(), dir)
+	_, err = validator.ValidateBranch(t.Context(), dir)
 	require.NoError(t, err)
 	second, err := wt.Commit("later pending", &git.CommitOptions{Author: sig, AllowEmptyCommits: true})
 	require.NoError(t, err)
@@ -47,7 +47,7 @@ func TestStatusShowsEveryBranchCommit(t *testing.T) {
 	require.Contains(t, metadata, "Triggers: commits, code   branch: ")
 	require.Contains(t, out, first.String()[:7]+" first failure failed")
 	require.Contains(t, out, second.String()[:7]+" later pending pending")
-	require.Contains(t, out, "Change: — | Code: — | Commits: current | Warning: Change-Id is missing")
+	require.Contains(t, out, "Change: — | Code: — | Commits: ok | Warning: Change-Id is missing")
 	running, err := daemon.Running(dir)
 	require.NoError(t, err)
 	require.False(t, running)
@@ -64,7 +64,7 @@ func TestStatusJSON(t *testing.T) {
 	sig := &object.Signature{Name: "Test", Email: "test@example.com", When: time.Now()}
 	first, err := wt.Commit("first failure", &git.CommitOptions{Author: sig, AllowEmptyCommits: true})
 	require.NoError(t, err)
-	_, err = auditor.ValidateBranch(t.Context(), dir)
+	_, err = validator.ValidateBranch(t.Context(), dir)
 	require.NoError(t, err)
 	second, err := wt.Commit("later pending", &git.CommitOptions{Author: sig, AllowEmptyCommits: true})
 	require.NoError(t, err)
@@ -81,7 +81,7 @@ func TestStatusJSON(t *testing.T) {
 			Verification map[string]int `json:"verification"`
 		} `json:"summary"`
 		Commits []struct {
-			auditor.IdentityStatus
+			validator.IdentityStatus
 			TestedTip    string `json:"tested_tip"`
 			ID           string `json:"id"`
 			Commit       string `json:"commit"`
@@ -104,13 +104,54 @@ func TestStatusJSON(t *testing.T) {
 	require.Equal(t, first.String()[:7], report.Commits[0].ID)
 	require.Equal(t, "failed", report.Commits[0].Validation)
 	require.Equal(t, first.String(), report.Commits[0].TestedTip)
-	require.Equal(t, auditor.IdentityStatus{Change: "—", Code: "—", Commits: "current", Warning: "Change-Id is missing"}, report.Commits[0].IdentityStatus)
+	require.Equal(t, validator.IdentityStatus{Change: "—", Code: "—", Commits: "ok", Warning: "Change-Id is missing"}, report.Commits[0].IdentityStatus)
 	require.Equal(t, "bypassed", report.Commits[0].Verification.Status)
 	require.Equal(t, second.String(), report.Commits[1].Commit)
 	require.Equal(t, "pending", report.Commits[1].Validation)
 	running, err := daemon.Running(dir)
 	require.NoError(t, err)
 	require.False(t, running)
+}
+
+func TestStatusReportsFixupCommits(t *testing.T) {
+	dir := cleanRepo(t)
+	repo, err := git.PlainOpen(dir)
+	require.NoError(t, err)
+	defer func() { _ = repo.Close() }()
+	wt, err := repo.Worktree()
+	require.NoError(t, err)
+	sig := &object.Signature{Name: "Test", Email: "test@example.com", When: time.Now()}
+	_, err = wt.Commit("stacked change", &git.CommitOptions{Author: sig, AllowEmptyCommits: true})
+	require.NoError(t, err)
+	_, err = wt.Commit("fixup! stacked change", &git.CommitOptions{Author: sig, AllowEmptyCommits: true})
+	require.NoError(t, err)
+	_, err = wt.Commit("clean change", &git.CommitOptions{Author: sig, AllowEmptyCommits: true})
+	require.NoError(t, err)
+
+	simple := execute(t, dir, "status", "--simple")
+	var stackedLine, cleanLine string
+	for line := range strings.SplitSeq(simple, "\n") {
+		if strings.Contains(line, "stacked change") {
+			stackedLine = line
+		}
+		if strings.Contains(line, "clean change") {
+			cleanLine = line
+		}
+	}
+	require.Contains(t, stackedLine, "| Fixups: 1")
+	require.NotContains(t, cleanLine, "Fixups:")
+
+	rawJSON := execute(t, dir, "status", "--json")
+	var report struct {
+		Commits []struct {
+			Fixups *int `json:"fixups"`
+		} `json:"commits"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(rawJSON), &report))
+	require.Len(t, report.Commits, 2)
+	require.NotNil(t, report.Commits[0].Fixups)
+	require.Equal(t, 1, *report.Commits[0].Fixups)
+	require.Nil(t, report.Commits[1].Fixups, "clean commit should omit fixups from JSON")
 }
 
 func TestStatusShowsDaemonNeedsRestart(t *testing.T) {
@@ -229,6 +270,7 @@ func execute(t *testing.T, dir string, args ...string) string {
 
 func runCLI(t *testing.T, dir string, args ...string) (string, error) {
 	t.Helper()
+	t.Chdir(dir)
 	root := cli.New("0.1.0")
 	// Match Fang, which silences Cobra's usage and error text.
 	root.SilenceUsage = true
@@ -236,8 +278,7 @@ func runCLI(t *testing.T, dir string, args ...string) (string, error) {
 	var out bytes.Buffer
 	root.SetOut(&out)
 	root.SetErr(&bytes.Buffer{})
-	// Keep --repo ahead of the subcommand so a later value may start with '-'.
-	root.SetArgs(append([]string{"--repo", dir}, args...))
+	root.SetArgs(args)
 	err := root.ExecuteContext(t.Context())
 	return out.String(), err
 }

@@ -1,4 +1,4 @@
-package auditor
+package validator
 
 import (
 	"context"
@@ -145,6 +145,14 @@ func recordBranchOutcome(ctx context.Context, db *sql.DB, key string, stack comm
 	return err
 }
 
+func clearRunningOutcome(ctx context.Context, db *sql.DB, key, hash string) error {
+	_, err := db.ExecContext(ctx, `
+		DELETE FROM branch_validation
+		WHERE commit_hash = ? AND input = ? AND state = 'running'
+	`, hash, key)
+	return err
+}
+
 type validationStore struct {
 	db            *sql.DB
 	hasEvidence   bool
@@ -275,7 +283,7 @@ func requestValidationRetry(ctx context.Context, db *sql.DB, stack commitstack.S
 		VALUES (?, ?, 'retry', '', ?, ?, ?)
 		ON CONFLICT (commit_hash, input) DO UPDATE SET
 			state = excluded.state, error = '', evidence = ''
-		WHERE branch_validation.state IN ('passed', 'failed')
+		WHERE branch_validation.state IN ('passed', 'failed', 'error')
 	`, stack.Tip, key, stack.ChangeID, stack.PatchHash, stack.Key)
 	if err != nil {
 		return false, err

@@ -17,10 +17,11 @@ import (
 type Scope string
 
 const (
-	ScopeEffective  Scope = "effective"
-	ScopeGlobal     Scope = "global"
-	ScopeRepository Scope = "repository"
-	ScopeWorktree   Scope = "worktree"
+	ScopeEffective    Scope = "effective"
+	ScopeGlobal       Scope = "global"
+	ScopeRepository   Scope = "repository"
+	ScopeWorktree     Scope = "worktree"
+	ScopeWorktreeRoot Scope = "worktree-root"
 )
 
 // Show formats one config file, or the merged settings for ScopeEffective.
@@ -189,9 +190,19 @@ func scopePath(gitDir string, scope Scope) (string, error) {
 		return repositoryPath(gitDir)
 	case ScopeWorktree:
 		return filepath.Join(gitDir, "tillit", "config.json"), nil
+	case ScopeWorktreeRoot:
+		return worktreeRootPath(gitDir)
 	default:
-		return "", fmt.Errorf("config scope %q is not global, repository, or worktree", scope)
+		return "", fmt.Errorf("config scope %q is not global, repository, worktree, or worktree-root", scope)
 	}
+}
+
+func worktreeRootPath(gitDir string) (string, error) {
+	root, err := repository.WorktreeRoot(gitDir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(root, ".tillit", "config.json"), nil
 }
 
 func globalPath() (string, error) {

@@ -33,14 +33,16 @@ func TestDetachedDaemonLifecycle(t *testing.T) {
 	repo := newLifecycleRepo(t, env)
 	other := newLifecycleRepo(t, env)
 	call := func(dir string, args ...string) (string, error) {
-		cmd := exec.CommandContext(t.Context(), bin, append([]string{"--repo", dir}, args...)...)
+		cmd := exec.CommandContext(t.Context(), bin, args...)
+		cmd.Dir = dir
 		cmd.Env = env
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
 	t.Cleanup(func() {
 		for _, dir := range []string{repo, other} {
-			cmd := exec.Command(bin, "--repo", dir, "stop", "--kill")
+			cmd := exec.Command(bin, "stop", "--kill")
+			cmd.Dir = dir
 			cmd.Env = env
 			_ = cmd.Run()
 		}
@@ -82,7 +84,8 @@ func TestDetachedDaemonLifecycle(t *testing.T) {
 		}
 		for _, tc := range cases {
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-			status := exec.CommandContext(ctx, bin, "--repo", other, "status", "--interactive", "--no-start")
+			status := exec.CommandContext(ctx, bin, "status", "--interactive", "--no-start")
+			status.Dir = other
 			status.Env = env
 			status.Stdin = strings.NewReader(tc.key)
 			out, err := status.CombinedOutput()
@@ -123,14 +126,16 @@ func TestDetachedDaemonLifecycle(t *testing.T) {
 
 func checkForeground(t *testing.T, bin, repo string, env []string, interrupt bool) {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), bin, "--repo", repo, "start", "--foreground")
+	cmd := exec.CommandContext(t.Context(), bin, "start", "--foreground")
+	cmd.Dir = repo
 	cmd.Env = env
 	require.NoError(t, cmd.Start())
 	t.Cleanup(func() { _ = cmd.Process.Kill() })
 	result := make(chan error, 1)
 	go func() { result <- cmd.Wait() }()
 	status := func() (string, error) {
-		check := exec.CommandContext(t.Context(), bin, "--repo", repo, "status", "--json")
+		check := exec.CommandContext(t.Context(), bin, "status", "--json")
+		check.Dir = repo
 		check.Env = env
 		out, err := check.CombinedOutput()
 		if err != nil {
@@ -154,7 +159,8 @@ func checkForeground(t *testing.T, bin, repo string, env []string, interrupt boo
 	if interrupt {
 		require.NoError(t, cmd.Process.Signal(os.Interrupt))
 	} else {
-		stop := exec.CommandContext(t.Context(), bin, "--repo", repo, "stop")
+		stop := exec.CommandContext(t.Context(), bin, "stop")
+		stop.Dir = repo
 		stop.Env = env
 		out, err := stop.CombinedOutput()
 		require.NoError(t, err, "%s", out)
@@ -187,11 +193,13 @@ func TestStopKillStopsValidationDescendants(t *testing.T) {
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "%s", out)
 	t.Cleanup(func() {
-		stop := exec.Command(bin, "--repo", repo, "stop", "--kill")
+		stop := exec.Command(bin, "stop", "--kill")
+		stop.Dir = repo
 		stop.Env = env
 		_ = stop.Run()
 	})
-	start := exec.CommandContext(t.Context(), bin, "--repo", repo, "start")
+	start := exec.CommandContext(t.Context(), bin, "start")
+	start.Dir = repo
 	start.Env = env
 	out, err = start.CombinedOutput()
 	require.NoError(t, err, "%s", out)
@@ -203,7 +211,8 @@ func TestStopKillStopsValidationDescendants(t *testing.T) {
 	require.NoError(t, err)
 	pid, err := strconv.Atoi(strings.TrimSpace(string(pidText)))
 	require.NoError(t, err)
-	stop := exec.CommandContext(t.Context(), bin, "--repo", repo, "stop", "--kill")
+	stop := exec.CommandContext(t.Context(), bin, "stop", "--kill")
+	stop.Dir = repo
 	stop.Env = env
 	out, err = stop.CombinedOutput()
 	require.NoError(t, err, "%s", out)
@@ -211,6 +220,69 @@ func TestStopKillStopsValidationDescendants(t *testing.T) {
 		err := syscall.Kill(pid, 0)
 		return errors.Is(err, syscall.ESRCH)
 	}, 5*time.Second, 20*time.Millisecond)
+}
+
+func TestStatusInProcessDaemonStopsChildOnSIGTERM(t *testing.T) {
+	gittest.WithSetenvEnviron(t)
+	bin := filepath.Join(t.TempDir(), "tillit")
+	build := exec.CommandContext(t.Context(), "go", "build", "-buildvcs=false", "-o", bin, ".")
+	buildOut, err := build.CombinedOutput()
+	require.NoError(t, err, "%s", buildOut)
+	home := t.TempDir()
+	env := cleanTestEnv(home)
+	repo := newLifecycleRepo(t, env)
+	marker := filepath.Join(repo, "status-child.pid")
+	script := fmt.Sprintf("trap '' INT TERM; echo $$ > %s; exec sleep 60", marker)
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".tillit", "config.json"), []byte(fmt.Sprintf(`{"validate":{"command":[%q,"-c",%q]}}`, "/bin/sh", script)), 0o644))
+	commit := exec.CommandContext(t.Context(), "git", "commit", "-am", "stubborn validation")
+	commit.Dir, commit.Env = repo, env
+	out, err := commit.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+
+	inR, inW, err := os.Pipe()
+	require.NoError(t, err)
+	defer func() { _ = inR.Close(); _ = inW.Close() }()
+
+	statusCmd := exec.CommandContext(t.Context(), bin, "status", "--interactive")
+	statusCmd.Dir = repo
+	statusCmd.Env = env
+	statusCmd.Stdin = inR
+	require.NoError(t, statusCmd.Start())
+	t.Cleanup(func() { _ = statusCmd.Process.Kill() })
+	done := make(chan error, 1)
+	go func() { done <- statusCmd.Wait() }()
+
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(marker)
+		return err == nil
+	}, 10*time.Second, 20*time.Millisecond)
+
+	running, err := daemon.Running(repo)
+	require.NoError(t, err)
+	require.True(t, running)
+
+	pidText, err := os.ReadFile(marker)
+	require.NoError(t, err)
+	childPID, err := strconv.Atoi(strings.TrimSpace(string(pidText)))
+	require.NoError(t, err)
+
+	require.NoError(t, statusCmd.Process.Signal(syscall.SIGTERM))
+
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		require.FailNow(t, "tillit status did not exit after SIGTERM")
+	}
+
+	require.Eventually(t, func() bool {
+		err := syscall.Kill(childPID, 0)
+		return errors.Is(err, syscall.ESRCH)
+	}, 5*time.Second, 20*time.Millisecond)
+
+	running, err = daemon.Running(repo)
+	require.NoError(t, err)
+	require.False(t, running)
 }
 
 func cleanTestEnv(home string) []string {

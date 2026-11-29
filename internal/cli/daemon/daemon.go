@@ -13,18 +13,14 @@ func Start() *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "start", Short: "Start the daemon", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			repo, err := cmd.Flags().GetString("repo")
-			if err != nil {
-				return err
-			}
 			foreground, err := cmd.Flags().GetBool("foreground")
 			if err != nil {
 				return err
 			}
 			if foreground {
-				return daemoncore.Foreground(cmd.Context(), repo, cmd.ErrOrStderr())
+				return daemoncore.Foreground(cmd.Context(), ".", cmd.ErrOrStderr())
 			}
-			path, err := daemoncore.Start(cmd.Context(), repo)
+			path, err := daemoncore.Start(cmd.Context(), ".")
 			if err != nil {
 				return err
 			}
@@ -41,15 +37,11 @@ func Stop() *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "stop", Short: "Stop the daemon", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			repo, err := cmd.Flags().GetString("repo")
-			if err != nil {
-				return err
-			}
 			kill, err := cmd.Flags().GetBool("kill")
 			if err != nil {
 				return err
 			}
-			return daemoncore.Stop(cmd.Context(), repo, kill)
+			return daemoncore.Stop(cmd.Context(), ".", kill)
 		},
 	}
 	cmd.Flags().Bool("kill", false, "Force stop an unresponsive daemon")

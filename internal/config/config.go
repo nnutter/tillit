@@ -91,7 +91,7 @@ func LoadHistorical(sourceGitDir string, data []byte) (Config, error) {
 }
 
 func loadExternal(gitDir string) (Config, error) {
-	cfg := Config{Triggers: allTriggers()}
+	cfg := Config{Triggers: defaultTriggers()}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return Config{}, err

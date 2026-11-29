@@ -30,8 +30,12 @@ type Theme struct {
 	BranchInfo lipgloss.Style
 	// DaemonRunning renders the running daemon badge.
 	DaemonRunning lipgloss.Style
+	// DaemonPaused renders the paused daemon badge.
+	DaemonPaused lipgloss.Style
 	// DaemonNeedsRestart renders the out-of-sync daemon suffix.
 	DaemonNeedsRestart lipgloss.Style
+	// FixupMarker renders the +N suffix for stacks with fixup commits.
+	FixupMarker lipgloss.Style
 	// DaemonStopped renders the stopped daemon badge.
 	DaemonStopped lipgloss.Style
 	// SummaryLabel is the small label for summary items.
@@ -103,7 +107,7 @@ func New(colorEnabled, hasDark bool) Theme {
 		SymVerified:          "✓",
 		SymRejected:          "✗",
 		SymBypassed:          "○",
-		SymRunning:           "●",
+		SymRunning:           "▶",
 		SymStopped:           "○",
 		SymSelected:          "▸",
 	}
@@ -115,7 +119,9 @@ func New(colorEnabled, hasDark bool) Theme {
 		t.Subtitle = lipgloss.NewStyle()
 		t.BranchInfo = lipgloss.NewStyle()
 		t.DaemonRunning = lipgloss.NewStyle()
+		t.DaemonPaused = lipgloss.NewStyle()
 		t.DaemonNeedsRestart = lipgloss.NewStyle()
+		t.FixupMarker = lipgloss.NewStyle()
 		t.DaemonStopped = lipgloss.NewStyle()
 		t.SummaryLabel = lipgloss.NewStyle()
 		t.SummaryValue = lipgloss.NewStyle()
@@ -170,7 +176,14 @@ func New(colorEnabled, hasDark bool) Theme {
 		Bold(true).
 		Foreground(cSuccess)
 
+	t.DaemonPaused = lipgloss.NewStyle().
+		Bold(true).
+		Foreground(cWarning)
+
 	t.DaemonNeedsRestart = lipgloss.NewStyle().
+		Foreground(cWarning)
+
+	t.FixupMarker = lipgloss.NewStyle().
 		Foreground(cWarning)
 
 	t.DaemonStopped = lipgloss.NewStyle().
@@ -277,6 +290,23 @@ func (t Theme) DaemonBadge(running, needsRestart bool) string {
 		badge += " " + t.DaemonNeedsRestart.Render("(needs restart)")
 	}
 	return badge
+}
+
+// DaemonPausedBadge renders the paused state for an in-process daemon.
+func (t Theme) DaemonPausedBadge() string {
+	if !t.ColorEnabled {
+		return "paused"
+	}
+	return t.DaemonPaused.Render("‖ paused")
+}
+
+// FixupBadge renders the +N marker for a stack with fixup commits to squash.
+func (t Theme) FixupBadge(count int) string {
+	label := fmt.Sprintf("+%d", count)
+	if !t.ColorEnabled {
+		return label
+	}
+	return t.FixupMarker.Render(label)
 }
 
 // SectionTitle renders a section heading.

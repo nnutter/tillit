@@ -5,8 +5,8 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/nnutter/tillit/internal/auditor"
 	"github.com/nnutter/tillit/internal/repository"
+	"github.com/nnutter/tillit/internal/validator"
 	"github.com/nnutter/tillit/internal/verifier"
 )
 
@@ -38,7 +38,7 @@ func poll(ctx context.Context, repoPath string) error {
 		// Status reports snapshot errors; a missing boundary must not stop polling.
 		if lock, err := repository.AcquireWriter(repoPath); err == nil {
 			_, _ = verifier.VerifyBranch(ctx, repoPath)
-			_, _ = auditor.ValidateBranch(ctx, repoPath)
+			_, _ = validator.ValidateBranch(ctx, repoPath)
 			repository.ReleaseWriter(lock)
 		}
 		// Leave an idle interval even when validation took longer than a poll.

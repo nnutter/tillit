@@ -11,9 +11,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/nnutter/tillit/internal/auditor"
 	"github.com/nnutter/tillit/internal/daemon"
 	"github.com/nnutter/tillit/internal/repository"
+	"github.com/nnutter/tillit/internal/validator"
 )
 
 func branchGit(t *testing.T, dir string, args ...string) string {
@@ -78,7 +78,7 @@ func TestRunContinuesAfterMissingBoundary(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- daemon.Run(ctx, dir) }()
 	t.Cleanup(func() { cancel(); require.NoError(t, <-done) })
-	_, err := auditor.ReportBranch(t.Context(), dir)
+	_, err := validator.ReportBranch(t.Context(), dir)
 	require.ErrorContains(t, err, "upstream")
 	branchGit(t, dir, "update-ref", "refs/remotes/origin/main", base)
 	require.Eventually(t, func() bool {
