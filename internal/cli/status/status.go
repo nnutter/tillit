@@ -56,10 +56,7 @@ Press q to quit or Q to quit and stop the daemon.
 }
 
 func run(cmd *cobra.Command, _ []string) error {
-	repo, err := cmd.Flags().GetString("repo")
-	if err != nil {
-		return err
-	}
+	const repo = "."
 	interactiveFlag, _ := cmd.Flags().GetBool("interactive")
 	simpleFlag, _ := cmd.Flags().GetBool("simple")
 	jsonFlag, _ := cmd.Flags().GetBool("json")

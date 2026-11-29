@@ -229,6 +229,7 @@ func execute(t *testing.T, dir string, args ...string) string {
 
 func runCLI(t *testing.T, dir string, args ...string) (string, error) {
 	t.Helper()
+	t.Chdir(dir)
 	root := cli.New("0.1.0")
 	// Match Fang, which silences Cobra's usage and error text.
 	root.SilenceUsage = true
@@ -236,8 +237,7 @@ func runCLI(t *testing.T, dir string, args ...string) (string, error) {
 	var out bytes.Buffer
 	root.SetOut(&out)
 	root.SetErr(&bytes.Buffer{})
-	// Keep --repo ahead of the subcommand so a later value may start with '-'.
-	root.SetArgs(append([]string{"--repo", dir}, args...))
+	root.SetArgs(args)
 	err := root.ExecuteContext(t.Context())
 	return out.String(), err
 }

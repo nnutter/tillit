@@ -34,15 +34,11 @@ type report struct {
 }
 
 func run(cmd *cobra.Command, _ []string) error {
-	repo, err := cmd.Flags().GetString("repo")
-	if err != nil {
-		return err
-	}
 	asJSON, err := cmd.Flags().GetBool("json")
 	if err != nil {
 		return err
 	}
-	result, err := auditor.ReportEvidence(cmd.Context(), repo)
+	result, err := auditor.ReportEvidence(cmd.Context(), ".")
 	if err != nil {
 		return fmt.Errorf("report validation: %w", err)
 	}

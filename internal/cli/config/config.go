@@ -135,7 +135,7 @@ func runRemove(cmd *cobra.Command, args []string) error {
 }
 
 func prepare(cmd *cobra.Command, fallback tillitconfig.Scope) (string, tillitconfig.Scope, error) {
-	gitDir, err := gitDirOf(cmd)
+	gitDir, err := currentGitDir()
 	if err != nil {
 		return "", "", err
 	}
@@ -146,12 +146,8 @@ func prepare(cmd *cobra.Command, fallback tillitconfig.Scope) (string, tillitcon
 	return gitDir, scope, nil
 }
 
-func gitDirOf(cmd *cobra.Command) (string, error) {
-	start, err := cmd.Flags().GetString("repo")
-	if err != nil {
-		return "", err
-	}
-	repo, gitDir, err := repository.Open(start)
+func currentGitDir() (string, error) {
+	repo, gitDir, err := repository.Open(".")
 	if err != nil {
 		return "", err
 	}
