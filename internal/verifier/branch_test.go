@@ -179,3 +179,27 @@ func TestBranchVerificationReusesProofOnlyForMatchingInputs(t *testing.T) {
 	require.Equal(t, verifier.Bypassed, ineligible.Outcomes[0].Result.Status)
 	require.Equal(t, "Go file has a sibling Go file", ineligible.Outcomes[0].Result.Reason)
 }
+
+func TestResetVerificationClearsCachedResult(t *testing.T) {
+	repo := verificationBranch(t, "")
+
+	verified, err := verifier.VerifyBranch(t.Context(), repo)
+	require.NoError(t, err)
+	require.Len(t, verified.Outcomes, 1)
+	require.NotNil(t, verified.Outcomes[0].Result)
+	require.Equal(t, verifier.Verified, verified.Outcomes[0].Result.Status)
+
+	tip := verified.Outcomes[0].Hash
+	reset, err := verifier.ResetVerification(t.Context(), repo, tip)
+	require.NoError(t, err)
+	require.True(t, reset)
+
+	pending, err := verifier.ReportBranch(t.Context(), repo)
+	require.NoError(t, err)
+	require.Nil(t, pending.Outcomes[0].Result)
+
+	rerun, err := verifier.VerifyBranch(t.Context(), repo)
+	require.NoError(t, err)
+	require.NotNil(t, rerun.Outcomes[0].Result)
+	require.Equal(t, verifier.Verified, rerun.Outcomes[0].Result.Status)
+}

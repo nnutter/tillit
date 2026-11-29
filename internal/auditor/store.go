@@ -283,7 +283,7 @@ func requestValidationRetry(ctx context.Context, db *sql.DB, stack commitstack.S
 		VALUES (?, ?, 'retry', '', ?, ?, ?)
 		ON CONFLICT (commit_hash, input) DO UPDATE SET
 			state = excluded.state, error = '', evidence = ''
-		WHERE branch_validation.state IN ('passed', 'failed')
+		WHERE branch_validation.state IN ('passed', 'failed', 'error')
 	`, stack.Tip, key, stack.ChangeID, stack.PatchHash, stack.Key)
 	if err != nil {
 		return false, err

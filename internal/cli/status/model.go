@@ -335,9 +335,10 @@ type feedbackMsg struct {
 }
 
 type retryMsg struct {
-	hash  string
-	reset bool
-	err   error
+	hash              string
+	resetValidation   bool
+	resetVerification bool
+	err               error
 }
 
 // NewModel creates a status model.
@@ -431,9 +432,16 @@ func fetchFeedbackMsg(ctx context.Context, repo, hash string) feedbackMsg {
 	return feedbackMsg{hash: hash, err: fmt.Errorf("commit not found in feedback: %s", hash)}
 }
 
-func resetFailedMsg(ctx context.Context, repo, hash string) retryMsg {
-	reset, err := auditor.ResetFailedValidation(ctx, repo, hash)
-	return retryMsg{hash: hash, reset: reset, err: err}
+func resetStackMsg(ctx context.Context, repo, hash string) retryMsg {
+	resetVal, valErr := auditor.ResetValidation(ctx, repo, hash)
+	resetVer, verErr := verifier.ResetVerification(ctx, repo, hash)
+	if valErr != nil {
+		return retryMsg{hash: hash, err: valErr}
+	}
+	if verErr != nil {
+		return retryMsg{hash: hash, err: verErr}
+	}
+	return retryMsg{hash: hash, resetValidation: resetVal, resetVerification: resetVer}
 }
 
 func isNonEmpty(s string) bool { return s != "" }
@@ -595,17 +603,14 @@ func overlayWith(base, overlay string, width, height int) string {
 	)
 }
 
-func detailFooter(state string, colorEnabled bool) string {
+func detailFooter(_ string, colorEnabled bool) string {
 	sep := "  "
 	footer := "gg/G top/bottom  ^b/^f page  up/down scroll  esc to close"
 	if colorEnabled {
 		sep = "  •  "
 		footer = "gg/G top/bottom  •  ^b/^f page  •  ↑/↓ scroll  •  esc to close"
 	}
-	if state == "failed" {
-		return "r retry" + sep + footer
-	}
-	return footer
+	return "r retry" + sep + footer
 }
 
 func updateRefreshMsg(m *model, msg refreshMsg) (tea.Model, tea.Cmd) {
@@ -640,17 +645,14 @@ func updateRetryMsg(m *model, msg retryMsg) (tea.Model, tea.Cmd) {
 		m.fetchErr = fmt.Errorf("retry validation: %w", msg.err)
 		return *m, nil
 	}
-	if !msg.reset {
+	if !msg.anyReset() {
 		return *m, nil
 	}
-	for i := range m.branch.Outcomes {
-		if m.branch.Outcomes[i].Hash == msg.hash {
-			m.branch.Outcomes[i].State = "pending"
-			m.branch.Outcomes[i].Error = ""
-			m.branch.Outcomes[i].Evidence = nil
-			m.branch.Outcomes[i].TestedTip = ""
-			break
-		}
+	if msg.resetValidation {
+		clearValidationOutcome(m, msg.hash)
+	}
+	if msg.resetVerification {
+		clearVerificationOutcome(m, msg.hash)
 	}
 	if m.showDetail {
 		if m.detailHash == msg.hash {
@@ -661,6 +663,35 @@ func updateRetryMsg(m *model, msg retryMsg) (tea.Model, tea.Cmd) {
 	}
 	m.rebuildTableLocked()
 	return *m, nil
+}
+
+func (r retryMsg) anyReset() bool {
+	if r.resetValidation {
+		return true
+	}
+	return r.resetVerification
+}
+
+func clearValidationOutcome(m *model, hash string) {
+	for i := range m.branch.Outcomes {
+		if m.branch.Outcomes[i].Hash == hash {
+			m.branch.Outcomes[i].State = "pending"
+			m.branch.Outcomes[i].Error = ""
+			m.branch.Outcomes[i].Evidence = nil
+			m.branch.Outcomes[i].TestedTip = ""
+			return
+		}
+	}
+}
+
+func clearVerificationOutcome(m *model, hash string) {
+	for i := range m.verification.Outcomes {
+		if m.verification.Outcomes[i].Hash == hash {
+			m.verification.Outcomes[i].Result = nil
+			m.verification.Outcomes[i].Error = ""
+			return
+		}
+	}
 }
 
 func updateWindowSizeMsg(m *model, msg tea.WindowSizeMsg) (tea.Model, tea.Cmd) {
@@ -843,7 +874,7 @@ func retryDetail(m *model) (tea.Model, tea.Cmd) {
 }
 
 func retryOutcome(m *model, outcome auditor.BranchOutcome) (tea.Model, tea.Cmd) {
-	if outcome.State != "failed" {
+	if outcome.State == "running" {
 		return *m, nil
 	}
 	repo := m.repo
@@ -851,7 +882,7 @@ func retryOutcome(m *model, outcome auditor.BranchOutcome) (tea.Model, tea.Cmd) 
 	return *m, func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		return resetFailedMsg(ctx, repo, hash)
+		return resetStackMsg(ctx, repo, hash)
 	}
 }
 

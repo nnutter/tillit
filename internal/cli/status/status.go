@@ -42,8 +42,8 @@ Status runs the daemon in-process when attached to a terminal and no daemon
 is already running, so quitting status also stops the daemon; use --no-start
 to disable auto-start (--simple and --json imply --no-start).
 In the TUI, select a commit and press <enter> to see its feedback in a pop-over
-(scroll with ↑/↓, esc/enter to close). Press r on a failed commit to reset its
-validation to pending for retry.
+(scroll with ↑/↓, esc/enter to close). Press r on a commit to reset its
+validation and verification to pending for retry.
 When running the daemon in-process, press p to pause or resume scheduling and
 s to stop a running validation.
 Press q to quit (or Q to quit and stop an external daemon).

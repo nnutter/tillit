@@ -292,16 +292,18 @@ func setupFailedRepo(t *testing.T) (string, auditor.BranchResult) {
 	return dir, branch
 }
 
-func TestRetryKeyResetsFailedValidationToPending(t *testing.T) {
+func TestRetryKeyResetsValidationToPending(t *testing.T) {
 	dir, branch := setupFailedRepo(t)
 	verification := verifier.BranchResult{Snapshot: branch.Snapshot}
 	m := NewModelWithRepo(branch, verification, daemon.State{Running: true}, ui.New(true, true), dir, 250*time.Millisecond)
 
 	assert.Contains(t, stripANSI(m.View().Content), "r retry")
 
-	// Pressing r on a passed commit (cursor 0) is a no-op.
+	// Pressing r on a passed commit (cursor 0) resets it to pending.
 	next, cmd := m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
-	assert.Nil(t, cmd)
+	require.NotNil(t, cmd)
+	m = next.(model)
+	next, _ = m.Update(cmd())
 	m = next.(model)
 
 	// Move to the failed commit (cursor 1) and press r.
@@ -316,14 +318,14 @@ func TestRetryKeyResetsFailedValidationToPending(t *testing.T) {
 	m = next.(model)
 
 	view := stripANSI(m.View().Content)
-	assert.Contains(t, view, "1 passed, 0 failed, 1 pending")
-	assert.Contains(t, view, "✓ passed")
+	assert.Contains(t, view, "0 passed, 0 failed, 2 pending")
 	assert.Contains(t, view, "○ pending")
+	assert.NotContains(t, view, "✓ passed")
 	assert.NotContains(t, view, "✗ failed")
 
 	report, err := auditor.ReportBranch(t.Context(), dir)
 	require.NoError(t, err)
-	require.Equal(t, "passed", report.Outcomes[0].State)
+	require.Equal(t, "pending", report.Outcomes[0].State)
 	require.Equal(t, "pending", report.Outcomes[1].State)
 }
 

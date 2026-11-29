@@ -216,7 +216,7 @@ func TestReportBranchGroupsFixupsIntoOneStack(t *testing.T) {
 	require.Equal(t, "add a", report.Outcomes[0].Subject)
 }
 
-func TestResetFailedValidation(t *testing.T) {
+func TestResetValidation(t *testing.T) {
 	dir := validationRepo(t)
 
 	marker := filepath.Join(t.TempDir(), "should-pass")
@@ -239,7 +239,7 @@ func TestResetFailedValidation(t *testing.T) {
 	failedHash := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
 
 	// Resetting before any state database exists is a safe no-op.
-	reset, err := auditor.ResetFailedValidation(t.Context(), dir, failedHash)
+	reset, err := auditor.ResetValidation(t.Context(), dir, failedHash)
 	require.NoError(t, err)
 	require.False(t, reset)
 
@@ -248,13 +248,16 @@ func TestResetFailedValidation(t *testing.T) {
 	require.Equal(t, "passed", result.Outcomes[0].State)
 	require.Equal(t, "failed", result.Outcomes[1].State)
 
-	// Resetting a passed commit must leave it passed.
-	reset, err = auditor.ResetFailedValidation(t.Context(), dir, passedHash)
+	// Resetting a passed commit schedules it to re-run.
+	reset, err = auditor.ResetValidation(t.Context(), dir, passedHash)
 	require.NoError(t, err)
-	require.False(t, reset)
+	require.True(t, reset)
+	pendingPassed, err := auditor.ReportBranch(t.Context(), dir)
+	require.NoError(t, err)
+	require.Equal(t, "pending", pendingPassed.Outcomes[0].State)
 
 	// The failed run still supplies the comparison while retry is pending.
-	reset, err = auditor.ResetFailedValidation(t.Context(), dir, failedHash)
+	reset, err = auditor.ResetValidation(t.Context(), dir, failedHash)
 	require.NoError(t, err)
 	require.True(t, reset)
 	pending, err := auditor.ReportBranch(t.Context(), dir)
@@ -263,6 +266,7 @@ func TestResetFailedValidation(t *testing.T) {
 	require.Equal(t, result.Outcomes[1].Identities, pending.Outcomes[1].Identities)
 	result, err = auditor.ValidateBranch(t.Context(), dir)
 	require.NoError(t, err)
+	require.Equal(t, "passed", result.Outcomes[0].State)
 	require.Equal(t, "failed", result.Outcomes[1].State)
 
 	runGit(t, dir, "commit", "--amend", "-m", stackMessage("rewritten flaky", true))
@@ -274,7 +278,7 @@ func TestResetFailedValidation(t *testing.T) {
 	require.Equal(t, "failed", report.Outcomes[1].State)
 	require.NotNil(t, report.Outcomes[1].Evidence)
 
-	reset, err = auditor.ResetFailedValidation(t.Context(), dir, current)
+	reset, err = auditor.ResetValidation(t.Context(), dir, current)
 	require.NoError(t, err)
 	require.True(t, reset)
 

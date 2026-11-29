@@ -45,6 +45,52 @@ func ReportBranch(ctx context.Context, repoPath string) (BranchResult, error) {
 	return branch(ctx, repoPath, false)
 }
 
+// ResetVerification clears the cached verification result for the selected
+// stack tip so the next verification pass re-runs analysis.
+func ResetVerification(ctx context.Context, repoPath, hash string) (bool, error) {
+	snapshot, err := repository.SnapshotStacks(ctx, repoPath)
+	if err != nil {
+		return false, err
+	}
+	for _, stack := range snapshot.Stacks {
+		if stack.Tip == hash {
+			return resetStackVerification(ctx, repoPath, stack)
+		}
+	}
+	return false, nil
+}
+
+func resetStackVerification(ctx context.Context, repoPath string, stack commitstack.Stack) (bool, error) {
+	if stack.PatchHash == "" {
+		return false, nil
+	}
+	repo, gitDir, err := repository.Open(repoPath)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = repo.Close() }()
+	path := filepath.Join(gitDir, "tillit", "state.db")
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, fmt.Errorf("stat verification state: %w", err)
+	}
+	db, err := openVerificationState(ctx, path, true)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = db.Close() }()
+	res, err := db.ExecContext(ctx, `
+		DELETE FROM semantic_verification_by_patch
+		WHERE patch_hash = ? AND analyzer = ? AND language = ? AND runtime = ?
+	`, stack.PatchHash, AnalyzerVersion, languageVersion, runtime.Version())
+	if err != nil {
+		return false, fmt.Errorf("reset verification for %s: %w", stack.Tip, err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 func branch(ctx context.Context, repoPath string, verify bool) (BranchResult, error) {
 	snapshot, err := repository.SnapshotStacks(ctx, repoPath)
 	if err != nil {

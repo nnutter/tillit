@@ -55,9 +55,9 @@ func ValidateBranch(ctx context.Context, repoPath string) (BranchResult, error) 
 	return validateSnapshot(ctx, snapshot, repo, gitDir, dest, db)
 }
 
-// ResetFailedValidation schedules a retry at the selected stack tip if the
-// displayed result failed. It returns true if a retry was scheduled.
-func ResetFailedValidation(ctx context.Context, repoPath, hash string) (bool, error) {
+// ResetValidation schedules a retry at the selected stack tip for any
+// completed or errored validation. It returns true if a retry was scheduled.
+func ResetValidation(ctx context.Context, repoPath, hash string) (bool, error) {
 	repo, gitDir, err := repository.Open(repoPath)
 	if err != nil {
 		return false, err
@@ -73,6 +73,15 @@ func ResetFailedValidation(ctx context.Context, repoPath, hash string) (bool, er
 		}
 	}
 	return false, nil
+}
+
+func isResettableState(state string) bool {
+	switch state {
+	case "passed", "failed", "error":
+		return true
+	default:
+		return false
+	}
 }
 
 func resetStackValidation(ctx context.Context, repo repoType, gitDir string, stack commitstack.Stack) (bool, error) {
@@ -95,7 +104,7 @@ func resetStackValidation(ctx context.Context, repo repoType, gitDir string, sta
 	if validation.configErr != nil {
 		return false, validation.configErr
 	}
-	if validation.outcome.State != "failed" {
+	if !isResettableState(validation.outcome.State) {
 		return false, nil
 	}
 	if !store.hasIdentities {
