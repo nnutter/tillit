@@ -43,6 +43,7 @@ func TestStatusShowsEveryBranchCommit(t *testing.T) {
 	require.Contains(t, out, "daemon: stopped")
 	require.Contains(t, out, first.String()+" first failure failed")
 	require.Contains(t, out, second.String()+" later pending pending")
+	require.Contains(t, out, "Change: — | Code: — | Commits: current | Warning: Change-Id is missing")
 	running, err := daemon.Running(dir)
 	require.NoError(t, err)
 	require.False(t, running)
@@ -76,6 +77,8 @@ func TestStatusJSON(t *testing.T) {
 			Verification map[string]int `json:"verification"`
 		} `json:"summary"`
 		Commits []struct {
+			auditor.IdentityStatus
+			TestedTip    string `json:"tested_tip"`
 			Commit       string `json:"commit"`
 			Subject      string `json:"subject"`
 			Validation   string `json:"validation"`
@@ -94,6 +97,8 @@ func TestStatusJSON(t *testing.T) {
 	require.Len(t, report.Commits, 2)
 	require.Equal(t, first.String(), report.Commits[0].Commit)
 	require.Equal(t, "failed", report.Commits[0].Validation)
+	require.Equal(t, first.String(), report.Commits[0].TestedTip)
+	require.Equal(t, auditor.IdentityStatus{Change: "—", Code: "—", Commits: "current", Warning: "Change-Id is missing"}, report.Commits[0].IdentityStatus)
 	require.Equal(t, "pending", report.Commits[0].Verification.Status)
 	require.Equal(t, second.String(), report.Commits[1].Commit)
 	require.Equal(t, "pending", report.Commits[1].Validation)

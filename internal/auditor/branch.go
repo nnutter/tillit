@@ -20,12 +20,21 @@ type repoType = *git.Repository
 // stack tip: the commit that contains the stack's original commit and all of
 // its attached fixups.
 type BranchOutcome struct {
-	Hash      string    `json:"commit"`
-	TestedTip string    `json:"tested_tip,omitempty"`
-	Subject   string    `json:"subject"`
-	State     string    `json:"validation"`
-	Error     string    `json:"error,omitempty"`
-	Evidence  *Evidence `json:"evidence,omitzero"`
+	Hash       string         `json:"commit"`
+	TestedTip  string         `json:"tested_tip,omitempty"`
+	Subject    string         `json:"subject"`
+	State      string         `json:"validation"`
+	Error      string         `json:"error,omitempty"`
+	Identities IdentityStatus `json:"-"`
+	Evidence   *Evidence      `json:"evidence,omitzero"`
+}
+
+// Reused reports whether the displayed evidence was collected at another tip.
+func (outcome BranchOutcome) Reused() bool {
+	if outcome.TestedTip == "" {
+		return false
+	}
+	return outcome.TestedTip != outcome.Hash
 }
 
 // BranchResult ties one outcome per stack to the snapshot that selected them.
@@ -151,7 +160,7 @@ func shouldStopOnFailure(wasCached bool, state string) bool {
 
 func fillRemainingPending(snapshot commitstack.Snapshot, index int, result *BranchResult) {
 	for _, remaining := range snapshot.Stacks[index+1:] {
-		result.Outcomes = append(result.Outcomes, BranchOutcome{Hash: remaining.Tip, Subject: remaining.Subject, State: "pending"})
+		result.Outcomes = append(result.Outcomes, pendingStackOutcome(remaining))
 	}
 }
 
@@ -200,6 +209,7 @@ func finishBranchValidation(ctx context.Context, db statedb, gitDir, dest, key s
 	outcome.Evidence = nil
 	if isCachedState(outcome.State) {
 		outcome.TestedTip = stack.Tip
+		outcome.Identities = compareValidationIdentities(stack, validationRun{changeID: stack.ChangeID, patchHash: stack.PatchHash, stackKey: stack.Key})
 	}
 	return outcome, nil
 }

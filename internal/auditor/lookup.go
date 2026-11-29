@@ -20,8 +20,27 @@ type stackValidation struct {
 	commandKey string
 }
 
+func (v *stackValidation) readOutcome(ctx context.Context, store validationStore, stack commitstack.Stack) error {
+	if store.db == nil {
+		return nil
+	}
+	run, err := readValidationRun(ctx, store, stack, v.commandKey, v.config.Triggers)
+	if err != nil {
+		return fmt.Errorf("read branch validation: %w", err)
+	}
+	if err := applyValidationRun(&v.outcome, run); err != nil {
+		return err
+	}
+	comparison, err := comparisonRun(ctx, store, stack, v.commandKey, run)
+	if err != nil {
+		return fmt.Errorf("read related branch validation: %w", err)
+	}
+	v.outcome.Identities = compareValidationIdentities(stack, comparison)
+	return nil
+}
+
 func lookupStackValidation(ctx context.Context, store validationStore, repo repoType, gitDir string, stack commitstack.Stack) (stackValidation, error) {
-	validation := stackValidation{outcome: BranchOutcome{Hash: stack.Tip, Subject: stack.Subject, State: "pending"}}
+	validation := stackValidation{outcome: pendingStackOutcome(stack)}
 	commit, err := repo.CommitObject(plumbing.NewHash(stack.Tip))
 	if err != nil {
 		return validation, err
@@ -43,17 +62,8 @@ func lookupStackValidation(ctx context.Context, store validationStore, repo repo
 	if err != nil {
 		return validation, err
 	}
-	if store.db == nil {
-		return validation, nil
-	}
-	run, err := readValidationRun(ctx, store, stack, validation.commandKey, validation.config.Triggers)
-	if err != nil {
-		return validation, fmt.Errorf("read branch validation: %w", err)
-	}
-	if err := applyValidationRun(&validation.outcome, run); err != nil {
-		return validation, err
-	}
-	return validation, nil
+	err = validation.readOutcome(ctx, store, stack)
+	return validation, err
 }
 
 func applyValidationRun(outcome *BranchOutcome, run validationRun) error {
@@ -71,6 +81,13 @@ func applyValidationRun(outcome *BranchOutcome, run validationRun) error {
 		}
 	}
 	return nil
+}
+
+func pendingStackOutcome(stack commitstack.Stack) BranchOutcome {
+	return BranchOutcome{
+		Hash: stack.Tip, Subject: stack.Subject, State: "pending",
+		Identities: compareValidationIdentities(stack, validationRun{}),
+	}
 }
 
 func historicalConfig(commit *object.Commit) ([]byte, error) {

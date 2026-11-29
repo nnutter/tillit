@@ -57,6 +57,7 @@ func TestValidationTriggersSelectCompletedRuns(t *testing.T) {
 			require.Equal(t, current, report.Outcomes[0].Hash)
 			wantRuns := []string{first.Hash}
 			wantTip := first.Hash
+			checkRewriteIdentities(t, tc.changeID, tc.editPatch, tc.changeCommand, report.Outcomes[0].Identities)
 			if tc.reuse {
 				require.Equal(t, "passed", report.Outcomes[0].State)
 				require.Equal(t, first.Hash, report.Outcomes[0].TestedTip)
@@ -69,6 +70,25 @@ func TestValidationTriggersSelectCompletedRuns(t *testing.T) {
 			require.Equal(t, wantRuns, logLines(t, log))
 		})
 	}
+}
+
+func checkRewriteIdentities(t *testing.T, hasChange, editPatch, changedCommand bool, got auditor.IdentityStatus) {
+	t.Helper()
+	want := auditor.IdentityStatus{Change: "current", Code: "current", Commits: "stale"}
+	switch {
+	case changedCommand:
+		want = auditor.IdentityStatus{Change: "new", Code: "new", Commits: "new"}
+	case editPatch:
+		want.Code = "stale"
+	}
+	if !hasChange {
+		want.Change = "—"
+		want.Warning = "Change-Id is missing"
+		if editPatch {
+			want.Code, want.Commits = "new", "new"
+		}
+	}
+	require.Equal(t, want, got)
 }
 
 func TestValidationUsesNewestMatchingRun(t *testing.T) {

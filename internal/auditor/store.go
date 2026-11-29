@@ -197,6 +197,26 @@ func readValidationRun(ctx context.Context, store validationStore, stack commits
 	`, key, stack.Tip, change, stack.ChangeID, code, stack.PatchHash, commits, stack.Key))
 }
 
+func comparisonRun(ctx context.Context, store validationStore, stack commitstack.Stack, key string, displayed validationRun) (validationRun, error) {
+	if isCachedState(displayed.state) {
+		return displayed, nil
+	}
+	if !store.hasIdentities {
+		return validationRun{}, nil
+	}
+	return scanValidationRun(store.db.QueryRowContext(ctx, `
+		SELECT commit_hash, state, error, '', change_id, patch_hash, stack_key
+		FROM branch_validation
+		WHERE input = ?1 AND state IN ('passed', 'failed') AND (
+			(stack_key <> '' AND stack_key = ?2)
+			OR (change_id <> '' AND change_id = ?3)
+			OR (patch_hash <> '' AND patch_hash = ?4)
+		)
+		ORDER BY completed_at DESC, rowid DESC
+		LIMIT 1
+	`, key, stack.Key, stack.ChangeID, stack.PatchHash))
+}
+
 func selectedIdentity(selected bool, value string) bool {
 	if !selected {
 		return false

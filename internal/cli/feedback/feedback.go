@@ -71,6 +71,9 @@ func printReport(w io.Writer, report report) error {
 	for _, commit := range report.Commits {
 		if commit.Error != "" {
 			_, _ = fmt.Fprintf(&text, "\n%s %s: %s\n", commit.Hash, commit.Subject, commit.Error)
+			if commit.Reused() {
+				_, _ = fmt.Fprintf(&text, "  Tested tip %s\n", commit.TestedTip)
+			}
 			if commit.Evidence != nil {
 				printEvidence(&text, commit.Evidence)
 			}

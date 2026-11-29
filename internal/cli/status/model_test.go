@@ -38,15 +38,17 @@ func sampleStatusData() (auditor.BranchResult, verifier.BranchResult) {
 		},
 		Outcomes: []auditor.BranchOutcome{
 			{
-				Hash:    "aaaaaaa1111111",
-				Subject: "First commit",
-				State:   "passed",
+				Hash:       "aaaaaaa1111111",
+				Subject:    "First commit",
+				State:      "passed",
+				Identities: auditor.IdentityStatus{Change: "current", Code: "stale", Commits: "stale"},
 			},
 			{
-				Hash:    "bbbbbbb2222222",
-				Subject: "Second commit",
-				State:   "error",
-				Error:   "validate command is not configured",
+				Hash:       "bbbbbbb2222222",
+				Subject:    "Second commit",
+				State:      "error",
+				Error:      "validate command is not configured",
+				Identities: auditor.IdentityStatus{Change: "—", Code: "new", Commits: "new", Warning: "Change-Id is missing"},
 			},
 		},
 	}
@@ -192,7 +194,7 @@ func TestTableColumnOrderAndExpandedSubject(t *testing.T) {
 	branch.Outcomes[0].Subject = longSubject
 	m := NewModelWithRepo(branch, verification, daemon.State{Running: true}, ui.New(true, true), "/tmp/repo", 250*time.Millisecond)
 
-	resized, _ := m.Update(tea.WindowSizeMsg{Width: 140, Height: 30})
+	resized, _ := m.Update(tea.WindowSizeMsg{Width: 160, Height: 30})
 	plain := stripANSI(resized.(model).View().Content)
 
 	var header string
@@ -212,6 +214,12 @@ func TestTableColumnOrderAndExpandedSubject(t *testing.T) {
 	assert.Less(t, validPos, verifPos)
 	assert.Less(t, verifPos, subjPos)
 	assert.Contains(t, plain, longSubject)
+	assert.Contains(t, header, "Change")
+	assert.Contains(t, header, "Code")
+	assert.Contains(t, header, "Commits")
+	assert.Contains(t, plain, "current")
+	assert.Contains(t, plain, "stale")
+	assert.Contains(t, plain, "Warning: Change-Id is missing")
 }
 
 func TestViewShowsDaemonNeedsRestart(t *testing.T) {

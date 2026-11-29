@@ -245,6 +245,9 @@ func hasFailureTitle(f auditor.Failure) bool {
 func formatFeedbackHeader(outcome auditor.BranchOutcome, theme ui.Theme) string {
 	var b strings.Builder
 	b.WriteString(theme.DetailTitle.Render(fmt.Sprintf("Commit %s  %s", ui.ShortHash(outcome.Hash), outcome.Subject)))
+	if outcome.Reused() {
+		fmt.Fprintf(&b, "\nTested tip %s", outcome.TestedTip)
+	}
 	b.WriteString("\n")
 	b.WriteString(theme.Subtitle.Render(fmt.Sprintf("hash %s  validation: %s", outcome.Hash, outcome.State)))
 	b.WriteString("\n")
@@ -311,8 +314,8 @@ func tableStyles(theme ui.Theme) table.Styles {
 
 const (
 	defaultTableWidth = 80
-	minSubjectWidth   = 35
-	fixedColumnsWidth = 43 // (1+2) + (8+2) + (12+2) + (12+2) + 2 subject cell padding
+	minSubjectWidth   = 14
+	fixedColumnsWidth = 68 // Include two padding cells per column, including Subject.
 )
 
 func buildTableData(branch auditor.BranchResult, verification verifier.BranchResult, theme ui.Theme, cursor, tableWidth int) ([]table.Column, []table.Row) {
@@ -320,8 +323,11 @@ func buildTableData(branch auditor.BranchResult, verification verifier.BranchRes
 	cols := []table.Column{
 		{Title: "", Width: 1},
 		{Title: "Commit", Width: 8},
-		{Title: "Validation", Width: 12},
+		{Title: "Validation", Width: 10},
 		{Title: "Verification", Width: 12},
+		{Title: "Change", Width: 7},
+		{Title: "Code", Width: 7},
+		{Title: "Commits", Width: 7},
 		{Title: "Commit Subject", Width: subjectWidth},
 	}
 
@@ -342,10 +348,10 @@ func buildTableData(branch auditor.BranchResult, verification verifier.BranchRes
 		verif := verificationBadge(vOut, theme)
 		subject := truncateSubject(item.Subject, subjectWidth)
 
-		rows = append(rows, table.Row{indicator, hash, val, verif, subject})
+		rows = append(rows, table.Row{indicator, hash, val, verif, item.Identities.Change, item.Identities.Code, item.Identities.Commits, subject})
 	}
 	if len(rows) == 0 {
-		rows = []table.Row{{" ", "", "", "", "No commits selected for this branch"}}
+		rows = []table.Row{{" ", "", "", "", "", "", "", "No commits selected for this branch"}}
 	}
 	return cols, rows
 }
@@ -437,6 +443,7 @@ func (m model) View() tea.View {
 
 	// Table.
 	b.WriteString(m.table.View())
+	b.WriteString(identityWarning(m.branch))
 	b.WriteString("\n\n")
 
 	// Help footer.
@@ -607,6 +614,7 @@ func updateRetryMsg(m *model, msg retryMsg) (tea.Model, tea.Cmd) {
 			m.branch.Outcomes[i].State = "pending"
 			m.branch.Outcomes[i].Error = ""
 			m.branch.Outcomes[i].Evidence = nil
+			m.branch.Outcomes[i].TestedTip = ""
 			break
 		}
 	}

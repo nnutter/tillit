@@ -76,7 +76,11 @@ func renderPlain(w io.Writer, branch auditor.BranchResult, verification verifier
 		if item.Error != "" {
 			line = fmt.Sprintf("%s: %s", line, item.Error)
 		}
-		line = fmt.Sprintf("%s | verification: %s", line, verif)
+		line = fmt.Sprintf("%s | verification: %s | Change: %s | Code: %s | Commits: %s",
+			line, verif, item.Identities.Change, item.Identities.Code, item.Identities.Commits)
+		if item.Identities.Warning != "" {
+			line += " | Warning: " + item.Identities.Warning
+		}
 		b.WriteString(line + "\n")
 	}
 	if len(branch.Outcomes) == 0 {
@@ -85,6 +89,15 @@ func renderPlain(w io.Writer, branch auditor.BranchResult, verification verifier
 
 	_, err := io.WriteString(w, b.String())
 	return err
+}
+
+func identityWarning(branch auditor.BranchResult) string {
+	for _, outcome := range branch.Outcomes {
+		if outcome.Identities.Warning != "" {
+			return "\nWarning: " + outcome.Identities.Warning + " for stacks marked — in Change."
+		}
+	}
+	return ""
 }
 
 func plainSummary(branch auditor.BranchResult, verification verifier.BranchResult) string {
@@ -147,13 +160,14 @@ func renderColor(w io.Writer, branch auditor.BranchResult, verification verifier
 	t := table.New(
 		table.WithColumns(cols),
 		table.WithRows(rows),
-		table.WithWidth(80),
+		table.WithWidth(defaultTableWidth),
 		table.WithHeight(min(20, len(rows)+6)),
 		table.WithFocused(false),
 		table.WithStyles(tableStyles(theme)),
 	)
 	// Table header is already styled via tableStyles.
 	b.WriteString(t.View())
+	b.WriteString(identityWarning(branch))
 	b.WriteString("\n\n")
 
 	// Footer hint - help style.
@@ -184,6 +198,8 @@ type statusSummary struct {
 }
 
 type statusCommit struct {
+	auditor.IdentityStatus
+	TestedTip    string             `json:"tested_tip,omitempty"`
 	Hash         string             `json:"commit"`
 	Subject      string             `json:"subject"`
 	Validation   string             `json:"validation"`
@@ -215,11 +231,13 @@ func renderJSON(w io.Writer, branch auditor.BranchResult, verification verifier.
 	commits := make([]statusCommit, 0, len(branch.Outcomes))
 	for _, item := range branch.Outcomes {
 		commits = append(commits, statusCommit{
-			Hash:         item.Hash,
-			Subject:      item.Subject,
-			Validation:   item.State,
-			Error:        item.Error,
-			Verification: jsonVerification(byHash[item.Hash]),
+			Hash:           item.Hash,
+			IdentityStatus: item.Identities,
+			TestedTip:      item.TestedTip,
+			Subject:        item.Subject,
+			Validation:     item.State,
+			Error:          item.Error,
+			Verification:   jsonVerification(byHash[item.Hash]),
 		})
 	}
 
