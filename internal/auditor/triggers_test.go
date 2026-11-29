@@ -76,7 +76,7 @@ func TestValidationTriggersSelectCompletedRuns(t *testing.T) {
 
 func checkRewriteIdentities(t *testing.T, hasChange, editPatch, changedCommand bool, got auditor.IdentityStatus) {
 	t.Helper()
-	want := auditor.IdentityStatus{Change: "current", Code: "current", Commits: "stale"}
+	want := auditor.IdentityStatus{Change: "ok", Code: "ok", Commits: "stale"}
 	switch {
 	case changedCommand:
 		want = auditor.IdentityStatus{Change: "new", Code: "new", Commits: "new"}

@@ -29,7 +29,7 @@ func compareIdentity(current, recorded string) string {
 	case recorded == "":
 		return "new"
 	case current == recorded:
-		return "current"
+		return "ok"
 	default:
 		return "stale"
 	}

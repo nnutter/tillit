@@ -41,7 +41,7 @@ func sampleStatusData() (auditor.BranchResult, verifier.BranchResult) {
 				Hash:       "aaaaaaa1111111",
 				Subject:    "First commit",
 				State:      "passed",
-				Identities: auditor.IdentityStatus{Change: "current", Code: "stale", Commits: "stale"},
+				Identities: auditor.IdentityStatus{Change: "ok", Code: "stale", Commits: "stale"},
 			},
 			{
 				Hash:       "bbbbbbb2222222",
@@ -215,7 +215,7 @@ func TestTableColumnOrderAndExpandedSubject(t *testing.T) {
 	assert.Contains(t, header, "Change")
 	assert.Contains(t, header, "Code")
 	assert.Contains(t, header, "Commits")
-	assert.Contains(t, plain, "current")
+	assert.Contains(t, plain, "ok")
 	assert.Contains(t, plain, "stale")
 	assert.Contains(t, plain, "Warning: Change-Id is missing")
 }
