@@ -1,0 +1,106 @@
+package auditor
+
+import (
+	"context"
+	json "encoding/json/v2"
+	"errors"
+	"fmt"
+
+	"github.com/go-git/go-git/v6/plumbing"
+	"github.com/go-git/go-git/v6/plumbing/object"
+	"github.com/nnutter/commitstack"
+
+	"github.com/nnutter/tillit/internal/config"
+)
+
+type stackValidation struct {
+	outcome    BranchOutcome
+	config     config.Config
+	configErr  error
+	commandKey string
+}
+
+func (v *stackValidation) readOutcome(ctx context.Context, store validationStore, stack commitstack.Stack) error {
+	if store.db == nil {
+		return nil
+	}
+	run, err := readValidationRun(ctx, store, stack, v.commandKey, v.config.Triggers)
+	if err != nil {
+		return fmt.Errorf("read branch validation: %w", err)
+	}
+	if err := applyValidationRun(&v.outcome, run); err != nil {
+		return err
+	}
+	comparison, err := comparisonRun(ctx, store, stack, v.commandKey, run)
+	if err != nil {
+		return fmt.Errorf("read related branch validation: %w", err)
+	}
+	v.outcome.Identities = compareValidationIdentities(stack, comparison)
+	return nil
+}
+
+func lookupStackValidation(ctx context.Context, store validationStore, repo repoType, gitDir string, stack commitstack.Stack) (stackValidation, error) {
+	validation := stackValidation{outcome: pendingStackOutcome(stack)}
+	commit, err := repo.CommitObject(plumbing.NewHash(stack.Tip))
+	if err != nil {
+		return validation, err
+	}
+	data, err := historicalConfig(commit)
+	if err != nil {
+		return validation, err
+	}
+	validation.config, validation.configErr = config.LoadHistorical(gitDir, data)
+	if validation.configErr != nil {
+		validation.outcome.State, validation.outcome.Error = "error", validation.configErr.Error()
+		return validation, nil
+	}
+	if len(validation.config.Command) == 0 {
+		validation.outcome.State, validation.outcome.Error = "error", ErrCommandNotConfigured.Error()
+		return validation, nil
+	}
+	validation.commandKey, err = branchConfigKey(validation.config)
+	if err != nil {
+		return validation, err
+	}
+	err = validation.readOutcome(ctx, store, stack)
+	return validation, err
+}
+
+func applyValidationRun(outcome *BranchOutcome, run validationRun) error {
+	switch run.state {
+	case "", "retry":
+		return nil
+	}
+	outcome.State, outcome.Error = run.state, run.failure
+	if isCachedState(run.state) {
+		outcome.TestedTip = run.tip
+	}
+	if run.evidence != "" {
+		if err := json.Unmarshal([]byte(run.evidence), &outcome.Evidence); err != nil {
+			return fmt.Errorf("decode validation evidence: %w", err)
+		}
+	}
+	return nil
+}
+
+func pendingStackOutcome(stack commitstack.Stack) BranchOutcome {
+	return BranchOutcome{
+		Hash: stack.Tip, Subject: stack.Subject, State: "pending",
+		Identities: compareValidationIdentities(stack, validationRun{}),
+	}
+}
+
+func historicalConfig(commit *object.Commit) ([]byte, error) {
+	file, err := commit.File(".tillit/config.json")
+	if errors.Is(err, object.ErrFileNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	content, err := file.Contents()
+	if err != nil {
+		return nil, err
+	}
+	return []byte(content), nil
+}

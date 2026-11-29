@@ -38,15 +38,17 @@ func sampleStatusData() (auditor.BranchResult, verifier.BranchResult) {
 		},
 		Outcomes: []auditor.BranchOutcome{
 			{
-				Hash:    "aaaaaaa1111111",
-				Subject: "First commit",
-				State:   "passed",
+				Hash:       "aaaaaaa1111111",
+				Subject:    "First commit",
+				State:      "passed",
+				Identities: auditor.IdentityStatus{Change: "current", Code: "stale", Commits: "stale"},
 			},
 			{
-				Hash:    "bbbbbbb2222222",
-				Subject: "Second commit",
-				State:   "error",
-				Error:   "validate command is not configured",
+				Hash:       "bbbbbbb2222222",
+				Subject:    "Second commit",
+				State:      "error",
+				Error:      "validate command is not configured",
+				Identities: auditor.IdentityStatus{Change: "—", Code: "new", Commits: "new", Warning: "Change-Id is missing"},
 			},
 		},
 	}
@@ -124,7 +126,7 @@ func TestSelectedRowShowsIndicatorWithoutIndenting(t *testing.T) {
 	}
 
 	view := m.View().Content
-	header := findLine(view, "Commit")
+	header := findLine(view, "ID")
 	row0 := findLine(view, "First commit")
 	row1 := findLine(view, "Second commit")
 	require.NotEmpty(t, header)
@@ -133,7 +135,7 @@ func TestSelectedRowShowsIndicatorWithoutIndenting(t *testing.T) {
 
 	assert.Contains(t, row0, "▸")
 	assert.NotContains(t, row1, "▸")
-	assert.Equal(t, colOf(header, "Commit"), colOf(row0, "aaaaaaa"), "selected row should align with header")
+	assert.Equal(t, colOf(header, "ID"), colOf(row0, "aaaaaaa"), "selected row should align with header")
 	assert.Equal(t, colOf(row0, "aaaaaaa"), colOf(row1, "bbbbbbb"), "selected and unselected rows should align")
 
 	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
@@ -158,17 +160,14 @@ func TestViewOmitsAutoRefreshFooter(t *testing.T) {
 func TestHeaderLayout(t *testing.T) {
 	branch, verification := sampleStatusData()
 	m := NewModelWithRepo(branch, verification, daemon.State{Running: true}, ui.New(true, true), "/tmp/repo", 250*time.Millisecond)
+	m.triggers = "code, commits"
 
 	view := m.View()
 	assert.Equal(t, "Tillit", view.WindowTitle)
 
 	lines := strings.Split(stripANSI(view.Content), "\n")
-	titleIdx, metaIdx, validIdx := -1, -1, -1
+	metaIdx, validIdx := -1, -1
 	for i, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "Tillit" {
-			titleIdx = i
-		}
 		if strings.Contains(line, "Branch:") {
 			metaIdx = i
 		}
@@ -177,11 +176,11 @@ func TestHeaderLayout(t *testing.T) {
 		}
 	}
 
-	require.NotEqual(t, -1, titleIdx, "expected standalone Tillit title line")
-	require.NotEqual(t, -1, metaIdx, "expected branch metadata line")
+	require.Equal(t, 1, metaIdx, "expected branch metadata on the second line")
 	require.NotEqual(t, -1, validIdx, "expected validation summary line")
-	assert.Equal(t, strings.Index(lines[metaIdx], "Branch:"), strings.Index(lines[titleIdx], "Tillit"), "Tillit title should align with Branch without extra indent")
-	assert.Contains(t, lines[metaIdx], "Daemon:")
+	assert.Equal(t, "Tillit ● running", strings.TrimSpace(lines[0]))
+	assert.Equal(t, "Triggers: code, commits   Branch: feature   Head: aaaaaaa   Base: 0000000", strings.TrimSpace(lines[metaIdx]))
+	assert.Equal(t, strings.Index(lines[metaIdx], "Triggers:"), strings.Index(lines[0], "Tillit"), "Tillit title should align with Triggers")
 	assert.Equal(t, metaIdx+2, validIdx, "expected blank line between metadata line and summaries")
 	assert.Empty(t, strings.TrimSpace(lines[metaIdx+1]))
 }
@@ -192,7 +191,7 @@ func TestTableColumnOrderAndExpandedSubject(t *testing.T) {
 	branch.Outcomes[0].Subject = longSubject
 	m := NewModelWithRepo(branch, verification, daemon.State{Running: true}, ui.New(true, true), "/tmp/repo", 250*time.Millisecond)
 
-	resized, _ := m.Update(tea.WindowSizeMsg{Width: 140, Height: 30})
+	resized, _ := m.Update(tea.WindowSizeMsg{Width: 160, Height: 30})
 	plain := stripANSI(resized.(model).View().Content)
 
 	var header string
@@ -204,14 +203,37 @@ func TestTableColumnOrderAndExpandedSubject(t *testing.T) {
 	}
 	require.NotEmpty(t, header)
 
-	commitPos := strings.Index(header, "Commit")
+	idPos := strings.Index(header, "ID")
 	validPos := strings.Index(header, "Validation")
 	verifPos := strings.Index(header, "Verification")
 	subjPos := strings.Index(header, "Commit Subject")
-	assert.Less(t, commitPos, validPos)
+	require.NotEqual(t, -1, idPos)
+	assert.Less(t, idPos, validPos)
 	assert.Less(t, validPos, verifPos)
 	assert.Less(t, verifPos, subjPos)
 	assert.Contains(t, plain, longSubject)
+	assert.Contains(t, header, "Change")
+	assert.Contains(t, header, "Code")
+	assert.Contains(t, header, "Commits")
+	assert.Contains(t, plain, "current")
+	assert.Contains(t, plain, "stale")
+	assert.Contains(t, plain, "Warning: Change-Id is missing")
+}
+
+func TestTableShowsMostStableStackID(t *testing.T) {
+	branch, verification := sampleStatusData()
+	branch.Outcomes = append(branch.Outcomes, auditor.BranchOutcome{Hash: "ddddddd1111111", Subject: "Empty stack", State: "pending"})
+	branch.Snapshot.Stacks = []commitstack.Stack{
+		{Tip: branch.Outcomes[0].Hash, Key: branch.Outcomes[0].Hash, ChangeID: "I0123456789abcdef0123456789abcdef01234567", PatchHash: "v2:9876543210"},
+		{Tip: branch.Outcomes[1].Hash, Key: branch.Outcomes[1].Hash, PatchHash: "v2:fedcba9876543210"},
+		{Tip: branch.Outcomes[2].Hash, Key: "ccccccc1111111..ddddddd1111111"},
+	}
+	m := NewModel(branch, verification, daemon.State{}, ui.New(false, true))
+	view := stripANSI(m.View().Content)
+	assert.Contains(t, view, "I0123456")
+	assert.NotContains(t, view, "v2:9876543")
+	assert.Contains(t, view, "v2:fedcba9")
+	assert.Contains(t, view, "ccccccc..ddddddd")
 }
 
 func TestViewShowsDaemonNeedsRestart(t *testing.T) {

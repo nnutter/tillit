@@ -1,7 +1,7 @@
 # Auditor
 
 - The Auditor runs validation in a separate Git worktree.
-- The Auditor caches validation results by exact commit and effective configuration.
+- The Auditor reuses validation results for the same command when the configured stack identities match.
 
 ## Skills
 

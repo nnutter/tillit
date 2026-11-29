@@ -75,3 +75,34 @@ func configText(t *testing.T, gitDir string, scope config.Scope) string {
 	require.NoError(t, err)
 	return text
 }
+
+func TestTriggersReplaceAcrossLayersAndPreserveCommands(t *testing.T) {
+	gitDir := tempGitDir(t)
+	cfg := load(t, gitDir)
+	require.Equal(t, []config.Trigger{config.TriggerChange, config.TriggerCode, config.TriggerCommits}, cfg.Triggers)
+	require.NoError(t, config.Set(gitDir, config.ScopeGlobal, "validate.triggers", []string{"change"}))
+	require.NoError(t, config.Set(gitDir, config.ScopeWorktree, "validate.command", []string{"echo", "check"}))
+	require.NoError(t, config.Set(gitDir, config.ScopeWorktree, "validate.triggers", []string{"code"}))
+	cfg = load(t, gitDir)
+	require.Equal(t, []string{"echo", "check"}, cfg.Command)
+	require.Equal(t, []config.Trigger{config.TriggerCode}, cfg.Triggers)
+
+	historical, err := config.LoadHistorical(gitDir, []byte(`{"validate":{"triggers":["commits"]}}`))
+	require.NoError(t, err)
+	require.Equal(t, []config.Trigger{config.TriggerCommits}, historical.Triggers)
+	require.Equal(t, cfg.Command, historical.Command)
+
+	require.ErrorContains(t, config.Remove(gitDir, config.ScopeWorktree, "validate.triggers", "code", true), "nonempty")
+	require.NoError(t, config.Remove(gitDir, config.ScopeWorktree, "validate.triggers", "", false))
+	cfg = load(t, gitDir)
+	require.Equal(t, []config.Trigger{config.TriggerChange}, cfg.Triggers)
+	require.Equal(t, []string{"echo", "check"}, cfg.Command)
+}
+
+func TestRejectsInvalidTriggersInHistoricalConfig(t *testing.T) {
+	gitDir := tempGitDir(t)
+	for _, value := range []string{`[]`, `null`, `["unknown"]`, `"change"`} {
+		_, err := config.LoadHistorical(gitDir, []byte(`{"validate":{"triggers":`+value+`}}`))
+		require.ErrorContains(t, err, "triggers")
+	}
+}

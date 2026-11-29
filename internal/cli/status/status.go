@@ -15,7 +15,9 @@ import (
 	"golang.org/x/term"
 
 	"github.com/nnutter/tillit/internal/auditor"
+	"github.com/nnutter/tillit/internal/config"
 	"github.com/nnutter/tillit/internal/daemon"
+	"github.com/nnutter/tillit/internal/repository"
 	"github.com/nnutter/tillit/internal/ui"
 	"github.com/nnutter/tillit/internal/verifier"
 )
@@ -40,6 +42,7 @@ use --no-start to disable auto-start (--simple and --json imply --no-start).
 In the TUI, select a commit and press <enter> to see its feedback in a pop-over
 (scroll with ↑/↓, esc/enter to close). Press r on a failed commit to reset its
 validation to pending for retry.
+Press q to quit or Q to quit and stop the daemon.
 `,
 		Args: cobra.NoArgs,
 		RunE: run,
@@ -76,6 +79,8 @@ func run(cmd *cobra.Command, _ []string) error {
 		return renderJSON(cmd.OutOrStdout(), branch, verification, daemonState)
 	}
 
+	triggers := validationTriggers(repo)
+
 	// Determine output mode.
 	// - --simple forces plain (tests, piping, scripting).
 	// - --interactive forces TUI even if piped (best-effort).
@@ -90,21 +95,38 @@ func run(cmd *cobra.Command, _ []string) error {
 
 	if simpleFlag {
 		theme := ui.New(false, false)
-		return renderStatic(cmd.OutOrStdout(), branch, verification, daemonState, theme)
+		return renderStatic(cmd.OutOrStdout(), branch, verification, daemonState, triggers, theme)
 	}
 
 	if shouldUseInteractive(interactiveFlag, isTTY) {
 		// Interactive path - requires Bubble Tea.
 		theme := ui.Default()
 		// Allow bubbletea to update theme on BackgroundColorMsg.
-		return runInteractive(cmd, repo, branch, verification, daemonState, theme, interval)
+		return runInteractive(cmd, repo, branch, verification, daemonState, triggers, theme, interval)
 	}
 
 	// Non-TTY auto plain - but still with improved header/summary (plain theme).
 	// This keeps historic substrings for scripts/tests while adding the
 	// semantic summary and branch info.
 	theme := ui.New(false, false)
-	return renderStatic(cmd.OutOrStdout(), branch, verification, daemonState, theme)
+	return renderStatic(cmd.OutOrStdout(), branch, verification, daemonState, triggers, theme)
+}
+
+func validationTriggers(repoPath string) string {
+	repo, gitDir, err := repository.Open(repoPath)
+	if err != nil {
+		return ""
+	}
+	_ = repo.Close()
+	cfg, err := config.Load(gitDir)
+	if err != nil {
+		return ""
+	}
+	values := make([]string, 0, len(cfg.Triggers))
+	for _, trigger := range cfg.Triggers {
+		values = append(values, string(trigger))
+	}
+	return strings.Join(values, ", ")
 }
 
 func shouldUseInteractive(a, b bool) bool { return isTruthy(a) || isTruthy(b) }
@@ -168,8 +190,9 @@ func isTerminal(w io.Writer) bool {
 	return false
 }
 
-func runInteractive(cmd *cobra.Command, repo string, branch auditor.BranchResult, verification verifier.BranchResult, daemonState daemon.State, theme ui.Theme, interval time.Duration) error {
+func runInteractive(cmd *cobra.Command, repo string, branch auditor.BranchResult, verification verifier.BranchResult, daemonState daemon.State, triggers string, theme ui.Theme, interval time.Duration) error {
 	m := NewModelWithRepo(branch, verification, daemonState, theme, repo, interval)
+	m.triggers = triggers
 
 	// Bubble Tea v2: View sets AltScreen declaratively.
 	// We supply output/input from cobra so tests can capture.
@@ -181,7 +204,7 @@ func runInteractive(cmd *cobra.Command, repo string, branch auditor.BranchResult
 		tea.WithInput(in),
 		// Ensure we handle resize automatically.
 	)
-	_, err := p.Run()
+	finalModel, err := p.Run()
 	if err != nil {
 		// If Bubble Tea cannot start (e.g., non-TTY piped), fall back to
 		// the lipgloss table rendering so the user still gets a
@@ -192,13 +215,23 @@ func runInteractive(cmd *cobra.Command, repo string, branch auditor.BranchResult
 		fallbackTheme := theme
 		if err != nil {
 			// Try static color fallback.
-			if fbErr := renderColor(out, branch, verification, daemonState, fallbackTheme); fbErr != nil {
+			if fbErr := renderColor(out, branch, verification, daemonState, triggers, fallbackTheme); fbErr != nil {
 				return fmt.Errorf("run TUI and fallback: %w; %v", err, fbErr)
 			}
 			return nil
 		}
 	}
-	return nil
+	if !finalModel.(model).stopDaemon {
+		return nil
+	}
+	running, err := daemon.Running(repo)
+	if err != nil {
+		return fmt.Errorf("check daemon before stopping: %w", err)
+	}
+	if !running {
+		return nil
+	}
+	return daemon.Stop(cmd.Context(), repo, false)
 }
 
 func branchVerification(cmd *cobra.Command, repo string, snapshot commitstack.Snapshot) (verifier.BranchResult, error) {

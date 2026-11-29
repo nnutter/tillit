@@ -12,6 +12,8 @@ import (
 	"github.com/nnutter/commitstack"
 )
 
+const singleFileChangeRequired = "commit must modify exactly one file"
+
 type treeEntry struct {
 	mode   string
 	object string
@@ -47,28 +49,47 @@ func VerifyStack(ctx context.Context, repo string, stack commitstack.Stack) (Res
 	return verifyChange(ctx, repo, stack.Base, stack.Tip)
 }
 
+type verificationInput struct {
+	path, beforeBlob, afterBlob string
+}
+
 func verifyChange(ctx context.Context, repo, parent, hash string) (Result, error) {
-	before, err := readTree(ctx, repo, parent)
+	input, reason, err := discoverVerificationInput(ctx, repo, parent, hash)
 	if err != nil {
 		return Result{}, err
 	}
-	after, err := readTree(ctx, repo, hash)
-	if err != nil {
-		return Result{}, err
-	}
-	changed, reason := eligibleChange(before, after)
 	if reason != "" {
 		return bypassedCommit(reason), nil
 	}
-	oldBlob, err := gitOutput(ctx, repo, "cat-file", "blob", before[changed].object)
+	return analyzeVerificationInput(ctx, repo, input)
+}
+
+func discoverVerificationInput(ctx context.Context, repo, parent, hash string) (verificationInput, string, error) {
+	before, err := readTree(ctx, repo, parent)
+	if err != nil {
+		return verificationInput{}, "", err
+	}
+	after, err := readTree(ctx, repo, hash)
+	if err != nil {
+		return verificationInput{}, "", err
+	}
+	changed, reason := eligibleChange(before, after)
+	if reason != "" {
+		return verificationInput{}, reason, nil
+	}
+	return verificationInput{path: changed, beforeBlob: before[changed].object, afterBlob: after[changed].object}, "", nil
+}
+
+func analyzeVerificationInput(ctx context.Context, repo string, input verificationInput) (Result, error) {
+	oldBlob, err := gitOutput(ctx, repo, "cat-file", "blob", input.beforeBlob)
 	if err != nil {
 		return Result{}, err
 	}
-	newBlob, err := gitOutput(ctx, repo, "cat-file", "blob", after[changed].object)
+	newBlob, err := gitOutput(ctx, repo, "cat-file", "blob", input.afterBlob)
 	if err != nil {
 		return Result{}, err
 	}
-	return Verify(changed, oldBlob, newBlob), nil
+	return Verify(input.path, oldBlob, newBlob), nil
 }
 
 func validHashLength(hash string) bool {
@@ -109,7 +130,7 @@ func eligibleChange(before, after map[string]treeEntry) (string, string) {
 		}
 	}
 	if count != 1 {
-		return "", "commit must modify exactly one file"
+		return "", singleFileChangeRequired
 	}
 	if !regularGoChange(changed, before, after) {
 		return "", "change must modify one regular Go file without changing its mode"

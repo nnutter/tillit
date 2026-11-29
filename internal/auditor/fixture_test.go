@@ -72,3 +72,26 @@ func logLines(t *testing.T, path string) []string {
 	}
 	return strings.Split(text, "\n")
 }
+
+func validationRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(dir, "missing"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	runGit(t, dir, "init", "-b", "feature")
+	runGit(t, dir, "config", "user.name", "Test")
+	runGit(t, dir, "config", "user.email", "test@example.com")
+	runGit(t, dir, "commit", "--allow-empty", "-m", "base")
+	runGit(t, dir, "update-ref", "refs/remotes/origin/main", "HEAD")
+	runGit(t, dir, "config", "branch.feature.remote", ".")
+	runGit(t, dir, "config", "branch.feature.merge", "refs/remotes/origin/main")
+	return dir
+}
+
+func stackMessage(subject string, changeID bool) string {
+	if changeID {
+		return subject + "\n\nChange-Id: I0123456789abcdef0123456789abcdef01234567"
+	}
+	return subject
+}

@@ -33,13 +33,14 @@ type BranchResult struct {
 	Outcomes []BranchOutcome
 }
 
-// VerifyBranch analyzes uncached commits and persists results, including
-// bypassed results. Recorded transient errors are retried on the next run.
+// VerifyBranch analyzes uncached inputs. Recorded transient errors are retried
+// on the next run.
 func VerifyBranch(ctx context.Context, repoPath string) (BranchResult, error) {
 	return branch(ctx, repoPath, true)
 }
 
-// ReportBranch reads cached results without running analysis or changing state.
+// ReportBranch checks eligibility and reports cached results without running
+// analysis or changing verification state.
 func ReportBranch(ctx context.Context, repoPath string) (BranchResult, error) {
 	return branch(ctx, repoPath, false)
 }
@@ -86,7 +87,14 @@ func openVerificationState(ctx context.Context, path string, write bool) (*sql.D
 	if err != nil {
 		return nil, fmt.Errorf("open verification state: %w", err)
 	}
-	_, err = db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS semantic_verification (commit_hash TEXT NOT NULL, analyzer TEXT NOT NULL, language TEXT NOT NULL, runtime TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY (commit_hash, analyzer, language, runtime))`)
+	// The former tip-only table contains no proof inputs. Leave it intact and
+	// populate the new cache as stacks are verified.
+	_, err = db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS semantic_verification_by_patch (
+		patch_hash TEXT NOT NULL, analyzer TEXT NOT NULL, language TEXT NOT NULL, runtime TEXT NOT NULL,
+		path TEXT NOT NULL, before_blob TEXT NOT NULL, after_blob TEXT NOT NULL,
+		commit_hash TEXT NOT NULL, result TEXT NOT NULL,
+		PRIMARY KEY (patch_hash, analyzer, language, runtime, path, before_blob, after_blob)
+	)`)
 	if err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("create verification state: %w", err)
@@ -108,7 +116,7 @@ func openVerificationReport(ctx context.Context, path string) (*sql.DB, error) {
 		return nil, fmt.Errorf("open verification state: %w", err)
 	}
 	var exists int
-	err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='semantic_verification')`).Scan(&exists)
+	err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='semantic_verification_by_patch')`).Scan(&exists)
 	if err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("read verification schema: %w", err)
@@ -121,74 +129,101 @@ func openVerificationReport(ctx context.Context, path string) (*sql.DB, error) {
 }
 
 func branchStack(ctx context.Context, db *sql.DB, repo string, stack commitstack.Stack, verify bool) (BranchOutcome, error) {
-	hash := stack.Tip
-	outcome := BranchOutcome{Hash: hash}
+	outcome := BranchOutcome{Hash: stack.Tip}
+	if stack.PatchHash == "" {
+		outcome.Result = new(bypassedCommit(singleFileChangeRequired))
+		return outcome, nil
+	}
+	input, reason, err := discoverVerificationInput(ctx, repo, stack.Base, stack.Tip)
+	if err != nil {
+		return stackAnalysisError(ctx, outcome, err)
+	}
+	if reason != "" {
+		outcome.Result = new(bypassedCommit(reason))
+		return outcome, nil
+	}
 	if db == nil {
 		return outcome, nil
 	}
-	cached, lastError, err := readVerification(ctx, db, hash)
+	return resolveVerification(ctx, db, repo, stack, input, verify)
+}
+
+func resolveVerification(ctx context.Context, db *sql.DB, repo string, stack commitstack.Stack, input verificationInput, verify bool) (BranchOutcome, error) {
+	outcome, err := readVerification(ctx, db, stack, input)
 	if err != nil {
 		return outcome, err
 	}
-	outcome.Result, outcome.Error = cached, lastError
 	if !verify {
 		return outcome, nil
 	}
-	if cached != nil {
+	if outcome.Result != nil {
 		return outcome, nil
 	}
-	checked, err := VerifyStack(ctx, repo, stack)
+	checked, err := analyzeVerificationInput(ctx, repo, input)
 	if err != nil {
-		if ctx.Err() != nil {
-			return outcome, ctx.Err()
-		}
-		outcome.Error = err.Error()
-		if err := recordVerificationValue(ctx, db, hash, "error:"+outcome.Error); err != nil {
+		outcome, err = stackAnalysisError(ctx, outcome, err)
+		if err != nil {
 			return outcome, err
 		}
-		return outcome, nil
+		return outcome, recordVerificationValue(ctx, db, stack, input, "error:"+outcome.Error)
 	}
-	if err := recordVerification(ctx, db, hash, checked); err != nil {
+	raw, err := json.Marshal(checked)
+	if err != nil {
+		return outcome, fmt.Errorf("encode verification for %s: %w", stack.Tip, err)
+	}
+	if err := recordVerificationValue(ctx, db, stack, input, string(raw)); err != nil {
 		return outcome, err
 	}
 	outcome.Result, outcome.Error = &checked, ""
 	return outcome, nil
 }
 
-func readVerification(ctx context.Context, db *sql.DB, hash string) (*Result, string, error) {
-	var raw string
-	err := db.QueryRowContext(ctx, `SELECT result FROM semantic_verification WHERE commit_hash=? AND analyzer=? AND language=? AND runtime=?`, hash, AnalyzerVersion, languageVersion, runtime.Version()).Scan(&raw)
+func stackAnalysisError(ctx context.Context, outcome BranchOutcome, err error) (BranchOutcome, error) {
+	if ctx.Err() != nil {
+		return outcome, ctx.Err()
+	}
+	outcome.Error = err.Error()
+	return outcome, nil
+}
+
+func readVerification(ctx context.Context, db *sql.DB, stack commitstack.Stack, input verificationInput) (BranchOutcome, error) {
+	outcome := BranchOutcome{Hash: stack.Tip}
+	var raw, testedTip string
+	err := db.QueryRowContext(ctx, `
+		SELECT result, commit_hash FROM semantic_verification_by_patch
+		WHERE patch_hash=? AND analyzer=? AND language=? AND runtime=? AND path=? AND before_blob=? AND after_blob=?
+	`, stack.PatchHash, AnalyzerVersion, languageVersion, runtime.Version(), input.path, input.beforeBlob, input.afterBlob).
+		Scan(&raw, &testedTip)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, "", nil
+		return outcome, nil
 	}
 	if err != nil {
-		return nil, "", fmt.Errorf("read verification for %s: %w", hash, err)
+		return outcome, fmt.Errorf("read verification for %s: %w", stack.Tip, err)
 	}
 	if lastError, ok := strings.CutPrefix(raw, "error:"); ok {
-		return nil, lastError, nil
+		if testedTip == stack.Tip {
+			outcome.Error = lastError
+		}
+		return outcome, nil
 	}
 	var cached Result
 	if err := json.Unmarshal([]byte(raw), &cached); err != nil {
-		return nil, "", nil
+		return outcome, nil
 	}
-	if !cached.Status.valid() {
-		return nil, "", nil
+	if cached.Status.valid() {
+		outcome.Result = &cached
 	}
-	return &cached, "", nil
+	return outcome, nil
 }
 
-func recordVerification(ctx context.Context, db *sql.DB, hash string, checked Result) error {
-	raw, err := json.Marshal(checked)
+func recordVerificationValue(ctx context.Context, db *sql.DB, stack commitstack.Stack, input verificationInput, value string) error {
+	_, err := db.ExecContext(ctx, `
+		INSERT OR REPLACE INTO semantic_verification_by_patch
+			(patch_hash, analyzer, language, runtime, path, before_blob, after_blob, commit_hash, result)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, stack.PatchHash, AnalyzerVersion, languageVersion, runtime.Version(), input.path, input.beforeBlob, input.afterBlob, stack.Tip, value)
 	if err != nil {
-		return fmt.Errorf("encode verification for %s: %w", hash, err)
-	}
-	return recordVerificationValue(ctx, db, hash, string(raw))
-}
-
-func recordVerificationValue(ctx context.Context, db *sql.DB, hash, value string) error {
-	_, err := db.ExecContext(ctx, `INSERT OR REPLACE INTO semantic_verification (commit_hash, analyzer, language, runtime, result) VALUES (?, ?, ?, ?, ?)`, hash, AnalyzerVersion, languageVersion, runtime.Version(), value)
-	if err != nil {
-		return fmt.Errorf("record verification for %s: %w", hash, err)
+		return fmt.Errorf("record verification for %s: %w", stack.Tip, err)
 	}
 	return nil
 }

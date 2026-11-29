@@ -32,7 +32,7 @@ func Show(gitDir string, scope Scope) (string, error) {
 	return formatJSON(doc)
 }
 
-// Get prints one command argument per line.
+// Get prints one list element per line.
 func Get(gitDir string, scope Scope, key string) (string, error) {
 	if err := checkKey(key); err != nil {
 		return "", err
@@ -41,7 +41,7 @@ func Get(gitDir string, scope Scope, key string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	command := documentCommand(doc)
+	command := doc.list(key)
 	if command == nil {
 		return "", unset(key)
 	}
@@ -51,7 +51,7 @@ func Get(gitDir string, scope Scope, key string) (string, error) {
 	return strings.Join(*command, "\n") + "\n", nil
 }
 
-// Set replaces the command in one config file.
+// Set replaces a list in one config file.
 func Set(gitDir string, scope Scope, key string, values []string) error {
 	if err := checkKey(key); err != nil {
 		return err
@@ -60,51 +60,43 @@ func Set(gitDir string, scope Scope, key string, values []string) error {
 		return fmt.Errorf("config key %q needs a value", key)
 	}
 	return update(gitDir, scope, func(doc *document) error {
-		*doc = commandDocument(slices.Clone(values))
-		return nil
+		return doc.setList(key, new(slices.Clone(values)))
 	})
 }
 
-// Append adds one command argument.
+// Append adds one list element.
 func Append(gitDir string, scope Scope, key, value string) error {
 	if err := checkKey(key); err != nil {
 		return err
 	}
 	return update(gitDir, scope, func(doc *document) error {
 		var command []string
-		if current := documentCommand(*doc); current != nil {
+		if current := doc.list(key); current != nil {
 			command = *current
 		}
-		*doc = commandDocument(append(command, value))
-		return nil
+		return doc.setList(key, new(append(command, value)))
 	})
 }
 
-// Remove deletes the command, or all matching arguments when hasValue is set.
+// Remove deletes a list or all matching elements when hasValue is set.
 func Remove(gitDir string, scope Scope, key, value string, hasValue bool) error {
 	if err := checkKey(key); err != nil {
 		return err
 	}
 	return update(gitDir, scope, func(doc *document) error {
-		current := documentCommand(*doc)
+		current := doc.list(key)
 		if current == nil {
 			return unset(key)
 		}
 		if !hasValue {
-			*doc = document{}
-			return nil
+			return doc.setList(key, nil)
 		}
 		if !slices.Contains(*current, value) {
 			return fmt.Errorf("config key %q has no match for %q", key, value)
 		}
 		command := slices.DeleteFunc(*current, func(arg string) bool { return arg == value })
-		*doc = commandDocument(command)
-		return nil
+		return doc.setList(key, &command)
 	})
-}
-
-func commandDocument(command []string) document {
-	return document{Validate: new(validateDocument{Command: new(command)})}
 }
 
 func documentFor(gitDir string, scope Scope) (document, error) {
@@ -115,10 +107,15 @@ func documentFor(gitDir string, scope Scope) (document, error) {
 	if err != nil {
 		return document{}, err
 	}
-	if len(cfg.Command) == 0 {
-		return document{}, nil
+	triggers := make([]string, 0, len(cfg.Triggers))
+	for _, trigger := range cfg.Triggers {
+		triggers = append(triggers, string(trigger))
 	}
-	return commandDocument(cfg.Command), nil
+	doc := document{Validate: new(validateDocument{Triggers: &triggers})}
+	if len(cfg.Command) > 0 {
+		doc.Validate.Command = &cfg.Command
+	}
+	return doc, nil
 }
 
 func readScope(gitDir string, scope Scope) (document, error) {
@@ -146,13 +143,25 @@ func decodeDocument(data []byte, path string) (document, error) {
 		return document{}, fmt.Errorf("read tillit config %s: %w", path, err)
 	}
 	var envelope struct {
-		Auditor jsontext.Value `json:"auditor"`
+		Auditor  jsontext.Value `json:"auditor"`
+		Validate struct {
+			Triggers jsontext.Value `json:"triggers"`
+		} `json:"validate"`
 	}
 	if err := json.Unmarshal(data, &envelope); err != nil {
 		return document{}, fmt.Errorf("read tillit config %s: %w", path, err)
 	}
 	if len(envelope.Auditor) > 0 {
 		return document{}, fmt.Errorf("read tillit config %s: auditor section was removed; move its settings to validate", path)
+	}
+	if len(envelope.Validate.Triggers) > 0 {
+		var triggers []string
+		if values := doc.list(triggersKey); values != nil {
+			triggers = *values
+		}
+		if err := checkTriggers(triggers); err != nil {
+			return document{}, fmt.Errorf("read tillit config %s: %w", path, err)
+		}
 	}
 	return doc, nil
 }

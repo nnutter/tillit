@@ -1,0 +1,36 @@
+package auditor
+
+import "github.com/nnutter/commitstack"
+
+// IdentityStatus compares the current stack with its validation history.
+type IdentityStatus struct {
+	Change  string `json:"change"`
+	Code    string `json:"code"`
+	Commits string `json:"commits"`
+	Warning string `json:"warning,omitempty"`
+}
+
+func compareValidationIdentities(stack commitstack.Stack, run validationRun) IdentityStatus {
+	status := IdentityStatus{
+		Change:  compareIdentity(stack.ChangeID, run.changeID),
+		Code:    compareIdentity(stack.PatchHash, run.patchHash),
+		Commits: compareIdentity(stack.Key, run.stackKey),
+	}
+	if stack.ChangeID == "" {
+		status.Warning = "Change-Id is missing"
+	}
+	return status
+}
+
+func compareIdentity(current, recorded string) string {
+	switch {
+	case current == "":
+		return "—"
+	case recorded == "":
+		return "new"
+	case current == recorded:
+		return "current"
+	default:
+		return "stale"
+	}
+}

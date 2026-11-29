@@ -21,23 +21,25 @@ import (
 
 // KeyMap implements help.KeyMap for the status view.
 type KeyMap struct {
-	Up        key.Binding
-	Down      key.Binding
-	PageUp    key.Binding
-	PageDown  key.Binding
-	Top       key.Binding
-	Bottom    key.Binding
-	Detail    key.Binding
-	Retry     key.Binding
-	Quit      key.Binding
-	Help      key.Binding
-	ForceQuit key.Binding
+	Up          key.Binding
+	Down        key.Binding
+	PageUp      key.Binding
+	PageDown    key.Binding
+	Top         key.Binding
+	Bottom      key.Binding
+	Detail      key.Binding
+	Retry       key.Binding
+	Quit        key.Binding
+	QuitAndStop key.Binding
+	Help        key.Binding
+	ForceQuit   key.Binding
 }
 
 func (k KeyMap) FullHelp() [][]key.Binding {
 	return [][]key.Binding{
 		{k.Up, k.Down, k.PageUp, k.PageDown, k.Top, k.Bottom},
 		{k.Detail, k.Retry, k.Help, k.Quit, k.ForceQuit},
+		{k.QuitAndStop},
 	}
 }
 
@@ -83,6 +85,10 @@ func defaultKeyMap() KeyMap {
 			key.WithKeys("q", "esc"),
 			key.WithHelp("q", "quit"),
 		),
+		QuitAndStop: key.NewBinding(
+			key.WithKeys("Q"),
+			key.WithHelp("Q", "quit and stop daemon"),
+		),
 		Help: key.NewBinding(
 			key.WithKeys("?"),
 			key.WithHelp("?", "full help"),
@@ -102,10 +108,12 @@ type model struct {
 	branch       auditor.BranchResult
 	verification verifier.BranchResult
 	daemon       daemon.State
+	triggers     string
 
-	repo     string
-	interval time.Duration
-	fetchErr error
+	repo       string
+	interval   time.Duration
+	fetchErr   error
+	stopDaemon bool
 
 	width  int
 	height int
@@ -127,6 +135,7 @@ type refreshMsg struct {
 	branch       auditor.BranchResult
 	verification verifier.BranchResult
 	daemon       daemon.State
+	triggers     string
 	fetchErr     error
 }
 
@@ -216,6 +225,7 @@ func fetchStatusMsg(ctx context.Context, repo string) refreshMsg {
 		branch:       branch,
 		verification: verification,
 		daemon:       daemonState,
+		triggers:     validationTriggers(repo),
 	}
 }
 
@@ -245,6 +255,9 @@ func hasFailureTitle(f auditor.Failure) bool {
 func formatFeedbackHeader(outcome auditor.BranchOutcome, theme ui.Theme) string {
 	var b strings.Builder
 	b.WriteString(theme.DetailTitle.Render(fmt.Sprintf("Commit %s  %s", ui.ShortHash(outcome.Hash), outcome.Subject)))
+	if outcome.Reused() {
+		fmt.Fprintf(&b, "\nTested tip %s", outcome.TestedTip)
+	}
 	b.WriteString("\n")
 	b.WriteString(theme.Subtitle.Render(fmt.Sprintf("hash %s  validation: %s", outcome.Hash, outcome.State)))
 	b.WriteString("\n")
@@ -311,20 +324,32 @@ func tableStyles(theme ui.Theme) table.Styles {
 
 const (
 	defaultTableWidth = 80
-	minSubjectWidth   = 35
-	fixedColumnsWidth = 43 // (1+2) + (8+2) + (12+2) + (12+2) + 2 subject cell padding
+	minSubjectWidth   = 14
+	fixedColumnsWidth = 60 // Include two padding cells per column, including Subject.
 )
 
 func buildTableData(branch auditor.BranchResult, verification verifier.BranchResult, theme ui.Theme, cursor, tableWidth int) ([]table.Column, []table.Row) {
-	subjectWidth := max(minSubjectWidth, tableWidth-fixedColumnsWidth)
+	ids := stackIDs(branch.Snapshot.Stacks)
+	idWidth := 7
+	for _, id := range ids {
+		idWidth = max(idWidth, len(id))
+	}
+	subjectWidth := max(minSubjectWidth, tableWidth-fixedColumnsWidth-idWidth)
 	cols := []table.Column{
 		{Title: "", Width: 1},
-		{Title: "Commit", Width: 8},
-		{Title: "Validation", Width: 12},
+		{Title: "ID", Width: idWidth},
+		{Title: "Validation", Width: 10},
 		{Title: "Verification", Width: 12},
+		{Title: "Change", Width: 7},
+		{Title: "Code", Width: 7},
+		{Title: "Commits", Width: 7},
 		{Title: "Commit Subject", Width: subjectWidth},
 	}
 
+	return cols, buildTableRows(branch, verification, theme, cursor, subjectWidth, ids)
+}
+
+func buildTableRows(branch auditor.BranchResult, verification verifier.BranchResult, theme ui.Theme, cursor, subjectWidth int, ids map[string]string) []table.Row {
 	byHash := make(map[string]verifier.BranchOutcome, len(verification.Outcomes))
 	for _, out := range verification.Outcomes {
 		byHash[out.Hash] = out
@@ -336,18 +361,18 @@ func buildTableData(branch auditor.BranchResult, verification verifier.BranchRes
 		if i == cursor {
 			indicator = theme.SymSelected
 		}
-		hash := ui.ShortHash(item.Hash)
+		id := idForTip(ids, item.Hash)
 		val := theme.ValidationBadge(item.State)
 		vOut := byHash[item.Hash]
 		verif := verificationBadge(vOut, theme)
 		subject := truncateSubject(item.Subject, subjectWidth)
 
-		rows = append(rows, table.Row{indicator, hash, val, verif, subject})
+		rows = append(rows, table.Row{indicator, id, val, verif, item.Identities.Change, item.Identities.Code, item.Identities.Commits, subject})
 	}
 	if len(rows) == 0 {
-		rows = []table.Row{{" ", "", "", "", "No commits selected for this branch"}}
+		rows = []table.Row{{" ", "", "", "", "", "", "", "No commits selected for this branch"}}
 	}
-	return cols, rows
+	return rows
 }
 
 func verificationBadge(out verifier.BranchOutcome, theme ui.Theme) string {
@@ -410,26 +435,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m model) View() tea.View {
 	var b strings.Builder
 
-	// Header - semantic.
-	b.WriteString(m.theme.Title.Render("Tillit"))
-	b.WriteString("\n")
-
-	daemonStr := m.theme.DaemonBadge(m.daemon.Running, m.daemon.NeedsRestart)
-	if m.theme.ColorEnabled {
-		daemonStr = m.theme.BranchInfo.Render("Daemon: ") + daemonStr
-	} else {
-		daemonStr = fmt.Sprintf("daemon: %s", daemonStr)
-	}
-	if len(m.branch.Snapshot.Branch) > 0 {
-		branchLine := fmt.Sprintf("Branch: %s   Head: %s   Base: %s",
-			m.branch.Snapshot.Branch,
-			ui.ShortHash(m.branch.Snapshot.Head),
-			ui.ShortHash(m.branch.Snapshot.Base),
-		)
-		b.WriteString(lipgloss.JoinHorizontal(lipgloss.Left, m.theme.BranchInfo.Render(branchLine), "   ", daemonStr))
-	} else {
-		b.WriteString(daemonStr)
-	}
+	b.WriteString(statusTitle(m.daemon, m.theme))
+	b.WriteByte('\n')
+	b.WriteString(styledStatusMetadata(m.triggers, m.branch.Snapshot, m.theme))
 	b.WriteString("\n\n")
 
 	b.WriteString(buildSummary(m.branch, m.verification, m.theme))
@@ -437,6 +445,7 @@ func (m model) View() tea.View {
 
 	// Table.
 	b.WriteString(m.table.View())
+	b.WriteString(identityWarning(m.branch))
 	b.WriteString("\n\n")
 
 	// Help footer.
@@ -449,7 +458,7 @@ func (m model) View() tea.View {
 	// Apply document padding.
 	content := b.String()
 	if m.theme.ColorEnabled {
-		content = m.theme.Document.Render(content)
+		content = m.theme.Document.PaddingTop(0).Render(content)
 	}
 
 	// Overlay the feedback pop-over when a commit is selected.
@@ -574,6 +583,7 @@ func updateRefreshMsg(m *model, msg refreshMsg) (tea.Model, tea.Cmd) {
 		m.branch = msg.branch
 		m.verification = msg.verification
 		m.daemon = msg.daemon
+		m.triggers = msg.triggers
 		m.rebuildTableLocked()
 		if isShowingDetail(m) {
 			return *m, m.refreshCmd()
@@ -607,6 +617,7 @@ func updateRetryMsg(m *model, msg retryMsg) (tea.Model, tea.Cmd) {
 			m.branch.Outcomes[i].State = "pending"
 			m.branch.Outcomes[i].Error = ""
 			m.branch.Outcomes[i].Evidence = nil
+			m.branch.Outcomes[i].TestedTip = ""
 			break
 		}
 	}
@@ -662,6 +673,10 @@ func updateOtherMsg(m *model, msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func updateKeyMsg(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if key.Matches(msg, m.keys.QuitAndStop) {
+		m.stopDaemon = true
+		return *m, tea.Quit
+	}
 	if m.showDetail {
 		return updateDetailKey(m, msg)
 	}
