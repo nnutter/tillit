@@ -134,6 +134,7 @@ type model struct {
 	fetchErr   error
 	stopDaemon bool
 	quitting   bool
+	resume     *tea.ProgramResume
 	controller daemonController
 	paused     bool
 	refreshGen uint64
@@ -222,6 +223,9 @@ func (m model) View() tea.View {
 	v.AltScreen = true
 	v.WindowTitle = "Tillit"
 	v.ProgramStatus = validationProgramStatus(m.branch.Outcomes, m.quitting)
+	if !m.quitting {
+		v.ProgramResume = m.resume
+	}
 	return v
 }
 
@@ -352,13 +356,13 @@ type retryMsg struct {
 
 // NewModel creates a status model.
 func NewModel(branch validator.BranchResult, verification verifier.BranchResult, daemonState daemon.State, theme ui.Theme) model {
-	return NewModelWithRepo(branch, verification, daemonState, theme, "", 250*time.Millisecond)
+	return NewModelWithRepo(branch, verification, daemonState, theme, "", defaultRefreshInterval)
 }
 
 // NewModelWithRepo creates a status model with periodic refresh.
 func NewModelWithRepo(branch validator.BranchResult, verification verifier.BranchResult, daemonState daemon.State, theme ui.Theme, repo string, interval time.Duration) model {
 	if interval <= 0 {
-		interval = 250 * time.Millisecond
+		interval = defaultRefreshInterval
 	}
 	m := model{
 		theme:        theme,
