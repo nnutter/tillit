@@ -37,9 +37,12 @@ func TestFeedbackReportsGoFailureWithoutRunningChecks(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal([]byte(out), &report))
 	require.Equal(t, 1, report.Version)
+	require.Equal(t, 1, report.Summary["passed"])
 	require.Equal(t, 1, report.Summary["failed"])
-	require.Len(t, report.Commits, 1)
-	commit := report.Commits[0]
+	require.Len(t, report.Commits, 2)
+	require.True(t, report.Commits[0].Base)
+	require.Equal(t, "passed", report.Commits[0].State)
+	commit := report.Commits[1]
 	require.Equal(t, head, commit.Hash)
 	require.Equal(t, "failed", commit.State)
 	require.NotNil(t, commit.Evidence)
@@ -51,6 +54,44 @@ func TestFeedbackReportsGoFailureWithoutRunningChecks(t *testing.T) {
 	checkIsolatedFailure(t, testFailures[0])
 	checkOrderDependentFailure(t, testFailures[1])
 	require.Contains(t, execute(t, dir, "feedback"), "intentional failure")
+}
+
+func TestFeedbackExplainsFailedBaseCommit(t *testing.T) {
+	dir := cleanRepo(t)
+	writeConfig(t, dir, []string{"false"}, "")
+	repo, err := git.PlainOpen(dir)
+	require.NoError(t, err)
+	defer func() { _ = repo.Close() }()
+	wt, err := repo.Worktree()
+	require.NoError(t, err)
+	_, err = wt.Commit("feature change", &git.CommitOptions{
+		Author:            new(object.Signature{Name: "Test", Email: "test@example.com", When: time.Now()}),
+		AllowEmptyCommits: true,
+	})
+	require.NoError(t, err)
+	_, err = validator.ValidateBranch(t.Context(), dir)
+	require.NoError(t, err)
+
+	rawJSON := execute(t, dir, "feedback", "--json")
+	var report struct {
+		Commits []struct {
+			validator.BranchOutcome
+			Note string `json:"note"`
+		} `json:"commits"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(rawJSON), &report))
+	require.Len(t, report.Commits, 2)
+	require.True(t, report.Commits[0].Base)
+	require.Equal(t, "failed", report.Commits[0].State)
+	require.Contains(t, report.Commits[0].Note, "cannot be amended")
+	require.Contains(t, report.Commits[0].Note, "first in Git history")
+	require.False(t, report.Commits[1].Base)
+	require.Empty(t, report.Commits[1].Note)
+
+	plain := execute(t, dir, "feedback")
+	require.Contains(t, plain, "(base): validation command failed")
+	require.Contains(t, plain, "cannot be amended")
+	require.Contains(t, plain, "first in Git history")
 }
 
 func checkBuildFailure(t *testing.T, failures []validator.Failure) []validator.Failure {

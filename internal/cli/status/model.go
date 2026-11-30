@@ -473,7 +473,11 @@ func hasFailureTitle(f validator.Failure) bool {
 
 func formatFeedbackHeader(outcome validator.BranchOutcome, theme ui.Theme) string {
 	var b strings.Builder
-	b.WriteString(theme.DetailTitle.Render(fmt.Sprintf("Commit %s  %s", ui.ShortHash(outcome.Hash), outcome.Subject)))
+	header := fmt.Sprintf("Commit %s  %s", ui.ShortHash(outcome.Hash), outcome.Subject)
+	if outcome.Base {
+		header += " (base)"
+	}
+	b.WriteString(theme.DetailTitle.Render(header))
 	if outcome.Reused() {
 		fmt.Fprintf(&b, "\nTested tip %s", outcome.TestedTip)
 	}
@@ -484,7 +488,17 @@ func formatFeedbackHeader(outcome validator.BranchOutcome, theme ui.Theme) strin
 		b.WriteString(outcome.Error)
 		b.WriteString("\n")
 	}
+	if isFailedBaseOutcome(outcome) {
+		b.WriteString("Upstream base commit failed and cannot be amended; create a fix commit first in Git history instead.\n")
+	}
 	return b.String()
+}
+
+func isFailedBaseOutcome(outcome validator.BranchOutcome) bool {
+	if !outcome.Base {
+		return false
+	}
+	return outcome.State == "failed"
 }
 
 func formatFeedbackBody(ev *validator.Evidence) string {
@@ -585,9 +599,14 @@ func buildTableRows(branch validator.BranchResult, verification verifier.BranchR
 		val := theme.ValidationBadge(item.State)
 		vOut := byHash[item.Hash]
 		verif := verificationBadge(vOut, theme)
+		change, code, commits := item.Identities.Change, item.Identities.Code, item.Identities.Commits
+		if item.Base {
+			badge := theme.BaseBadge()
+			change, code, commits = badge, badge, badge
+		}
 		subject := truncateSubject(item.Subject, subjectWidth)
 
-		rows = append(rows, table.Row{indicator, id, val, verif, item.Identities.Change, item.Identities.Code, item.Identities.Commits, subject})
+		rows = append(rows, table.Row{indicator, id, val, verif, change, code, commits, subject})
 	}
 	if len(rows) == 0 {
 		rows = []table.Row{{" ", "", "", "", "", "", "", "No commits selected for this branch"}}

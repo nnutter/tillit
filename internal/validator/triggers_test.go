@@ -53,18 +53,23 @@ func TestValidationTriggersSelectCompletedRuns(t *testing.T) {
 			runGit(t, dir, "commit", "--amend", "-m", stackMessage("rewritten", tc.changeID))
 			current := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
 
+			base := strings.TrimSpace(runGit(t, dir, "rev-parse", "refs/remotes/origin/main"))
 			report, err := validator.ReportBranch(t.Context(), dir)
 			require.NoError(t, err)
-			require.Len(t, report.Outcomes, 1)
-			require.Equal(t, current, report.Outcomes[0].Hash)
-			wantRuns := []string{first.Hash}
+			require.Len(t, report.Outcomes, 2)
+			require.True(t, report.Outcomes[0].Base)
+			require.Equal(t, current, report.Outcomes[1].Hash)
+			wantRuns := []string{base, first.Hash}
 			wantTip := first.Hash
-			checkRewriteIdentities(t, tc.changeID, tc.editPatch, tc.changeCommand, report.Outcomes[0].Identities)
+			checkRewriteIdentities(t, tc.changeID, tc.editPatch, tc.changeCommand, report.Outcomes[1].Identities)
 			if tc.reuse {
-				require.Equal(t, "passed", report.Outcomes[0].State)
-				require.Equal(t, first.Hash, report.Outcomes[0].TestedTip)
+				require.Equal(t, "passed", report.Outcomes[1].State)
+				require.Equal(t, first.Hash, report.Outcomes[1].TestedTip)
 			} else {
-				require.Equal(t, "pending", report.Outcomes[0].State)
+				require.Equal(t, "pending", report.Outcomes[1].State)
+				if tc.changeCommand {
+					wantRuns = append(wantRuns, base)
+				}
 				wantRuns = append(wantRuns, current)
 				wantTip = current
 			}
@@ -97,6 +102,7 @@ func TestValidationUsesNewestMatchingRun(t *testing.T) {
 	dir := validationRepo(t)
 	log := filepath.Join(t.TempDir(), "log")
 	writeTriggerConfig(t, dir, log, "", []string{"commits"})
+	base := strings.TrimSpace(runGit(t, dir, "rev-parse", "refs/remotes/origin/main"))
 	runGit(t, dir, "commit", "--allow-empty", "-m", stackMessage("first", true))
 	first := validateOne(t, dir)
 	runGit(t, dir, "commit", "--amend", "--allow-empty", "-m", stackMessage("second", true))
@@ -104,7 +110,7 @@ func TestValidationUsesNewestMatchingRun(t *testing.T) {
 	writeTriggerConfig(t, dir, log, "", []string{"change"})
 	runGit(t, dir, "reset", "--hard", first.Hash)
 	require.Equal(t, second.Hash, validateOne(t, dir).TestedTip)
-	require.Equal(t, []string{first.Hash, second.Hash}, logLines(t, log))
+	require.Equal(t, []string{base, first.Hash, second.Hash}, logLines(t, log))
 }
 
 func TestValidationReadsLegacyExactTip(t *testing.T) {
@@ -127,12 +133,14 @@ func TestValidationReadsLegacyExactTip(t *testing.T) {
 	require.NoError(t, err)
 	report, err := validator.ReportBranch(t.Context(), dir)
 	require.NoError(t, err)
-	require.Len(t, report.Outcomes, 1)
-	require.Equal(t, "legacy failure", report.Outcomes[0].Error)
-	require.Equal(t, tip, report.Outcomes[0].TestedTip)
+	require.Len(t, report.Outcomes, 2)
+	require.True(t, report.Outcomes[0].Base)
+	require.Equal(t, "legacy failure", report.Outcomes[1].Error)
+	require.Equal(t, tip, report.Outcomes[1].TestedTip)
 	migrated, err := validator.ValidateBranch(t.Context(), dir)
 	require.NoError(t, err)
-	require.Equal(t, report.Outcomes, migrated.Outcomes)
+	require.Equal(t, "passed", migrated.Outcomes[0].State)
+	require.Equal(t, report.Outcomes[1], migrated.Outcomes[1])
 	runGit(t, dir, "commit", "--amend", "--allow-empty", "-m", stackMessage("rewrite", true))
 	require.Equal(t, "passed", validateOne(t, dir).State)
 }
@@ -141,8 +149,8 @@ func validateOne(t *testing.T, dir string) validator.BranchOutcome {
 	t.Helper()
 	out, err := validator.ValidateBranch(t.Context(), dir)
 	require.NoError(t, err)
-	require.Len(t, out.Outcomes, 1)
-	return out.Outcomes[0]
+	require.Len(t, out.Outcomes, 2)
+	return out.Outcomes[1]
 }
 
 func writeTriggerConfig(t *testing.T, dir, log, arg string, triggers []string) {

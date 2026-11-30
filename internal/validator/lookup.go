@@ -20,7 +20,7 @@ type stackValidation struct {
 	commandKey string
 }
 
-func (v *stackValidation) readOutcome(ctx context.Context, store validationStore, stack commitstack.Stack) error {
+func (v *stackValidation) readOutcome(ctx context.Context, store validationStore, stack commitstack.Stack, isBase bool) error {
 	if store.db == nil {
 		return nil
 	}
@@ -35,12 +35,12 @@ func (v *stackValidation) readOutcome(ctx context.Context, store validationStore
 	if err != nil {
 		return fmt.Errorf("read related branch validation: %w", err)
 	}
-	v.outcome.Identities = compareValidationIdentities(stack, comparison)
+	v.outcome.Identities = compareValidationIdentities(stack, comparison, isBase)
 	return nil
 }
 
-func lookupStackValidation(ctx context.Context, store validationStore, repo repoType, gitDir string, stack commitstack.Stack) (stackValidation, error) {
-	validation := stackValidation{outcome: pendingStackOutcome(stack)}
+func lookupStackValidation(ctx context.Context, store validationStore, repo repoType, gitDir string, stack commitstack.Stack, isBase bool) (stackValidation, error) {
+	validation := stackValidation{outcome: pendingStackOutcome(stack, isBase)}
 	commit, err := repo.CommitObject(plumbing.NewHash(stack.Tip))
 	if err != nil {
 		return validation, err
@@ -62,7 +62,7 @@ func lookupStackValidation(ctx context.Context, store validationStore, repo repo
 	if err != nil {
 		return validation, err
 	}
-	err = validation.readOutcome(ctx, store, stack)
+	err = validation.readOutcome(ctx, store, stack, isBase)
 	return validation, err
 }
 
@@ -83,10 +83,10 @@ func applyValidationRun(outcome *BranchOutcome, run validationRun) error {
 	return nil
 }
 
-func pendingStackOutcome(stack commitstack.Stack) BranchOutcome {
+func pendingStackOutcome(stack commitstack.Stack, isBase bool) BranchOutcome {
 	return BranchOutcome{
-		Hash: stack.Tip, Subject: stack.Subject, State: "pending",
-		Identities: compareValidationIdentities(stack, validationRun{}),
+		Hash: stack.Tip, Base: isBase, Subject: stack.Subject, State: "pending",
+		Identities: compareValidationIdentities(stack, validationRun{}, isBase),
 	}
 }
 

@@ -34,6 +34,8 @@ type Theme struct {
 	DaemonPaused lipgloss.Style
 	// DaemonNeedsRestart renders the out-of-sync daemon suffix.
 	DaemonNeedsRestart lipgloss.Style
+	// BaseMarker renders the base suffix for the upstream base commit.
+	BaseMarker lipgloss.Style
 	// FixupMarker renders the +N suffix for stacks with fixup commits.
 	FixupMarker lipgloss.Style
 	// DaemonStopped renders the stopped daemon badge.
@@ -121,6 +123,7 @@ func New(colorEnabled, hasDark bool) Theme {
 		t.DaemonRunning = lipgloss.NewStyle()
 		t.DaemonPaused = lipgloss.NewStyle()
 		t.DaemonNeedsRestart = lipgloss.NewStyle()
+		t.BaseMarker = lipgloss.NewStyle()
 		t.FixupMarker = lipgloss.NewStyle()
 		t.DaemonStopped = lipgloss.NewStyle()
 		t.SummaryLabel = lipgloss.NewStyle()
@@ -182,6 +185,9 @@ func New(colorEnabled, hasDark bool) Theme {
 
 	t.DaemonNeedsRestart = lipgloss.NewStyle().
 		Foreground(cWarning)
+
+	t.BaseMarker = lipgloss.NewStyle().
+		Foreground(cMuted)
 
 	t.FixupMarker = lipgloss.NewStyle().
 		Foreground(cWarning)
@@ -269,6 +275,15 @@ func Default() Theme {
 	colorEnabled := true // lipgloss will downsample when piping via colorprofile
 	hasDark := lipgloss.HasDarkBackground(os.Stdin, os.Stdout)
 	return New(colorEnabled, hasDark)
+}
+
+// BaseBadge renders the base marker for the upstream base commit.
+func (t Theme) BaseBadge() string {
+	const label = "base"
+	if !t.ColorEnabled {
+		return label
+	}
+	return t.BaseMarker.Render(label)
 }
 
 // DaemonBadge renders daemon state.

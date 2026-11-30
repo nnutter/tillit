@@ -30,14 +30,16 @@ Both `tillit status --json` and `tillit status --simple` imply `--no-start` and 
 - `version`: report schema version (`1`).
 - `branch`, `tip`, `boundary`: feature branch name, `HEAD` commit ID, and base commit ID.
 - `summary`: counts by state (`passed`, `failed`, `pending`, `running`, `error`).
-- `commits`: ordered commit stacks from oldest to newest, each containing:
-  - `commit`: full hash of the stack tip (the original commit plus any attached fixups).
+- `commits`: ordered commits from oldest to newest starting with the upstream base commit, each containing:
+  - `commit`: full hash of the stack tip (the original commit plus any attached fixups), or the upstream base commit hash.
+  - `base`: `true` when the entry is the upstream base commit (omitted for branch commits).
   - `subject`: subject of the stack's original commit.
   - `validation`: current state (`passed`, `failed`, `pending`, `running`, `error`).
   - `error`: failure or configuration error message when present.
+  - `note`: remediation guidance when present (for example, when the upstream base commit failed and cannot be amended).
   - `evidence`: recorded `command`, `output`, `output_truncated`, and `failures` (`kind`, `package`, `test`, `output`, `reproductions`).
 
-Tillit stops validating a branch on the first failing commit stack, so later stacks can remain `pending` until earlier failures pass.
+Tillit continues validating branch commits after a failing upstream base commit, and stops validating branch commits on the first failing feature commit stack so later stacks can remain `pending` until earlier failures pass.
 
 ## Decide whether the failure is resolvable
 
@@ -74,6 +76,11 @@ git update-ref refs/agents/tillit-fixup/backup HEAD
 When `tillit status --json` reports `"daemon": "running"`, Tillit automatically runs the configured validation command against each updated commit stack.
 You may defer running the full validation command to Tillit instead of running it a second time yourself: commit your change, then poll `tillit status --json` or `tillit feedback --json` for the daemon's result.
 Run the validation command directly only if the daemon is stopped, or run a targeted reproduction command when debugging a failure before committing.
+
+### Upstream base commit failed
+
+When `base` is `true`, the failing commit is upstream history and cannot be amended or targeted with `git commit --fixup`.
+Instead, create a new fix commit first in Git history (directly on top of `<boundary>`, before the feature branch's existing commits), then replay the remaining feature branch commits onto it with `git rebase --no-autosquash --no-update-refs --reapply-cherry-picks --empty=keep --onto "$new_tip" "$boundary" "$feature_branch"`.
 
 ### Target stack is at HEAD
 

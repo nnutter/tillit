@@ -45,6 +45,7 @@ func TestStatusShowsEveryBranchCommit(t *testing.T) {
 	metadata, _, _ := strings.Cut(rest, "\n")
 	require.Equal(t, "Tillit stopped", header)
 	require.Contains(t, metadata, "Triggers: commits, code   branch: ")
+	require.Contains(t, out, "| Base")
 	require.Contains(t, out, first.String()[:7]+" first failure failed")
 	require.Contains(t, out, second.String()[:7]+" later pending pending")
 	require.Contains(t, out, "Change: — | Code: — | Commits: ok | Warning: Change-Id is missing")
@@ -82,6 +83,7 @@ func TestStatusJSON(t *testing.T) {
 		} `json:"summary"`
 		Commits []struct {
 			validator.IdentityStatus
+			Base         bool   `json:"base"`
 			TestedTip    string `json:"tested_tip"`
 			ID           string `json:"id"`
 			Commit       string `json:"commit"`
@@ -96,18 +98,23 @@ func TestStatusJSON(t *testing.T) {
 	require.Equal(t, 1, report.Version)
 	require.Equal(t, "stopped", report.Daemon)
 	require.Equal(t, second.String(), report.Tip)
-	require.Equal(t, 1, report.Summary.Validation["failed"])
+	require.Equal(t, 2, report.Summary.Validation["failed"])
 	require.Equal(t, 1, report.Summary.Validation["pending"])
-	require.Equal(t, 2, report.Summary.Verification["bypassed"])
-	require.Len(t, report.Commits, 2)
-	require.Equal(t, first.String(), report.Commits[0].Commit)
-	require.Equal(t, first.String()[:7], report.Commits[0].ID)
+	require.Equal(t, 3, report.Summary.Verification["bypassed"])
+	require.Len(t, report.Commits, 3)
+	require.Equal(t, report.Boundary, report.Commits[0].Commit)
+	require.True(t, report.Commits[0].Base)
 	require.Equal(t, "failed", report.Commits[0].Validation)
-	require.Equal(t, first.String(), report.Commits[0].TestedTip)
-	require.Equal(t, validator.IdentityStatus{Change: "—", Code: "—", Commits: "ok", Warning: "Change-Id is missing"}, report.Commits[0].IdentityStatus)
 	require.Equal(t, "bypassed", report.Commits[0].Verification.Status)
-	require.Equal(t, second.String(), report.Commits[1].Commit)
-	require.Equal(t, "pending", report.Commits[1].Validation)
+	require.Equal(t, first.String(), report.Commits[1].Commit)
+	require.False(t, report.Commits[1].Base)
+	require.Equal(t, first.String()[:7], report.Commits[1].ID)
+	require.Equal(t, "failed", report.Commits[1].Validation)
+	require.Equal(t, first.String(), report.Commits[1].TestedTip)
+	require.Equal(t, validator.IdentityStatus{Change: "—", Code: "—", Commits: "ok", Warning: "Change-Id is missing"}, report.Commits[1].IdentityStatus)
+	require.Equal(t, "bypassed", report.Commits[1].Verification.Status)
+	require.Equal(t, second.String(), report.Commits[2].Commit)
+	require.Equal(t, "pending", report.Commits[2].Validation)
 	running, err := daemon.Running(dir)
 	require.NoError(t, err)
 	require.False(t, running)
@@ -148,10 +155,11 @@ func TestStatusReportsFixupCommits(t *testing.T) {
 		} `json:"commits"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(rawJSON), &report))
-	require.Len(t, report.Commits, 2)
-	require.NotNil(t, report.Commits[0].Fixups)
-	require.Equal(t, 1, *report.Commits[0].Fixups)
-	require.Nil(t, report.Commits[1].Fixups, "clean commit should omit fixups from JSON")
+	require.Len(t, report.Commits, 3)
+	require.Nil(t, report.Commits[0].Fixups, "base commit should omit fixups from JSON")
+	require.NotNil(t, report.Commits[1].Fixups)
+	require.Equal(t, 1, *report.Commits[1].Fixups)
+	require.Nil(t, report.Commits[2].Fixups, "clean commit should omit fixups from JSON")
 }
 
 func TestStatusShowsDaemonNeedsRestart(t *testing.T) {

@@ -24,13 +24,20 @@ func New() *cobra.Command {
 	return cmd
 }
 
+const baseFailureNote = "Upstream base commit failed and cannot be amended; create a fix commit first in Git history instead."
+
 type report struct {
-	Version  int                       `json:"version"`
-	Branch   string                    `json:"branch"`
-	Tip      string                    `json:"tip"`
-	Boundary string                    `json:"boundary"`
-	Summary  map[string]int            `json:"summary"`
-	Commits  []validator.BranchOutcome `json:"commits"`
+	Version  int            `json:"version"`
+	Branch   string         `json:"branch"`
+	Tip      string         `json:"tip"`
+	Boundary string         `json:"boundary"`
+	Summary  map[string]int `json:"summary"`
+	Commits  []commitReport `json:"commits"`
+}
+
+type commitReport struct {
+	validator.BranchOutcome
+	Note string `json:"note,omitempty"`
 }
 
 func run(cmd *cobra.Command, _ []string) error {
@@ -51,13 +58,28 @@ func run(cmd *cobra.Command, _ []string) error {
 
 func makeReport(result validator.BranchResult) report {
 	summary := map[string]int{"passed": 0, "failed": 0, "pending": 0, "running": 0, "error": 0}
+	commits := make([]commitReport, 0, len(result.Outcomes))
 	for _, commit := range result.Outcomes {
 		summary[commit.State]++
+		commits = append(commits, commitReport{
+			BranchOutcome: commit,
+			Note:          baseOutcomeNote(commit),
+		})
 	}
 	return report{
 		Version: 1, Branch: result.Snapshot.Branch, Tip: result.Snapshot.Head,
-		Boundary: result.Snapshot.Base, Summary: summary, Commits: result.Outcomes,
+		Boundary: result.Snapshot.Base, Summary: summary, Commits: commits,
 	}
+}
+
+func baseOutcomeNote(outcome validator.BranchOutcome) string {
+	if !outcome.Base {
+		return ""
+	}
+	if outcome.State != "failed" {
+		return ""
+	}
+	return baseFailureNote
 }
 
 func printReport(w io.Writer, report report) error {
@@ -65,18 +87,30 @@ func printReport(w io.Writer, report report) error {
 	_, _ = fmt.Fprintf(&text, "%s: %d passed, %d failed, %d pending, %d running, %d errors\n",
 		report.Branch, report.Summary["passed"], report.Summary["failed"], report.Summary["pending"], report.Summary["running"], report.Summary["error"])
 	for _, commit := range report.Commits {
-		if commit.Error != "" {
-			_, _ = fmt.Fprintf(&text, "\n%s %s: %s\n", commit.Hash, commit.Subject, commit.Error)
-			if commit.Reused() {
-				_, _ = fmt.Fprintf(&text, "  Tested tip %s\n", commit.TestedTip)
-			}
-			if commit.Evidence != nil {
-				printEvidence(&text, commit.Evidence)
-			}
+		if commit.Error == "" {
+			continue
+		}
+		printCommitHeader(&text, commit)
+		if commit.Reused() {
+			_, _ = fmt.Fprintf(&text, "  Tested tip %s\n", commit.TestedTip)
+		}
+		if commit.Evidence != nil {
+			printEvidence(&text, commit.Evidence)
 		}
 	}
 	_, err := io.WriteString(w, text.String())
 	return err
+}
+
+func printCommitHeader(text *strings.Builder, commit commitReport) {
+	if commit.Base {
+		_, _ = fmt.Fprintf(text, "\n%s %s (base): %s\n", commit.Hash, commit.Subject, commit.Error)
+	} else {
+		_, _ = fmt.Fprintf(text, "\n%s %s: %s\n", commit.Hash, commit.Subject, commit.Error)
+	}
+	if commit.Note != "" {
+		_, _ = fmt.Fprintf(text, "  %s\n", commit.Note)
+	}
 }
 
 func printEvidence(w *strings.Builder, evidence *validator.Evidence) {
