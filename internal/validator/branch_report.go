@@ -48,7 +48,7 @@ func reportBranch(ctx context.Context, repoPath string, includeEvidence bool) (B
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		validation, err := lookupStackValidation(ctx, store, repo, gitDir, stack)
+		validation, err := lookupStackValidation(ctx, store, repo, gitDir, stack, stack.Tip == snapshot.Base)
 		if err != nil {
 			return result, err
 		}

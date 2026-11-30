@@ -43,16 +43,16 @@ func TestInProcessPauseAndStopValidation(t *testing.T) {
 	require.True(t, ctrl.StopValidation())
 	require.True(t, ctrl.Paused())
 
-	// After stopping validation while paused, the commit returns to pending and stays pending.
+	// After stopping validation while paused, all commits return to pending and stay pending.
 	require.Eventually(t, func() bool {
 		res, err := validator.ReportBranch(t.Context(), repo)
 		if err != nil {
 			return false
 		}
-		if len(res.Outcomes) != 1 {
+		if len(res.Outcomes) != 2 {
 			return false
 		}
-		return res.Outcomes[0].State == "pending"
+		return allOutcomesInState(res.Outcomes, "pending")
 	}, 5*time.Second, 20*time.Millisecond)
 
 	// Switch to a fast passing command while paused; it should not run until resumed.
@@ -60,8 +60,9 @@ func TestInProcessPauseAndStopValidation(t *testing.T) {
 	time.Sleep(400 * time.Millisecond)
 	res, err := validator.ReportBranch(t.Context(), repo)
 	require.NoError(t, err)
-	require.Len(t, res.Outcomes, 1)
+	require.Len(t, res.Outcomes, 2)
 	require.Equal(t, "pending", res.Outcomes[0].State)
+	require.Equal(t, "pending", res.Outcomes[1].State)
 
 	// Resume and verify validation passes.
 	ctrl.SetPaused(false)
@@ -71,10 +72,10 @@ func TestInProcessPauseAndStopValidation(t *testing.T) {
 		if err != nil {
 			return false
 		}
-		if len(res.Outcomes) != 1 {
+		if len(res.Outcomes) != 2 {
 			return false
 		}
-		return res.Outcomes[0].State == "passed"
+		return allOutcomesInState(res.Outcomes, "passed")
 	}, 10*time.Second, 20*time.Millisecond)
 
 	// Closing releases the worktree lock.
@@ -82,6 +83,15 @@ func TestInProcessPauseAndStopValidation(t *testing.T) {
 	running, err = daemon.Running(repo)
 	require.NoError(t, err)
 	require.False(t, running)
+}
+
+func allOutcomesInState(outcomes []validator.BranchOutcome, state string) bool {
+	for _, outcome := range outcomes {
+		if outcome.State != state {
+			return false
+		}
+	}
+	return true
 }
 
 func initInProcessRepo(t *testing.T) string {

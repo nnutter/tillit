@@ -21,6 +21,7 @@ type repoType = *git.Repository
 // its attached fixups.
 type BranchOutcome struct {
 	Hash       string         `json:"commit"`
+	Base       bool           `json:"base,omitzero"`
 	TestedTip  string         `json:"tested_tip,omitempty"`
 	Subject    string         `json:"subject"`
 	State      string         `json:"validation"`
@@ -102,7 +103,7 @@ func resetStackValidation(ctx context.Context, repo repoType, gitDir string, sta
 	if err != nil {
 		return false, err
 	}
-	validation, err := lookupStackValidation(ctx, store, repo, gitDir, stack)
+	validation, err := lookupStackValidation(ctx, store, repo, gitDir, stack, false)
 	if err != nil {
 		return false, err
 	}
@@ -154,12 +155,13 @@ func validateSnapshot(ctx context.Context, snapshot commitstack.Snapshot, repo r
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		outcome, wasCached, err := validateStack(ctx, db, repo, gitDir, dest, baseRef, stack)
+		isBase := stack.Tip == snapshot.Base
+		outcome, wasCached, err := validateStack(ctx, db, repo, gitDir, dest, baseRef, stack, isBase)
 		if err != nil {
 			return result, err
 		}
 		result.Outcomes = append(result.Outcomes, outcome)
-		if shouldStopOnFailure(wasCached, outcome.State) {
+		if !outcome.Base && shouldStopOnFailure(wasCached, outcome.State) {
 			fillRemainingPending(snapshot, i, &result)
 			break
 		}
@@ -175,12 +177,12 @@ func shouldStopOnFailure(wasCached bool, state string) bool {
 
 func fillRemainingPending(snapshot commitstack.Snapshot, index int, result *BranchResult) {
 	for _, remaining := range snapshot.Stacks[index+1:] {
-		result.Outcomes = append(result.Outcomes, pendingStackOutcome(remaining))
+		result.Outcomes = append(result.Outcomes, pendingStackOutcome(remaining, remaining.Tip == snapshot.Base))
 	}
 }
 
-func validateStack(ctx context.Context, db statedb, repo repoType, gitDir, dest, baseRef string, stack commitstack.Stack) (BranchOutcome, bool, error) {
-	validation, err := lookupStackValidation(ctx, validationStore{db: db.DB, hasIdentities: true}, repo, gitDir, stack)
+func validateStack(ctx context.Context, db statedb, repo repoType, gitDir, dest, baseRef string, stack commitstack.Stack, isBase bool) (BranchOutcome, bool, error) {
+	validation, err := lookupStackValidation(ctx, validationStore{db: db.DB, hasIdentities: true}, repo, gitDir, stack, isBase)
 	outcome := validation.outcome
 	if err != nil {
 		return outcome, false, err
@@ -225,7 +227,7 @@ func finishBranchValidation(ctx context.Context, db statedb, gitDir, dest, key, 
 	outcome.Evidence = nil
 	if isCachedState(outcome.State) {
 		outcome.TestedTip = stack.Tip
-		outcome.Identities = compareValidationIdentities(stack, validationRun{changeID: stack.ChangeID, patchHash: stack.PatchHash, stackKey: stack.Key})
+		outcome.Identities = compareValidationIdentities(stack, validationRun{changeID: stack.ChangeID, patchHash: stack.PatchHash, stackKey: stack.Key}, outcome.Base)
 	}
 	return outcome, nil
 }

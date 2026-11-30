@@ -37,9 +37,12 @@ func TestFeedbackReportsGoFailureWithoutRunningChecks(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal([]byte(out), &report))
 	require.Equal(t, 1, report.Version)
+	require.Equal(t, 1, report.Summary["passed"])
 	require.Equal(t, 1, report.Summary["failed"])
-	require.Len(t, report.Commits, 1)
-	commit := report.Commits[0]
+	require.Len(t, report.Commits, 2)
+	require.True(t, report.Commits[0].Base)
+	require.Equal(t, "passed", report.Commits[0].State)
+	commit := report.Commits[1]
 	require.Equal(t, head, commit.Hash)
 	require.Equal(t, "failed", commit.State)
 	require.NotNil(t, commit.Evidence)

@@ -10,14 +10,16 @@ type IdentityStatus struct {
 	Warning string `json:"warning,omitempty"`
 }
 
-func compareValidationIdentities(stack commitstack.Stack, run validationRun) IdentityStatus {
+func compareValidationIdentities(stack commitstack.Stack, run validationRun, isBase bool) IdentityStatus {
 	status := IdentityStatus{
 		Change:  compareIdentity(stack.ChangeID, run.changeID),
 		Code:    compareIdentity(stack.PatchHash, run.patchHash),
 		Commits: compareIdentity(stack.Key, run.stackKey),
 	}
-	if stack.ChangeID == "" {
-		status.Warning = "Change-Id is missing"
+	if !isBase {
+		if stack.ChangeID == "" {
+			status.Warning = "Change-Id is missing"
+		}
 	}
 	return status
 }

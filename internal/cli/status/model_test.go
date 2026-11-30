@@ -304,12 +304,6 @@ func setupFailedRepo(t *testing.T) (string, validator.BranchResult) {
 	runGit("init", "-b", "feature")
 	runGit("config", "user.name", "Test")
 	runGit("config", "user.email", "test@example.com")
-	runGit("commit", "--allow-empty", "-m", "base")
-	base := runGit("rev-parse", "HEAD")
-	runGit("update-ref", "refs/remotes/origin/main", base)
-	runGit("config", "branch.feature.remote", ".")
-	runGit("config", "branch.feature.merge", "refs/remotes/origin/main")
-
 	writeCfg := func(cmd []string) {
 		t.Helper()
 		data, err := json.Marshal(map[string]any{"validate": map[string]any{"command": cmd}})
@@ -320,15 +314,22 @@ func setupFailedRepo(t *testing.T) (string, validator.BranchResult) {
 		runGit("add", ".tillit/config.json")
 	}
 	writeCfg([]string{"sh", "-c", "exit 0"})
-	runGit("commit", "-m", "passes")
+	runGit("commit", "-m", "base")
+	base := runGit("rev-parse", "HEAD")
+	runGit("update-ref", "refs/remotes/origin/main", base)
+	runGit("config", "branch.feature.remote", ".")
+	runGit("config", "branch.feature.merge", "refs/remotes/origin/main")
+
+	runGit("commit", "--allow-empty", "-m", "passes")
 	writeCfg([]string{"sh", "-c", "exit 1"})
 	runGit("commit", "-m", "fails")
 
 	branch, err := validator.ValidateBranch(t.Context(), dir)
 	require.NoError(t, err)
-	require.Len(t, branch.Outcomes, 2)
+	require.Len(t, branch.Outcomes, 3)
 	require.Equal(t, "passed", branch.Outcomes[0].State)
-	require.Equal(t, "failed", branch.Outcomes[1].State)
+	require.Equal(t, "passed", branch.Outcomes[1].State)
+	require.Equal(t, "failed", branch.Outcomes[2].State)
 	return dir, branch
 }
 
@@ -339,7 +340,7 @@ func TestRetryKeyResetsValidationToPending(t *testing.T) {
 
 	assert.Contains(t, stripANSI(m.View().Content), "r retry")
 
-	// Pressing r on a passed commit (cursor 0) resets it to pending.
+	// Pressing r on the passed base commit (cursor 0) resets it to pending.
 	staleGen := m.refreshGen
 	staleBranch := branch
 	next, cmd := m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
@@ -353,7 +354,9 @@ func TestRetryKeyResetsValidationToPending(t *testing.T) {
 	m = next.(model)
 	require.Equal(t, "pending", m.branch.Outcomes[0].State)
 
-	// Move to the failed commit (cursor 1) and press r.
+	// Move to the failed commit (cursor 2) and press r.
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m = next.(model)
 	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	m = next.(model)
 	next, cmd = m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
@@ -365,15 +368,15 @@ func TestRetryKeyResetsValidationToPending(t *testing.T) {
 	m = next.(model)
 
 	view := stripANSI(m.View().Content)
-	assert.Contains(t, view, "0 passed, 0 failed, 2 pending")
+	assert.Contains(t, view, "1 passed, 0 failed, 2 pending")
 	assert.Contains(t, view, "○ pending")
-	assert.NotContains(t, view, "✓ passed")
 	assert.NotContains(t, view, "✗ failed")
 
 	report, err := validator.ReportBranch(t.Context(), dir)
 	require.NoError(t, err)
 	require.Equal(t, "pending", report.Outcomes[0].State)
-	require.Equal(t, "pending", report.Outcomes[1].State)
+	require.Equal(t, "passed", report.Outcomes[1].State)
+	require.Equal(t, "pending", report.Outcomes[2].State)
 }
 
 func TestRetryKeyWorksFromDetailPopover(t *testing.T) {
@@ -381,8 +384,10 @@ func TestRetryKeyWorksFromDetailPopover(t *testing.T) {
 	verification := verifier.BranchResult{Snapshot: branch.Snapshot}
 	m := NewModelWithRepo(branch, verification, daemon.State{Running: true}, ui.New(true, true), dir, 250*time.Millisecond)
 
-	// Select the failed commit and open the feedback detail pop-over.
+	// Select the failed commit (cursor 2) and open the feedback detail pop-over.
 	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m = next.(model)
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	m = next.(model)
 	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = next.(model)
@@ -399,7 +404,7 @@ func TestRetryKeyWorksFromDetailPopover(t *testing.T) {
 
 	assert.False(t, m.showDetail)
 	view := stripANSI(m.View().Content)
-	assert.Contains(t, view, "1 passed, 0 failed, 1 pending")
+	assert.Contains(t, view, "2 passed, 0 failed, 1 pending")
 	assert.Contains(t, view, "○ pending")
 	assert.NotContains(t, view, "✗ failed")
 }

@@ -182,6 +182,10 @@ func openVerificationReport(ctx context.Context, path string) (*sql.DB, error) {
 
 func branchStack(ctx context.Context, db *sql.DB, repo string, stack commitstack.Stack, verify bool) (BranchOutcome, error) {
 	outcome := BranchOutcome{Hash: stack.Tip}
+	if stack.Base == "" {
+		outcome.Result = new(bypassedCommit("commit must have exactly one parent"))
+		return outcome, nil
+	}
 	if stack.PatchHash == "" {
 		outcome.Result = new(bypassedCommit(singleFileChangeRequired))
 		return outcome, nil
