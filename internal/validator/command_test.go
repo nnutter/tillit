@@ -21,7 +21,7 @@ func TestWithOutputRedirectsCommandStream(t *testing.T) {
 
 	var buf bytes.Buffer
 	ctx := WithOutput(t.Context(), &buf)
-	passed, _, err := runCommand(ctx, gitDir, []string{"sh", "-c", "echo redirected-output"}, false)
+	passed, _, err := runCommand(ctx, gitDir, []string{"sh", "-c", "echo redirected-output"}, false, githubEnv{})
 	require.NoError(t, err)
 	require.True(t, passed)
 	require.Contains(t, buf.String(), "redirected-output")
@@ -42,7 +42,7 @@ func TestRunCommandCancellationIsNotValidationFailure(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		passed, _, err := runCommand(ctx, gitDir, []string{"sh", "-c", "(sleep 1; touch \"$2\") & touch \"$1\"; wait", "sh", started, descendantOutput}, false)
+		passed, _, err := runCommand(ctx, gitDir, []string{"sh", "-c", "(sleep 1; touch \"$2\") & touch \"$1\"; wait", "sh", started, descendantOutput}, false, githubEnv{})
 		done <- result{passed, err}
 	}()
 	require.Eventually(t, func() bool {

@@ -74,7 +74,12 @@ func addWorktree(ctx context.Context, gitDir, dest, hash string) error {
 	return runGit(ctx, common, "--git-dir", common, "worktree", "add", "--detach", dest, hash)
 }
 
-func runCommand(ctx context.Context, gitDir string, command []string, collectGoEvents bool) (bool, commandOutput, error) {
+type githubEnv struct {
+	baseRef string
+	ref     string
+}
+
+func runCommand(ctx context.Context, gitDir string, command []string, collectGoEvents bool, env githubEnv) (bool, commandOutput, error) {
 	if len(command) == 0 {
 		return false, commandOutput{}, ErrCommandNotConfigured
 	}
@@ -84,7 +89,7 @@ func runCommand(ctx context.Context, gitDir string, command []string, collectGoE
 	}
 	cmd := subprocess.CommandContext(ctx, command[0], command[1:]...)
 	cmd.Dir = dest
-	cmd.Env = commandEnv()
+	cmd.Env = validationCommandEnv(env)
 	var capture outputCapture
 	var events goEvents
 	var stream io.Writer = io.MultiWriter(&capture, outputWriter(ctx))
@@ -190,6 +195,55 @@ func exitError(name string, exit *exec.ExitError) error {
 
 func commandEnv() []string {
 	return stripGitEnv(os.Environ())
+}
+
+func validationCommandEnv(gh githubEnv) []string {
+	return applyGitHubEnv(commandEnv(), gh)
+}
+
+//constable:pure
+func githubBaseRef(target string) string {
+	if rest, ok := strings.CutPrefix(target, "refs/remotes/"); ok {
+		if _, branch, ok := strings.Cut(rest, "/"); ok {
+			return branch
+		}
+		return rest
+	}
+	if branch, ok := strings.CutPrefix(target, "refs/heads/"); ok {
+		return branch
+	}
+	return target
+}
+
+//constable:pure
+func applyGitHubEnv(env []string, gh githubEnv) []string {
+	kept := make([]string, 0, len(env)+2)
+	for _, entry := range env {
+		key, _, _ := strings.Cut(entry, "=")
+		if isOverriddenGitHubEnv(key, gh) {
+			continue
+		}
+		kept = append(kept, entry)
+	}
+	if gh.baseRef != "" {
+		kept = append(kept, "GITHUB_BASE_REF="+gh.baseRef)
+	}
+	if gh.ref != "" {
+		kept = append(kept, "GITHUB_REF="+gh.ref)
+	}
+	return kept
+}
+
+//constable:pure
+func isOverriddenGitHubEnv(key string, gh githubEnv) bool {
+	switch key {
+	case "GITHUB_BASE_REF":
+		return gh.baseRef != ""
+	case "GITHUB_REF":
+		return gh.ref != ""
+	default:
+		return false
+	}
 }
 
 func stripGitEnv(env []string) []string {

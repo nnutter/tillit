@@ -296,3 +296,79 @@ func TestResetValidation(t *testing.T) {
 	require.Equal(t, "passed", result.Outcomes[1].State)
 	require.Equal(t, current, result.Outcomes[1].TestedTip)
 }
+
+func TestValidateBranchSetsGitHubEnv(t *testing.T) {
+	type testCase struct {
+		name         string
+		upstreamRef  string
+		expectedBase string
+	}
+	cases := []testCase{
+		{
+			name:         "origin remote branch",
+			upstreamRef:  "refs/remotes/origin/main",
+			expectedBase: "main",
+		},
+		{
+			name:         "remote branch with slash",
+			upstreamRef:  "refs/remotes/origin/release/v1",
+			expectedBase: "release/v1",
+		},
+		{
+			name:         "non-origin remote branch",
+			upstreamRef:  "refs/remotes/upstream/master",
+			expectedBase: "master",
+		},
+		{
+			name:         "local upstream branch",
+			upstreamRef:  "refs/heads/main",
+			expectedBase: "main",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gittest.WithSetenvEnviron(t)
+			t.Setenv("GITHUB_BASE_REF", "inherited-base")
+			t.Setenv("GITHUB_REF", "refs/heads/inherited")
+
+			dir := t.TempDir()
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(dir, "missing"))
+			t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+			runGit(t, dir, "init", "-b", "feature")
+			runGit(t, dir, "config", "user.name", "Test")
+			runGit(t, dir, "config", "user.email", "test@example.com")
+			runGit(t, dir, "commit", "--allow-empty", "-m", "base")
+			runGit(t, dir, "update-ref", tc.upstreamRef, "HEAD")
+			runGit(t, dir, "config", "branch.feature.remote", ".")
+			runGit(t, dir, "config", "branch.feature.merge", tc.upstreamRef)
+
+			logPath := filepath.Join(t.TempDir(), "env.log")
+			script := filepath.Join(t.TempDir(), "check")
+			writeFile(t, script, "#!/bin/sh\nprintf '%s %s\\n' \"$GITHUB_BASE_REF\" \"$GITHUB_REF\" >> \""+logPath+"\"\n")
+			data, err := json.Marshal(map[string]any{"validate": map[string]any{"command": []string{"sh", script}}})
+			require.NoError(t, err)
+			writeFile(t, filepath.Join(dir, ".tillit", "config.json"), string(data))
+			runGit(t, dir, "add", ".tillit/config.json")
+			runGit(t, dir, "commit", "-m", "first")
+			first := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
+
+			writeFile(t, filepath.Join(dir, "file.txt"), "hello\n")
+			runGit(t, dir, "add", "file.txt")
+			runGit(t, dir, "commit", "-m", "second")
+			second := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
+
+			result, err := validator.ValidateBranch(t.Context(), dir)
+			require.NoError(t, err)
+			require.Len(t, result.Outcomes, 2)
+			require.Equal(t, "passed", result.Outcomes[0].State)
+			require.Equal(t, "passed", result.Outcomes[1].State)
+
+			require.Equal(t, []string{
+				tc.expectedBase + " " + first,
+				tc.expectedBase + " " + second,
+			}, logLines(t, logPath))
+		})
+	}
+}
