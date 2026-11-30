@@ -467,3 +467,19 @@ func TestTableMarksBaseCommit(t *testing.T) {
 	assert.Contains(t, view, "base    base   base")
 	assert.Contains(t, view, "Second commit")
 }
+
+func TestFormatFeedbackShowsBaseFailureNote(t *testing.T) {
+	theme := ui.New(false, true)
+	baseFailed := validator.BranchOutcome{
+		Hash: "aaaaaaa0000000", Base: true, Subject: "upstream", State: "failed", Error: "validation command failed",
+	}
+	rendered := formatFeedback(baseFailed, theme)
+	assert.Contains(t, rendered, "(base)")
+	assert.Contains(t, rendered, "cannot be amended")
+	assert.Contains(t, rendered, "first in Git history")
+
+	featureFailed := validator.BranchOutcome{
+		Hash: "bbbbbbb0000000", Subject: "feature", State: "failed", Error: "validation command failed",
+	}
+	assert.NotContains(t, formatFeedback(featureFailed, theme), "cannot be amended")
+}
