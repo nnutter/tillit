@@ -133,6 +133,7 @@ type model struct {
 	interval   time.Duration
 	fetchErr   error
 	stopDaemon bool
+	quitting   bool
 	controller daemonController
 	paused     bool
 	refreshGen uint64
@@ -220,6 +221,7 @@ func (m model) View() tea.View {
 	v := tea.NewView(content)
 	v.AltScreen = true
 	v.WindowTitle = "Tillit"
+	v.ProgramStatus = validationProgramStatus(m.branch.Outcomes, m.quitting)
 	return v
 }
 
@@ -758,6 +760,7 @@ func updateOtherMsg(m *model, msg tea.Msg) (tea.Model, tea.Cmd) {
 func updateKeyMsg(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if key.Matches(msg, m.keys.QuitAndStop) {
 		m.stopDaemon = true
+		m.quitting = true
 		return *m, tea.Quit
 	}
 	if m.showDetail {
@@ -765,8 +768,10 @@ func updateKeyMsg(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	switch {
 	case key.Matches(msg, m.keys.ForceQuit):
+		m.quitting = true
 		return *m, tea.Quit
 	case key.Matches(msg, m.keys.Quit):
+		m.quitting = true
 		return *m, tea.Quit
 	case key.Matches(msg, m.keys.Help):
 		m.help.ShowAll = !m.help.ShowAll
@@ -789,6 +794,7 @@ func updateKeyMsg(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 func updateDetailKey(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case key.Matches(msg, m.keys.ForceQuit):
+		m.quitting = true
 		return *m, tea.Quit
 	case key.Matches(msg, m.keys.Quit):
 		m.showDetail = false
