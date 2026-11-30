@@ -149,11 +149,12 @@ func openValidation(ctx context.Context, repoPath string) (commitstack.Snapshot,
 
 func validateSnapshot(ctx context.Context, snapshot commitstack.Snapshot, repo repoType, gitDir, dest string, db statedb) (BranchResult, error) {
 	result := BranchResult{Snapshot: snapshot}
+	baseRef := githubBaseRef(snapshot.Target)
 	for i, stack := range snapshot.Stacks {
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		outcome, wasCached, err := validateStack(ctx, db, repo, gitDir, dest, stack)
+		outcome, wasCached, err := validateStack(ctx, db, repo, gitDir, dest, baseRef, stack)
 		if err != nil {
 			return result, err
 		}
@@ -178,7 +179,7 @@ func fillRemainingPending(snapshot commitstack.Snapshot, index int, result *Bran
 	}
 }
 
-func validateStack(ctx context.Context, db statedb, repo repoType, gitDir, dest string, stack commitstack.Stack) (BranchOutcome, bool, error) {
+func validateStack(ctx context.Context, db statedb, repo repoType, gitDir, dest, baseRef string, stack commitstack.Stack) (BranchOutcome, bool, error) {
 	validation, err := lookupStackValidation(ctx, validationStore{db: db.DB, hasIdentities: true}, repo, gitDir, stack)
 	outcome := validation.outcome
 	if err != nil {
@@ -202,22 +203,22 @@ func validateStack(ctx context.Context, db statedb, repo repoType, gitDir, dest 
 	if err := prepareBranchCheckout(ctx, gitDir, dest, outcome.Hash); err != nil {
 		outcome.State, outcome.Error = "error", err.Error()
 	} else {
-		outcome = runBranchCommand(ctx, gitDir, validation.config.Command, outcome)
+		outcome = runBranchCommand(ctx, gitDir, validation.config.Command, outcome, baseRef)
 	}
 	if ctx.Err() != nil {
 		_ = clearRunningOutcome(context.WithoutCancel(ctx), db.DB, validation.commandKey, outcome.Hash)
 		return outcome, false, ctx.Err()
 	}
-	finished, err := finishBranchValidation(ctx, db, gitDir, dest, validation.commandKey, stack, outcome)
+	finished, err := finishBranchValidation(ctx, db, gitDir, dest, validation.commandKey, baseRef, stack, outcome)
 	return finished, false, err
 }
 
-func finishBranchValidation(ctx context.Context, db statedb, gitDir, dest, key string, stack commitstack.Stack, outcome BranchOutcome) (BranchOutcome, error) {
+func finishBranchValidation(ctx context.Context, db statedb, gitDir, dest, key, baseRef string, stack commitstack.Stack, outcome BranchOutcome) (BranchOutcome, error) {
 	if err := recordBranchOutcome(ctx, db.DB, key, stack, outcome); err != nil {
 		return outcome, fmt.Errorf("record branch validation: %w", err)
 	}
 	if outcome.State == "failed" {
-		if err := recordReproductions(ctx, db, gitDir, dest, key, stack, outcome); err != nil {
+		if err := recordReproductions(ctx, db, gitDir, dest, key, baseRef, stack, outcome); err != nil {
 			return outcome, err
 		}
 	}
@@ -229,11 +230,11 @@ func finishBranchValidation(ctx context.Context, db statedb, gitDir, dest, key s
 	return outcome, nil
 }
 
-func recordReproductions(ctx context.Context, db statedb, gitDir, dest, key string, stack commitstack.Stack, outcome BranchOutcome) error {
+func recordReproductions(ctx context.Context, db statedb, gitDir, dest, key, baseRef string, stack commitstack.Stack, outcome BranchOutcome) error {
 	if outcome.Evidence == nil {
 		return nil
 	}
-	if !collectReproductions(ctx, gitDir, dest, outcome.Hash, outcome.Evidence) {
+	if !collectReproductions(ctx, gitDir, dest, outcome.Hash, baseRef, outcome.Evidence) {
 		return nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -258,9 +259,9 @@ func branchConfigKey(cfg config.Config) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-func runBranchCommand(ctx context.Context, gitDir string, command []string, outcome BranchOutcome) BranchOutcome {
+func runBranchCommand(ctx context.Context, gitDir string, command []string, outcome BranchOutcome, baseRef string) BranchOutcome {
 	args, goJSON := evidenceCommand(command)
-	passed, output, err := runCommand(ctx, gitDir, args, goJSON)
+	passed, output, err := runCommand(ctx, gitDir, args, goJSON, githubEnv{baseRef: baseRef, ref: outcome.Hash})
 	outcome.Evidence = new(Evidence{
 		Command: args, Output: output.Text, OutputTruncated: output.Truncated,
 		Failures: []Failure{},

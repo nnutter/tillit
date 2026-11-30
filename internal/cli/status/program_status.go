@@ -1,0 +1,71 @@
+package status
+
+import (
+	"fmt"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/nnutter/tillit/internal/validator"
+)
+
+func validationProgramStatus(outcomes []validator.BranchOutcome, quitting bool) *tea.ProgramStatus {
+	total := len(outcomes)
+	if total == 0 {
+		return &tea.ProgramStatus{
+			State:   tea.ProgramStateIdle,
+			App:     "tillit",
+			Message: "No commits to validate",
+		}
+	}
+
+	passed, failed, pending, running, errCount := countValidation(outcomes)
+	failedTotal := failed + errCount
+
+	var ps *tea.ProgramStatus
+	switch {
+	case running > 0:
+		completed := passed + failedTotal
+		ps = &tea.ProgramStatus{
+			State:       tea.ProgramStateWorking,
+			App:         "tillit",
+			Progress:    (completed * 100) / total,
+			HasProgress: true,
+			Message:     fmt.Sprintf("Validating (%d/%d)", completed, total),
+		}
+	case failedTotal > 0:
+		ps = &tea.ProgramStatus{
+			State:   tea.ProgramStateError,
+			App:     "tillit",
+			Message: fmt.Sprintf("%d/%d failed", failedTotal, total),
+		}
+	case pending > 0:
+		ps = &tea.ProgramStatus{
+			State:   tea.ProgramStateBlocked,
+			App:     "tillit",
+			Message: fmt.Sprintf("%d/%d pending", pending, total),
+		}
+	default:
+		ps = &tea.ProgramStatus{
+			State:   tea.ProgramStateDone,
+			App:     "tillit",
+			Message: fmt.Sprintf("%d/%d passed", passed, total),
+		}
+	}
+
+	if quitting && isTransientProgramState(ps.State) {
+		return &tea.ProgramStatus{
+			State: tea.ProgramStateIdle,
+			App:   "tillit",
+		}
+	}
+	return ps
+}
+
+func isTransientProgramState(state tea.ProgramState) bool {
+	switch state {
+	case tea.ProgramStateWorking, tea.ProgramStateBlocked:
+		return true
+	default:
+		return false
+	}
+}

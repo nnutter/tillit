@@ -27,14 +27,14 @@ const (
 
 var errReproductionBudget = errors.New("isolated reproduction time budget exhausted")
 
-func collectReproductions(ctx context.Context, gitDir, dest, hash string, evidence *Evidence) bool {
+func collectReproductions(ctx context.Context, gitDir, dest, hash, baseRef string, evidence *Evidence) bool {
 	plan, ok := reproductionPlan(evidence.Command)
 	if !ok {
 		return false
 	}
 	ctx, cancel := context.WithTimeoutCause(ctx, reproductionBudget, errReproductionBudget)
 	defer cancel()
-	runner := reproducer{gitDir: gitDir, dest: dest, hash: hash, plan: plan, remaining: maxReproductions}
+	runner := reproducer{gitDir: gitDir, dest: dest, hash: hash, baseRef: baseRef, plan: plan, remaining: maxReproductions}
 	for i := range evidence.Failures {
 		runner.collect(ctx, &evidence.Failures[i])
 	}
@@ -45,6 +45,7 @@ type reproducer struct {
 	gitDir    string
 	dest      string
 	hash      string
+	baseRef   string
 	plan      goTestPlan
 	remaining int
 }
@@ -86,7 +87,7 @@ func (r *reproducer) run(ctx context.Context, failure Failure, pattern string) R
 	if err := prepareBranchCheckout(ctx, r.gitDir, r.dest, r.hash); err != nil {
 		return reproductionError(result, err)
 	}
-	passed, output, err := runCommand(ctx, r.gitDir, args, true)
+	passed, output, err := runCommand(ctx, r.gitDir, args, true, githubEnv{baseRef: r.baseRef, ref: r.hash})
 	result.Output, result.OutputTruncated = output.Text, output.Truncated
 	if err != nil {
 		return reproductionError(result, err)

@@ -54,7 +54,7 @@ Press q to quit (or Q to quit and stop an external daemon).
 	cmd.Flags().Bool("interactive", false, "force interactive TUI")
 	cmd.Flags().Bool("simple", false, "render plain text without TUI or colors (implies --no-start)")
 	cmd.Flags().Bool("json", false, "render status as JSON (implies --no-start)")
-	cmd.Flags().Duration("interval", 250*time.Millisecond, "refresh interval for interactive TUI")
+	cmd.Flags().Duration("interval", defaultRefreshInterval, "refresh interval for interactive TUI")
 	cmd.Flags().Bool("no-start", false, "do not start the daemon if it is not already running")
 	return cmd
 }
@@ -98,8 +98,9 @@ func run(cmd *cobra.Command, _ []string) error {
 	if shouldUseInteractive(interactiveFlag, isTTY) {
 		// Interactive path - requires Bubble Tea.
 		theme := ui.Default()
+		resume := buildProgramResume(repo, interactiveFlag, interval, noStart)
 		// Allow bubbletea to update theme on BackgroundColorMsg.
-		return runInteractive(cmd, repo, branch, verification, daemonState, triggers, theme, interval, noStart)
+		return runInteractive(cmd, repo, branch, verification, daemonState, triggers, theme, interval, noStart, resume)
 	}
 
 	// Non-TTY auto plain - but still with improved header/summary (plain theme).
@@ -177,7 +178,7 @@ func isTerminal(w io.Writer) bool {
 	return false
 }
 
-func runInteractive(cmd *cobra.Command, repo string, branch validator.BranchResult, verification verifier.BranchResult, daemonState daemon.State, triggers string, theme ui.Theme, interval time.Duration, noStart bool) error {
+func runInteractive(cmd *cobra.Command, repo string, branch validator.BranchResult, verification verifier.BranchResult, daemonState daemon.State, triggers string, theme ui.Theme, interval time.Duration, noStart bool, resume *tea.ProgramResume) error {
 	var ctrl *daemon.Controller
 	if shouldStartInProcess(daemonState.Running, noStart) {
 		ctrl, daemonState = startInProcessDaemon(cmd, repo)
@@ -191,6 +192,7 @@ func runInteractive(cmd *cobra.Command, repo string, branch validator.BranchResu
 
 	m := NewModelWithRepo(branch, verification, daemonState, theme, repo, interval)
 	m.triggers = triggers
+	m.resume = resume
 	if ctrl != nil {
 		m.setController(ctrl)
 	}
