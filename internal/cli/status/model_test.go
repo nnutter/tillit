@@ -457,3 +457,13 @@ func TestModelPauseAndStopControls(t *testing.T) {
 	require.True(t, ctrl.paused)
 	require.Contains(t, m.View().Content, "Tillit paused")
 }
+
+func TestTableMarksBaseCommit(t *testing.T) {
+	branch, verif := sampleStatusData()
+	branch.Outcomes[0].Base = true
+	m := NewModel(branch, verif, daemon.State{}, ui.New(true, true))
+	view := stripANSI(m.View().Content)
+	assert.NotContains(t, view, "aaaaaaa base")
+	assert.Contains(t, view, "base    base   base")
+	assert.Contains(t, view, "Second commit")
+}

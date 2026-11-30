@@ -585,9 +585,14 @@ func buildTableRows(branch validator.BranchResult, verification verifier.BranchR
 		val := theme.ValidationBadge(item.State)
 		vOut := byHash[item.Hash]
 		verif := verificationBadge(vOut, theme)
+		change, code, commits := item.Identities.Change, item.Identities.Code, item.Identities.Commits
+		if item.Base {
+			badge := theme.BaseBadge()
+			change, code, commits = badge, badge, badge
+		}
 		subject := truncateSubject(item.Subject, subjectWidth)
 
-		rows = append(rows, table.Row{indicator, id, val, verif, item.Identities.Change, item.Identities.Code, item.Identities.Commits, subject})
+		rows = append(rows, table.Row{indicator, id, val, verif, change, code, commits, subject})
 	}
 	if len(rows) == 0 {
 		rows = []table.Row{{" ", "", "", "", "", "", "", "No commits selected for this branch"}}

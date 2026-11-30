@@ -79,20 +79,8 @@ func renderPlain(w io.Writer, branch validator.BranchResult, verification verifi
 	ids := stackIDs(branch.Snapshot.Stacks)
 	fixups := stackFixups(branch.Snapshot.Stacks)
 	for _, item := range branch.Outcomes {
-		verif := plainVerification(byHash[item.Hash])
-		line := fmt.Sprintf("%s %s %s", idForTip(ids, item.Hash), item.Subject, item.State)
-		if item.Error != "" {
-			line = fmt.Sprintf("%s: %s", line, item.Error)
-		}
-		line = fmt.Sprintf("%s | verification: %s | Change: %s | Code: %s | Commits: %s",
-			line, verif, item.Identities.Change, item.Identities.Code, item.Identities.Commits)
-		if item.Identities.Warning != "" {
-			line += " | Warning: " + item.Identities.Warning
-		}
-		if n := fixups[item.Hash]; n > 0 {
-			line += fmt.Sprintf(" | Fixups: %d", n)
-		}
-		b.WriteString(line + "\n")
+		b.WriteString(formatPlainRow(idForTip(ids, item.Hash), item, byHash[item.Hash], fixups[item.Hash]))
+		b.WriteByte('\n')
 	}
 	if len(branch.Outcomes) == 0 {
 		b.WriteString("No commits selected for this branch.\n")
@@ -100,6 +88,25 @@ func renderPlain(w io.Writer, branch validator.BranchResult, verification verifi
 
 	_, err := io.WriteString(w, b.String())
 	return err
+}
+
+func formatPlainRow(id string, item validator.BranchOutcome, vOut verifier.BranchOutcome, fixups int) string {
+	line := fmt.Sprintf("%s %s %s", id, item.Subject, item.State)
+	if item.Error != "" {
+		line = fmt.Sprintf("%s: %s", line, item.Error)
+	}
+	line = fmt.Sprintf("%s | verification: %s | Change: %s | Code: %s | Commits: %s",
+		line, plainVerification(vOut), item.Identities.Change, item.Identities.Code, item.Identities.Commits)
+	if item.Identities.Warning != "" {
+		line += " | Warning: " + item.Identities.Warning
+	}
+	if item.Base {
+		line += " | Base"
+	}
+	if fixups > 0 {
+		line += fmt.Sprintf(" | Fixups: %d", fixups)
+	}
+	return line
 }
 
 func identityWarning(branch validator.BranchResult) string {
@@ -208,6 +215,7 @@ type statusSummary struct {
 type statusCommit struct {
 	ID string `json:"id"`
 	validator.IdentityStatus
+	Base         bool               `json:"base,omitzero"`
 	TestedTip    string             `json:"tested_tip,omitempty"`
 	Hash         string             `json:"commit"`
 	Subject      string             `json:"subject"`
@@ -246,6 +254,7 @@ func renderJSON(w io.Writer, branch validator.BranchResult, verification verifie
 			Hash:           item.Hash,
 			ID:             idForTip(ids, item.Hash),
 			IdentityStatus: item.Identities,
+			Base:           item.Base,
 			TestedTip:      item.TestedTip,
 			Subject:        item.Subject,
 			Fixups:         fixups[item.Hash],
