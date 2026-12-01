@@ -28,19 +28,14 @@ func runReady(ctx context.Context, repoPath string, ready func()) error {
 	if ready != nil {
 		ready()
 	}
-	return poll(ctx, repoPath)
+	return poll(ctx, repoPath, gitDir)
 }
 
-func poll(ctx context.Context, repoPath string) error {
+func poll(ctx context.Context, repoPath, gitDir string) error {
 	timer := time.NewTimer(200 * time.Millisecond)
 	defer timer.Stop()
 	for {
-		// Status reports snapshot errors; a missing boundary must not stop polling.
-		if lock, err := repository.AcquireWriter(repoPath); err == nil {
-			_, _ = verifier.VerifyBranch(ctx, repoPath)
-			_, _ = validator.ValidateBranch(ctx, repoPath)
-			repository.ReleaseWriter(lock)
-		}
+		runChecks(ctx, repoPath, gitDir)
 		// Leave an idle interval even when validation took longer than a poll.
 		timer.Reset(200 * time.Millisecond)
 		select {
@@ -48,5 +43,21 @@ func poll(ctx context.Context, repoPath string) error {
 			return nil
 		case <-timer.C:
 		}
+	}
+}
+
+func runChecks(ctx context.Context, repoPath, gitDir string) {
+	if rebaseBlocksChecks(gitDir) {
+		return
+	}
+	// Status reports snapshot errors; a missing boundary must not stop polling.
+	lock, err := repository.AcquireWriter(repoPath)
+	if err != nil {
+		return
+	}
+	defer repository.ReleaseWriter(lock)
+	_, _ = verifier.VerifyBranch(ctx, repoPath)
+	if !rebaseBlocksChecks(gitDir) {
+		_, _ = validator.ValidateBranch(ctx, repoPath)
 	}
 }

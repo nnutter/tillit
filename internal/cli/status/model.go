@@ -222,7 +222,7 @@ func (m model) View() tea.View {
 	v := tea.NewView(content)
 	v.AltScreen = true
 	v.WindowTitle = "Tillit"
-	v.ProgramStatus = validationProgramStatus(m.branch.Outcomes, m.quitting)
+	v.ProgramStatus = statusProgramStatus(m.branch.Outcomes, m.daemon.Rebasing, m.quitting)
 	if !m.quitting {
 		v.ProgramResume = m.resume
 	}
@@ -408,21 +408,9 @@ func detailViewportKeyMap() viewport.KeyMap {
 }
 
 func fetchStatusMsg(ctx context.Context, repo string) refreshMsg {
-	daemonState, err := daemon.Status(repo)
-	if err != nil {
-		return refreshMsg{fetchErr: fmt.Errorf("report daemon: %w", err)}
-	}
-	branch, err := validator.ReportBranch(ctx, repo)
+	daemonState, branch, verification, err := collectStatus(ctx, repo)
 	if err != nil {
 		return refreshMsg{fetchErr: err}
-	}
-	normalizeValidationRunning(&branch, daemonState.Running)
-	verification, err := verifier.ReportBranch(ctx, repo)
-	if err != nil {
-		return refreshMsg{fetchErr: fmt.Errorf("report verification: %w", err)}
-	}
-	if !sameSnapshot(branch.Snapshot, verification.Snapshot) {
-		return refreshMsg{fetchErr: fmt.Errorf("branch changed while collecting status; retry")}
 	}
 	return refreshMsg{
 		branch:       branch,

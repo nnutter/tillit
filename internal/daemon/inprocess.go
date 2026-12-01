@@ -109,13 +109,16 @@ func (c *Controller) poll(ctx context.Context) {
 }
 
 func (c *Controller) runOnce(ctx context.Context) {
+	if rebaseBlocksChecks(c.gitDir) {
+		return
+	}
 	lock, err := repository.AcquireWriter(c.repoPath)
 	if err != nil {
 		return
 	}
 	defer repository.ReleaseWriter(lock)
 	_, _ = verifier.VerifyBranch(ctx, c.repoPath)
-	if c.paused.Load() {
+	if c.paused.Load() || rebaseBlocksChecks(c.gitDir) {
 		return
 	}
 	valCtx, valCancel := context.WithCancel(ctx)

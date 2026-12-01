@@ -1,6 +1,7 @@
 package status
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -41,6 +42,7 @@ validation states transition pending → running → passed/failed without resta
 Status runs the daemon in-process when attached to a terminal and no daemon
 is already running, so quitting status also stops the daemon; use --no-start
 to disable auto-start (--simple and --json imply --no-start).
+The daemon pauses scheduling during a Git rebase and resumes when it ends.
 In the TUI, select a commit and press <enter> to see its feedback in a pop-over
 (scroll with ↑/↓, esc/enter to close). Press r on a commit to reset its
 validation and verification to pending for retry.
@@ -67,7 +69,7 @@ func run(cmd *cobra.Command, _ []string) error {
 	interval, _ := cmd.Flags().GetDuration("interval")
 	noStart, _ := cmd.Flags().GetBool("no-start")
 
-	daemonState, branch, verification, err := collectStatus(cmd, repo)
+	daemonState, branch, verification, err := collectStatus(cmd.Context(), repo)
 	if err != nil {
 		return err
 	}
@@ -136,27 +138,31 @@ func shouldStartInProcess(running, noStart bool) bool {
 	return !noStart
 }
 
-func collectStatus(cmd *cobra.Command, repo string) (daemon.State, validator.BranchResult, verifier.BranchResult, error) {
+func collectStatus(ctx context.Context, repo string) (daemon.State, validator.BranchResult, verifier.BranchResult, error) {
 	daemonState, err := daemon.Status(repo)
 	if err != nil {
 		return daemon.State{}, validator.BranchResult{}, verifier.BranchResult{}, fmt.Errorf("report daemon: %w", err)
 	}
-	branch, err := validator.ReportBranch(cmd.Context(), repo)
+	if daemonState.Rebasing {
+		return daemonState, validator.BranchResult{}, verifier.BranchResult{}, nil
+	}
+	branch, err := validator.ReportBranch(ctx, repo)
 	if err != nil {
 		return daemonState, validator.BranchResult{}, verifier.BranchResult{}, err
 	}
 	normalizeValidationRunning(&branch, daemonState.Running)
-	verification, err := branchVerification(cmd, repo, branch.Snapshot)
+	verification, err := branchVerification(ctx, repo, branch.Snapshot)
 	if err != nil {
 		return daemonState, branch, verifier.BranchResult{}, err
 	}
 	return daemonState, branch, verification, nil
 }
 
-func startInProcessDaemon(cmd *cobra.Command, repo string) (*daemon.Controller, daemon.State) {
+func startInProcessDaemon(cmd *cobra.Command, repo string, state daemon.State) (*daemon.Controller, daemon.State) {
 	ctrl, err := daemon.StartInProcess(cmd.Context(), repo)
 	if err == nil {
-		return ctrl, daemon.State{Running: true}
+		state.Running = true
+		return ctrl, state
 	}
 	if errors.Is(err, daemon.ErrAlreadyRunning) {
 		if updated, checkErr := daemon.Status(repo); checkErr == nil {
@@ -181,7 +187,7 @@ func isTerminal(w io.Writer) bool {
 func runInteractive(cmd *cobra.Command, repo string, branch validator.BranchResult, verification verifier.BranchResult, daemonState daemon.State, triggers string, theme ui.Theme, interval time.Duration, noStart bool, resume *tea.ProgramResume) error {
 	var ctrl *daemon.Controller
 	if shouldStartInProcess(daemonState.Running, noStart) {
-		ctrl, daemonState = startInProcessDaemon(cmd, repo)
+		ctrl, daemonState = startInProcessDaemon(cmd, repo, daemonState)
 	}
 	if ctrl != nil {
 		prevLogger := slog.Default()
@@ -215,7 +221,7 @@ func runInteractive(cmd *cobra.Command, repo string, branch validator.BranchResu
 		// If Bubble Tea cannot start (e.g., non-TTY piped), fall back to
 		// the lipgloss table rendering so the user still gets a
 		// well-designed output.
-		if fbErr := renderColor(out, branch, verification, daemonState, triggers, theme); fbErr != nil {
+		if fbErr := renderStatic(out, branch, verification, daemonState, triggers, theme); fbErr != nil {
 			return fmt.Errorf("run TUI and fallback: %w; %v", err, fbErr)
 		}
 		return nil
@@ -240,8 +246,8 @@ func stopExternalDaemon(cmd *cobra.Command, repo string, final model) error {
 	return daemon.Stop(cmd.Context(), repo, false)
 }
 
-func branchVerification(cmd *cobra.Command, repo string, snapshot commitstack.Snapshot) (verifier.BranchResult, error) {
-	result, err := verifier.ReportBranch(cmd.Context(), repo)
+func branchVerification(ctx context.Context, repo string, snapshot commitstack.Snapshot) (verifier.BranchResult, error) {
+	result, err := verifier.ReportBranch(ctx, repo)
 	if err != nil {
 		return result, fmt.Errorf("report verification: %w", err)
 	}

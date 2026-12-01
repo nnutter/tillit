@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -118,6 +119,40 @@ func TestStatusJSON(t *testing.T) {
 	running, err := daemon.Running(dir)
 	require.NoError(t, err)
 	require.False(t, running)
+}
+
+func TestStatusDuringRebaseInLinkedWorktree(t *testing.T) {
+	dir := cleanRepo(t)
+	linked := filepath.Join(t.TempDir(), "linked")
+	runGit := func(worktree string, args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", args...)
+		cmd.Dir = worktree
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", out)
+	}
+	runGit(dir, "worktree", "add", "-b", "feature", linked)
+	runGit(linked, "branch", "--set-upstream-to", "master")
+	runGit(linked, "commit", "--allow-empty", "-m", "feature change")
+	rebase := exec.CommandContext(t.Context(), "git", "rebase", "--exec", "false", "HEAD^")
+	rebase.Dir = linked
+	out, err := rebase.CombinedOutput()
+	require.Error(t, err)
+	require.Contains(t, string(out), "execution failed")
+
+	ctrl, err := daemon.StartInProcess(t.Context(), linked)
+	require.NoError(t, err)
+	t.Cleanup(ctrl.Close)
+	require.Contains(t, execute(t, linked, "status", "--simple"), "Tillit auto-paused (Git rebase in progress)\n")
+	var report struct {
+		Daemon string `json:"daemon"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(execute(t, linked, "status", "--json")), &report))
+	require.Equal(t, "auto-paused", report.Daemon)
+	require.Contains(t, execute(t, dir, "status", "--simple"), "Tillit stopped\n")
+
+	runGit(linked, "rebase", "--abort")
+	require.Contains(t, execute(t, linked, "status", "--simple"), "Tillit running\n")
 }
 
 func TestStatusReportsFixupCommits(t *testing.T) {

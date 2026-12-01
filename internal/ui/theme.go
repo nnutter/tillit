@@ -307,12 +307,12 @@ func (t Theme) DaemonBadge(running, needsRestart bool) string {
 	return badge
 }
 
-// DaemonPausedBadge renders the paused state for an in-process daemon.
-func (t Theme) DaemonPausedBadge() string {
+// DaemonPausedBadge renders a paused daemon state.
+func (t Theme) DaemonPausedBadge(label string) string {
 	if !t.ColorEnabled {
-		return "paused"
+		return label
 	}
-	return t.DaemonPaused.Render("‖ paused")
+	return t.DaemonPaused.Render("‖ " + label)
 }
 
 // FixupBadge renders the +N marker for a stack with fixup commits to squash.

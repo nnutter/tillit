@@ -8,6 +8,20 @@ import (
 	"github.com/nnutter/tillit/internal/validator"
 )
 
+func statusProgramStatus(outcomes []validator.BranchOutcome, rebasing, quitting bool) *tea.ProgramStatus {
+	if rebasing {
+		if quitting {
+			return &tea.ProgramStatus{State: tea.ProgramStateIdle, App: "tillit"}
+		}
+		return &tea.ProgramStatus{
+			State:   tea.ProgramStateBlocked,
+			App:     "tillit",
+			Message: rebaseReason,
+		}
+	}
+	return validationProgramStatus(outcomes, quitting)
+}
+
 func validationProgramStatus(outcomes []validator.BranchOutcome, quitting bool) *tea.ProgramStatus {
 	total := len(outcomes)
 	if total == 0 {
