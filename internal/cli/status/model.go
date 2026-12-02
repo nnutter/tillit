@@ -389,7 +389,7 @@ func NewModelWithRepo(branch validator.BranchResult, verification verifier.Branc
 }
 
 func fetchStatusMsg(ctx context.Context, repo string) refreshMsg {
-	daemonState, branch, verification, err := collectStatus(ctx, repo)
+	daemonState, branch, verification, triggers, err := collectStatus(ctx, repo)
 	if err != nil {
 		return refreshMsg{fetchErr: err}
 	}
@@ -397,7 +397,7 @@ func fetchStatusMsg(ctx context.Context, repo string) refreshMsg {
 		branch:       branch,
 		verification: verification,
 		daemon:       daemonState,
-		triggers:     validationTriggers(repo),
+		triggers:     triggers,
 	}
 }
 

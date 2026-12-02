@@ -41,6 +41,13 @@ func ReportBranch(ctx context.Context, repoPath string) (BranchResult, error) {
 	return branch(ctx, repoPath, false)
 }
 
+// ReportSnapshot checks eligibility and reports cached results for an
+// already-captured branch snapshot without re-opening the repository or
+// re-snapshotting commit stacks.
+func ReportSnapshot(ctx context.Context, repoPath, gitDir string, snapshot commitstack.Snapshot) (BranchResult, error) {
+	return branchSnapshot(ctx, repoPath, gitDir, snapshot, false)
+}
+
 // ResetVerification clears the cached verification result for the selected
 // stack tip so the next verification pass re-runs analysis.
 func ResetVerification(ctx context.Context, repoPath, hash string) (bool, error) {
@@ -99,7 +106,11 @@ func branch(ctx context.Context, repoPath string, verify bool) (BranchResult, er
 	if err != nil {
 		return BranchResult{}, err
 	}
-	defer func() { _ = repo.Close() }()
+	_ = repo.Close()
+	return branchSnapshot(ctx, repoPath, gitDir, snapshot, verify)
+}
+
+func branchSnapshot(ctx context.Context, repoPath, gitDir string, snapshot commitstack.Snapshot, verify bool) (BranchResult, error) {
 	db, err := openVerificationState(ctx, gitDir, verify)
 	if err != nil {
 		return BranchResult{}, err

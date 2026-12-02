@@ -7,12 +7,10 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"slices"
 	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/nnutter/commitstack"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
@@ -69,7 +67,7 @@ func run(cmd *cobra.Command, _ []string) error {
 	interval, _ := cmd.Flags().GetDuration("interval")
 	noStart, _ := cmd.Flags().GetBool("no-start")
 
-	daemonState, branch, verification, err := collectStatus(cmd.Context(), repo)
+	daemonState, branch, verification, triggers, err := collectStatus(cmd.Context(), repo)
 	if err != nil {
 		return err
 	}
@@ -77,8 +75,6 @@ func run(cmd *cobra.Command, _ []string) error {
 	if jsonFlag {
 		return renderJSON(cmd.OutOrStdout(), branch, verification, daemonState)
 	}
-
-	triggers := validationTriggers(repo)
 
 	// Determine output mode.
 	// - --simple forces plain (tests, piping, scripting).
@@ -112,12 +108,7 @@ func run(cmd *cobra.Command, _ []string) error {
 	return renderStatic(cmd.OutOrStdout(), branch, verification, daemonState, triggers, theme)
 }
 
-func validationTriggers(repoPath string) string {
-	repo, gitDir, err := repository.Open(repoPath)
-	if err != nil {
-		return ""
-	}
-	_ = repo.Close()
+func validationTriggersAt(gitDir string) string {
 	cfg, err := config.Load(gitDir)
 	if err != nil {
 		return ""
@@ -138,24 +129,29 @@ func shouldStartInProcess(running, noStart bool) bool {
 	return !noStart
 }
 
-func collectStatus(ctx context.Context, repo string) (daemon.State, validator.BranchResult, verifier.BranchResult, error) {
-	daemonState, err := daemon.Status(repo)
+func collectStatus(ctx context.Context, repo string) (daemon.State, validator.BranchResult, verifier.BranchResult, string, error) {
+	gitRepo, gitDir, err := repository.Open(repo)
 	if err != nil {
-		return daemon.State{}, validator.BranchResult{}, verifier.BranchResult{}, fmt.Errorf("report daemon: %w", err)
+		return daemon.State{}, validator.BranchResult{}, verifier.BranchResult{}, "", fmt.Errorf("report daemon: %w", err)
+	}
+	_ = gitRepo.Close()
+	daemonState, err := daemon.StatusAt(gitDir)
+	if err != nil {
+		return daemon.State{}, validator.BranchResult{}, verifier.BranchResult{}, "", fmt.Errorf("report daemon: %w", err)
 	}
 	if daemonState.Rebasing {
-		return daemonState, validator.BranchResult{}, verifier.BranchResult{}, nil
+		return daemonState, validator.BranchResult{}, verifier.BranchResult{}, "", nil
 	}
 	branch, err := validator.ReportBranch(ctx, repo)
 	if err != nil {
-		return daemonState, validator.BranchResult{}, verifier.BranchResult{}, err
+		return daemonState, validator.BranchResult{}, verifier.BranchResult{}, "", err
 	}
 	normalizeValidationRunning(&branch, daemonState.Running)
-	verification, err := branchVerification(ctx, repo, branch.Snapshot)
+	verification, err := verifier.ReportSnapshot(ctx, repo, gitDir, branch.Snapshot)
 	if err != nil {
-		return daemonState, branch, verifier.BranchResult{}, err
+		return daemonState, branch, verifier.BranchResult{}, "", fmt.Errorf("report verification: %w", err)
 	}
-	return daemonState, branch, verification, nil
+	return daemonState, branch, verification, validationTriggersAt(gitDir), nil
 }
 
 func startInProcessDaemon(cmd *cobra.Command, repo string, state daemon.State) (*daemon.Controller, daemon.State) {
@@ -244,30 +240,6 @@ func stopExternalDaemon(cmd *cobra.Command, repo string, final model) error {
 		return nil
 	}
 	return daemon.Stop(cmd.Context(), repo, false)
-}
-
-func branchVerification(ctx context.Context, repo string, snapshot commitstack.Snapshot) (verifier.BranchResult, error) {
-	result, err := verifier.ReportBranch(ctx, repo)
-	if err != nil {
-		return result, fmt.Errorf("report verification: %w", err)
-	}
-	if !sameSnapshot(snapshot, result.Snapshot) {
-		return result, fmt.Errorf("branch changed while collecting status; retry")
-	}
-	return result, nil
-}
-
-func sameSnapshot(a, b commitstack.Snapshot) bool {
-	if a.Branch != b.Branch {
-		return false
-	}
-	if a.Head != b.Head {
-		return false
-	}
-	if a.Base != b.Base {
-		return false
-	}
-	return slices.EqualFunc(a.Stacks, b.Stacks, commitstack.SameStack)
 }
 
 // normalizeValidationRunning maps a stale "running" row to "pending" when

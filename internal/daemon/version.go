@@ -94,6 +94,11 @@ func Status(repoPath string) (State, error) {
 		return State{}, err
 	}
 	_ = repo.Close()
+	return StatusAt(gitDir)
+}
+
+// StatusAt reports the daemon state for an already-resolved worktree git dir.
+func StatusAt(gitDir string) (State, error) {
 	running, err := worktreeLocked(gitDir)
 	if err != nil {
 		return State{}, err
