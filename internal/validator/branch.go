@@ -24,7 +24,7 @@ type BranchOutcome struct {
 	Base       bool           `json:"base,omitzero"`
 	TestedTip  string         `json:"tested_tip,omitempty"`
 	Subject    string         `json:"subject"`
-	State      string         `json:"validation"`
+	State      State          `json:"validation"`
 	Error      string         `json:"error,omitempty"`
 	Identities IdentityStatus `json:"-"`
 	Evidence   *Evidence      `json:"evidence,omitzero"`
@@ -81,15 +81,6 @@ func ResetStackValidation(ctx context.Context, repoPath string, stack commitstac
 	return resetStackValidation(ctx, repo, gitDir, stack)
 }
 
-func isResettableState(state string) bool {
-	switch state {
-	case "passed", "failed", "error":
-		return true
-	default:
-		return false
-	}
-}
-
 func resetStackValidation(ctx context.Context, repo repoType, gitDir string, stack commitstack.Stack) (bool, error) {
 	db, ok, err := openExistingState(ctx, gitDir)
 	if err != nil {
@@ -110,7 +101,7 @@ func resetStackValidation(ctx context.Context, repo repoType, gitDir string, sta
 	if validation.configErr != nil {
 		return false, validation.configErr
 	}
-	if !isResettableState(validation.outcome.State) {
+	if !validation.outcome.State.Resettable() {
 		return false, nil
 	}
 	if !store.hasIdentities {
@@ -169,9 +160,12 @@ func validateSnapshot(ctx context.Context, snapshot commitstack.Snapshot, repo r
 	return result, nil
 }
 
-func isFailedState(s string) bool { return s == "failed" }
-func isNotCached(b bool) bool     { return !b }
-func shouldStopOnFailure(wasCached bool, state string) bool {
+func isFailedState(s State) bool {
+	_, ok := s.(StateFailed)
+	return ok
+}
+func isNotCached(b bool) bool { return !b }
+func shouldStopOnFailure(wasCached bool, state State) bool {
 	return isNotCached(wasCached) && isFailedState(state)
 }
 
@@ -190,20 +184,20 @@ func validateStack(ctx context.Context, db stateDB, repo repoType, gitDir, dest,
 	if validation.commandKey == "" {
 		return outcome, false, nil
 	}
-	if isCachedState(outcome.State) {
+	if outcome.State.Cached() {
 		return outcome, true, nil
 	}
 
 	// Persist a transient "running" state so tillit status shows progress
 	// instead of "pending" while the command executes.
-	outcome.State = "running"
+	outcome.State = StateRunning{}
 	outcome.Error = ""
 	outcome.Evidence = nil
 	if err := recordBranchOutcome(ctx, db.DB, validation.commandKey, stack, outcome); err != nil {
 		return outcome, false, fmt.Errorf("record running validation: %w", err)
 	}
 	if err := prepareBranchCheckout(ctx, gitDir, dest, outcome.Hash); err != nil {
-		outcome.State, outcome.Error = "error", err.Error()
+		outcome.State, outcome.Error = StateError{}, err.Error()
 	} else {
 		outcome = runBranchCommand(ctx, gitDir, validation.config.Command, outcome, baseRef)
 	}
@@ -219,13 +213,13 @@ func finishBranchValidation(ctx context.Context, db stateDB, gitDir, dest, key, 
 	if err := recordBranchOutcome(ctx, db.DB, key, stack, outcome); err != nil {
 		return outcome, fmt.Errorf("record branch validation: %w", err)
 	}
-	if outcome.State == "failed" {
+	if isFailedState(outcome.State) {
 		if err := recordReproductions(ctx, db, gitDir, dest, key, baseRef, stack, outcome); err != nil {
 			return outcome, err
 		}
 	}
 	outcome.Evidence = nil
-	if isCachedState(outcome.State) {
+	if outcome.State.Cached() {
 		outcome.TestedTip = stack.Tip
 		outcome.Identities = compareValidationIdentities(stack, validationRun{changeID: stack.ChangeID, patchHash: stack.PatchHash, stackKey: stack.Key}, outcome.Base)
 	}
@@ -248,10 +242,6 @@ func recordReproductions(ctx context.Context, db stateDB, gitDir, dest, key, bas
 	return nil
 }
 
-func isCachedState(state string) bool {
-	return state == "passed" || isFailedState(state)
-}
-
 func branchConfigKey(cfg config.Config) (string, error) {
 	input, err := json.Marshal(struct{ Command []string }{Command: cfg.Command})
 	if err != nil {
@@ -268,11 +258,11 @@ func runBranchCommand(ctx context.Context, gitDir string, command []string, outc
 		Command: args, Output: output.Text, OutputTruncated: output.Truncated,
 		Failures: []Failure{},
 	})
-	outcome.State = "passed"
+	outcome.State = StatePassed{}
 	if err != nil {
-		outcome.State, outcome.Error = "error", err.Error()
+		outcome.State, outcome.Error = StateError{}, err.Error()
 	} else if !passed {
-		outcome.State, outcome.Error = "failed", "validation command failed"
+		outcome.State, outcome.Error = StateFailed{}, "validation command failed"
 		outcome.Evidence.Failures = evidenceFailures(output)
 	}
 	return outcome

@@ -52,7 +52,7 @@ func TestInProcessPauseAndStopValidation(t *testing.T) {
 		if len(res.Outcomes) != 2 {
 			return false
 		}
-		return allOutcomesInState(res.Outcomes, "pending")
+		return allOutcomesInState(res.Outcomes, validator.StatePending{})
 	}, 5*time.Second, 20*time.Millisecond)
 
 	// Switch to a fast passing command while paused; it should not run until resumed.
@@ -61,8 +61,8 @@ func TestInProcessPauseAndStopValidation(t *testing.T) {
 	res, err := validator.ReportBranch(t.Context(), repo)
 	require.NoError(t, err)
 	require.Len(t, res.Outcomes, 2)
-	require.Equal(t, "pending", res.Outcomes[0].State)
-	require.Equal(t, "pending", res.Outcomes[1].State)
+	require.Equal(t, validator.StatePending{}, res.Outcomes[0].State)
+	require.Equal(t, validator.StatePending{}, res.Outcomes[1].State)
 
 	// Resume and verify validation passes.
 	ctrl.SetPaused(false)
@@ -75,7 +75,7 @@ func TestInProcessPauseAndStopValidation(t *testing.T) {
 		if len(res.Outcomes) != 2 {
 			return false
 		}
-		return allOutcomesInState(res.Outcomes, "passed")
+		return allOutcomesInState(res.Outcomes, validator.StatePassed{})
 	}, 10*time.Second, 20*time.Millisecond)
 
 	// Closing releases the worktree lock.
@@ -85,7 +85,7 @@ func TestInProcessPauseAndStopValidation(t *testing.T) {
 	require.False(t, running)
 }
 
-func allOutcomesInState(outcomes []validator.BranchOutcome, state string) bool {
+func allOutcomesInState(outcomes []validator.BranchOutcome, state validator.State) bool {
 	for _, outcome := range outcomes {
 		if outcome.State != state {
 			return false

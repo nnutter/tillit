@@ -51,11 +51,11 @@ func lookupStackValidation(ctx context.Context, store validationStore, repo repo
 	}
 	validation.config, validation.configErr = config.LoadHistorical(gitDir, data)
 	if validation.configErr != nil {
-		validation.outcome.State, validation.outcome.Error = "error", validation.configErr.Error()
+		validation.outcome.State, validation.outcome.Error = StateError{}, validation.configErr.Error()
 		return validation, nil
 	}
 	if len(validation.config.Command) == 0 {
-		validation.outcome.State, validation.outcome.Error = "error", ErrCommandNotConfigured.Error()
+		validation.outcome.State, validation.outcome.Error = StateError{}, ErrCommandNotConfigured.Error()
 		return validation, nil
 	}
 	validation.commandKey, err = branchConfigKey(validation.config)
@@ -67,12 +67,14 @@ func lookupStackValidation(ctx context.Context, store validationStore, repo repo
 }
 
 func applyValidationRun(outcome *BranchOutcome, run validationRun) error {
-	switch run.state {
-	case "", "retry":
+	if run.state == nil {
+		return nil
+	}
+	if _, ok := run.state.(StateRetry); ok {
 		return nil
 	}
 	outcome.State, outcome.Error = run.state, run.failure
-	if isCachedState(run.state) {
+	if run.state.Cached() {
 		outcome.TestedTip = run.tip
 	}
 	if run.evidence != "" {
@@ -85,7 +87,7 @@ func applyValidationRun(outcome *BranchOutcome, run validationRun) error {
 
 func pendingStackOutcome(stack commitstack.Stack, isBase bool) BranchOutcome {
 	return BranchOutcome{
-		Hash: stack.Tip, Base: isBase, Subject: stack.Subject, State: "pending",
+		Hash: stack.Tip, Base: isBase, Subject: stack.Subject, State: StatePending{},
 		Identities: compareValidationIdentities(stack, validationRun{}, isBase),
 	}
 }

@@ -53,7 +53,7 @@ func TestRenderJSONReportsVerificationErrorAndPending(t *testing.T) {
 	branch := validator.BranchResult{
 		Snapshot: commitstack.Snapshot{Branch: "feature", Head: "aaaaaaa", Base: "0000000"},
 		Outcomes: []validator.BranchOutcome{
-			{Hash: "aaaaaaa", Subject: "broken", State: "running"},
+			{Hash: "aaaaaaa", Subject: "broken", State: validator.StateRunning{}},
 		},
 	}
 	verification := verifier.BranchResult{
@@ -78,17 +78,17 @@ func TestRenderJSONReportsVerificationErrorAndPending(t *testing.T) {
 func TestNormalizeValidationRunning(t *testing.T) {
 	branch := validator.BranchResult{
 		Outcomes: []validator.BranchOutcome{
-			{Hash: "1", State: "running"},
-			{Hash: "2", State: "passed"},
+			{Hash: "1", State: validator.StateRunning{}},
+			{Hash: "2", State: validator.StatePassed{}},
 		},
 	}
 
 	normalizeValidationRunning(&branch, true)
-	assert.Equal(t, "running", branch.Outcomes[0].State)
+	assert.Equal(t, validator.StateRunning{}, branch.Outcomes[0].State)
 
 	normalizeValidationRunning(&branch, false)
-	assert.Equal(t, "pending", branch.Outcomes[0].State)
-	assert.Equal(t, "passed", branch.Outcomes[1].State)
+	assert.Equal(t, validator.StatePending{}, branch.Outcomes[0].State)
+	assert.Equal(t, validator.StatePassed{}, branch.Outcomes[1].State)
 }
 
 func TestFormatFeedbackIncludesEvidenceAndReproductions(t *testing.T) {
@@ -96,7 +96,7 @@ func TestFormatFeedbackIncludesEvidenceAndReproductions(t *testing.T) {
 		Hash:      "aaaaaaa1111111",
 		TestedTip: "ccccccc3333333",
 		Subject:   "failing change",
-		State:     "failed",
+		State:     validator.StateFailed{},
 		Error:     "validation command failed",
 		Evidence: &validator.Evidence{
 			Command:         []string{"go", "test", "-json", "./..."},

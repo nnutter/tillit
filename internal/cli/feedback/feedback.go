@@ -60,7 +60,7 @@ func makeReport(result validator.BranchResult) report {
 	summary := map[string]int{"passed": 0, "failed": 0, "pending": 0, "running": 0, "error": 0}
 	commits := make([]commitReport, 0, len(result.Outcomes))
 	for _, commit := range result.Outcomes {
-		summary[commit.State]++
+		summary[commit.State.String()]++
 		commits = append(commits, commitReport{
 			BranchOutcome: commit,
 			Note:          baseOutcomeNote(commit),
@@ -76,7 +76,7 @@ func baseOutcomeNote(outcome validator.BranchOutcome) string {
 	if !outcome.Base {
 		return ""
 	}
-	if outcome.State != "failed" {
+	if _, ok := outcome.State.(validator.StateFailed); !ok {
 		return ""
 	}
 	return baseFailureNote

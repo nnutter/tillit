@@ -40,13 +40,13 @@ func sampleStatusData() (validator.BranchResult, verifier.BranchResult) {
 			{
 				Hash:       "aaaaaaa1111111",
 				Subject:    "First commit",
-				State:      "passed",
+				State:      validator.StatePassed{},
 				Identities: validator.IdentityStatus{Change: "ok", Code: "stale", Commits: "stale"},
 			},
 			{
 				Hash:       "bbbbbbb2222222",
 				Subject:    "Second commit",
-				State:      "error",
+				State:      validator.StateError{},
 				Error:      "validate command is not configured",
 				Identities: validator.IdentityStatus{Change: "—", Code: "new", Commits: "new", Warning: "Change-Id is missing"},
 			},
@@ -222,7 +222,7 @@ func TestTableColumnOrderAndExpandedSubject(t *testing.T) {
 
 func TestTableShowsMostStableStackID(t *testing.T) {
 	branch, verification := sampleStatusData()
-	branch.Outcomes = append(branch.Outcomes, validator.BranchOutcome{Hash: "ddddddd1111111", Subject: "Empty stack", State: "pending"})
+	branch.Outcomes = append(branch.Outcomes, validator.BranchOutcome{Hash: "ddddddd1111111", Subject: "Empty stack", State: validator.StatePending{}})
 	branch.Snapshot.Stacks = []commitstack.Stack{
 		{Tip: branch.Outcomes[0].Hash, Key: branch.Outcomes[0].Hash, ChangeID: "I0123456789abcdef0123456789abcdef01234567", PatchHash: "v2:9876543210"},
 		{Tip: branch.Outcomes[1].Hash, Key: branch.Outcomes[1].Hash, PatchHash: "v2:fedcba9876543210"},
@@ -327,9 +327,9 @@ func setupFailedRepo(t *testing.T) (string, validator.BranchResult) {
 	branch, err := validator.ValidateBranch(t.Context(), dir)
 	require.NoError(t, err)
 	require.Len(t, branch.Outcomes, 3)
-	require.Equal(t, "passed", branch.Outcomes[0].State)
-	require.Equal(t, "passed", branch.Outcomes[1].State)
-	require.Equal(t, "failed", branch.Outcomes[2].State)
+	require.Equal(t, validator.StatePassed{}, branch.Outcomes[0].State)
+	require.Equal(t, validator.StatePassed{}, branch.Outcomes[1].State)
+	require.Equal(t, validator.StateFailed{}, branch.Outcomes[2].State)
 	return dir, branch
 }
 
@@ -352,7 +352,7 @@ func TestRetryKeyResetsValidationToPending(t *testing.T) {
 	// A stale refresh that started before retry must not revert the row to passed.
 	next, _ = m.Update(refreshMsg{gen: staleGen, branch: staleBranch, verification: verification, daemon: daemon.State{Running: true}})
 	m = next.(model)
-	require.Equal(t, "pending", m.branch.Outcomes[0].State)
+	require.Equal(t, validator.StatePending{}, m.branch.Outcomes[0].State)
 
 	// Move to the failed commit (cursor 2) and press r.
 	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
@@ -374,9 +374,9 @@ func TestRetryKeyResetsValidationToPending(t *testing.T) {
 
 	report, err := validator.ReportBranch(t.Context(), dir)
 	require.NoError(t, err)
-	require.Equal(t, "pending", report.Outcomes[0].State)
-	require.Equal(t, "passed", report.Outcomes[1].State)
-	require.Equal(t, "pending", report.Outcomes[2].State)
+	require.Equal(t, validator.StatePending{}, report.Outcomes[0].State)
+	require.Equal(t, validator.StatePassed{}, report.Outcomes[1].State)
+	require.Equal(t, validator.StatePending{}, report.Outcomes[2].State)
 }
 
 func TestRetryKeyWorksFromDetailPopover(t *testing.T) {
@@ -471,7 +471,7 @@ func TestTableMarksBaseCommit(t *testing.T) {
 func TestFormatFeedbackShowsBaseFailureNote(t *testing.T) {
 	theme := ui.New(false, true)
 	baseFailed := validator.BranchOutcome{
-		Hash: "aaaaaaa0000000", Base: true, Subject: "upstream", State: "failed", Error: "validation command failed",
+		Hash: "aaaaaaa0000000", Base: true, Subject: "upstream", State: validator.StateFailed{}, Error: "validation command failed",
 	}
 	rendered := formatFeedback(baseFailed, theme)
 	assert.Contains(t, rendered, "(base)")
@@ -479,7 +479,7 @@ func TestFormatFeedbackShowsBaseFailureNote(t *testing.T) {
 	assert.Contains(t, rendered, "first in Git history")
 
 	featureFailed := validator.BranchOutcome{
-		Hash: "bbbbbbb0000000", Subject: "feature", State: "failed", Error: "validation command failed",
+		Hash: "bbbbbbb0000000", Subject: "feature", State: validator.StateFailed{}, Error: "validation command failed",
 	}
 	assert.NotContains(t, formatFeedback(featureFailed, theme), "cannot be amended")
 }

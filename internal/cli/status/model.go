@@ -278,7 +278,7 @@ func (m model) renderDetail() string {
 		inner.WriteString(m.detailViewport.View())
 	}
 	inner.WriteString("\n")
-	inner.WriteString(m.theme.DetailFooter.Render(detailFooter(outcome.State, m.theme.ColorEnabled)))
+	inner.WriteString(m.theme.DetailFooter.Render(detailFooter(m.theme.ColorEnabled)))
 
 	body := inner.String()
 	if m.theme.ColorEnabled {
@@ -486,7 +486,8 @@ func isFailedBaseOutcome(outcome validator.BranchOutcome) bool {
 	if !outcome.Base {
 		return false
 	}
-	return outcome.State == "failed"
+	_, ok := outcome.State.(validator.StateFailed)
+	return ok
 }
 
 func formatFeedbackBody(ev *validator.Evidence) string {
@@ -584,7 +585,7 @@ func buildTableRows(branch validator.BranchResult, verification verifier.BranchR
 			indicator = theme.SymSelected
 		}
 		id := formatTableID(idForTip(ids, item.Hash), fixups[item.Hash], theme)
-		val := theme.ValidationBadge(item.State)
+		val := theme.ValidationBadge(item.State.String())
 		vOut := byHash[item.Hash]
 		verif := verificationBadge(vOut, theme)
 		change, code, commits := item.Identities.Change, item.Identities.Code, item.Identities.Commits
@@ -633,7 +634,7 @@ func overlayWith(base, overlay string, width, height int) string {
 	)
 }
 
-func detailFooter(_ string, colorEnabled bool) string {
+func detailFooter(colorEnabled bool) string {
 	sep := "  "
 	footer := "gg/G top/bottom  ^b/^f page  up/down scroll  esc to close"
 	if colorEnabled {
@@ -709,7 +710,7 @@ func (r retryMsg) anyReset() bool {
 func clearValidationOutcome(m *model, hash string) {
 	for i := range m.branch.Outcomes {
 		if m.branch.Outcomes[i].Hash == hash {
-			m.branch.Outcomes[i].State = "pending"
+			m.branch.Outcomes[i].State = validator.StatePending{}
 			m.branch.Outcomes[i].Error = ""
 			m.branch.Outcomes[i].Evidence = nil
 			m.branch.Outcomes[i].TestedTip = ""
@@ -921,7 +922,7 @@ func stackForHash(stacks []commitstack.Stack, hash string) (commitstack.Stack, b
 }
 
 func retryOutcome(m *model, outcome validator.BranchOutcome) (tea.Model, tea.Cmd) {
-	if outcome.State == "running" {
+	if _, ok := outcome.State.(validator.StateRunning); ok {
 		return *m, nil
 	}
 	m.refreshGen++
@@ -957,16 +958,16 @@ func shouldOverlay(width, height int) bool {
 
 func countValidation(outcomes []validator.BranchOutcome) (passed, failed, pending, running, errCount int) {
 	for _, o := range outcomes {
-		switch o.State {
-		case "passed":
+		switch o.State.(type) {
+		case validator.StatePassed:
 			passed++
-		case "failed":
+		case validator.StateFailed:
 			failed++
-		case "error":
+		case validator.StateError:
 			errCount++
-		case "running":
+		case validator.StateRunning:
 			running++
-		default:
+		case validator.StatePending, validator.StateRetry, nil:
 			pending++
 		}
 	}

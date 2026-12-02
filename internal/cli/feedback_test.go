@@ -31,9 +31,14 @@ func TestFeedbackReportsGoFailureWithoutRunningChecks(t *testing.T) {
 	t.Setenv("GOFLAGS", "-unrecognized-test-option")
 	out := execute(t, dir, "feedback", "--json")
 	var report struct {
-		Version int                       `json:"version"`
-		Summary map[string]int            `json:"summary"`
-		Commits []validator.BranchOutcome `json:"commits"`
+		Version int            `json:"version"`
+		Summary map[string]int `json:"summary"`
+		Commits []struct {
+			Hash     string              `json:"commit"`
+			Base     bool                `json:"base"`
+			State    string              `json:"validation"`
+			Evidence *validator.Evidence `json:"evidence"`
+		} `json:"commits"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(out), &report))
 	require.Equal(t, 1, report.Version)
@@ -75,8 +80,9 @@ func TestFeedbackExplainsFailedBaseCommit(t *testing.T) {
 	rawJSON := execute(t, dir, "feedback", "--json")
 	var report struct {
 		Commits []struct {
-			validator.BranchOutcome
-			Note string `json:"note"`
+			Base  bool   `json:"base"`
+			State string `json:"validation"`
+			Note  string `json:"note"`
 		} `json:"commits"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(rawJSON), &report))

@@ -279,8 +279,8 @@ func normalizeValidationRunning(branch *validator.BranchResult, daemonRunning bo
 		return
 	}
 	for i := range branch.Outcomes {
-		if branch.Outcomes[i].State == "running" {
-			branch.Outcomes[i].State = "pending"
+		if _, ok := branch.Outcomes[i].State.(validator.StateRunning); ok {
+			branch.Outcomes[i].State = validator.StatePending{}
 		}
 	}
 }

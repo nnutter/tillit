@@ -91,7 +91,7 @@ func recordBranchOutcome(ctx context.Context, db *sql.DB, key string, stack comm
 		raw = string(data)
 	}
 	var completedAt int64
-	if isCachedState(outcome.State) {
+	if outcome.State.Cached() {
 		completedAt = time.Now().UnixNano()
 	}
 	// Keep the last completed identities available for status while the
@@ -106,7 +106,7 @@ func recordBranchOutcome(ctx context.Context, db *sql.DB, key string, stack comm
 			stack_key = CASE WHEN excluded.completed_at = 0 THEN branch_validation.stack_key ELSE excluded.stack_key END,
 			completed_at = CASE WHEN excluded.completed_at = 0 OR branch_validation.state = excluded.state
 				THEN branch_validation.completed_at ELSE excluded.completed_at END
-	`, stack.Tip, key, outcome.State, outcome.Error, raw, stack.ChangeID, stack.PatchHash, stack.Key, completedAt)
+	`, stack.Tip, key, outcome.State.String(), outcome.Error, raw, stack.ChangeID, stack.PatchHash, stack.Key, completedAt)
 	return err
 }
 
@@ -141,7 +141,8 @@ func readValidationStore(ctx context.Context, db *sql.DB, includeEvidence bool) 
 }
 
 type validationRun struct {
-	tip, state, failure, evidence string
+	tip, failure, evidence        string
+	state                         State
 	changeID, patchHash, stackKey string
 }
 
@@ -176,8 +177,10 @@ func readValidationRun(ctx context.Context, store validationStore, stack commits
 }
 
 func comparisonRun(ctx context.Context, store validationStore, stack commitstack.Stack, key string, displayed validationRun) (validationRun, error) {
-	if isCachedState(displayed.state) {
-		return displayed, nil
+	if displayed.state != nil {
+		if displayed.state.Cached() {
+			return displayed, nil
+		}
 	}
 	if !store.hasIdentities {
 		return validationRun{}, nil
@@ -211,11 +214,22 @@ func evidenceExpr(store validationStore) string {
 
 func scanValidationRun(row *sql.Row) (validationRun, error) {
 	var run validationRun
-	err := row.Scan(&run.tip, &run.state, &run.failure, &run.evidence, &run.changeID, &run.patchHash, &run.stackKey)
+	var rawState string
+	err := row.Scan(&run.tip, &rawState, &run.failure, &run.evidence, &run.changeID, &run.patchHash, &run.stackKey)
 	if errors.Is(err, sql.ErrNoRows) {
 		return run, nil
 	}
-	return run, err
+	if err != nil {
+		return run, err
+	}
+	if rawState != "" {
+		parsed, err := ParseState(rawState)
+		if err != nil {
+			return run, err
+		}
+		run.state = parsed
+	}
+	return run, nil
 }
 
 func openExistingState(ctx context.Context, gitDir string) (stateDB, bool, error) {
