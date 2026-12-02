@@ -13,11 +13,11 @@ import (
 	"github.com/nnutter/tillit/internal/repository"
 )
 
-// State describes whether the worktree daemon is running and whether its
-// binary matches the current executable.
+// State describes the worktree daemon and whether Git is rebasing the worktree.
 type State struct {
 	Running      bool
 	NeedsRestart bool
+	Rebasing     bool
 }
 
 var currentBinaryFingerprint = sync.OnceValue(func() string {
@@ -87,25 +87,23 @@ func removeDaemonVersion(gitDir string) {
 	_ = os.Remove(versionFilePath(gitDir))
 }
 
-// Status reports whether a daemon holds the worktree lock and whether it is
-// running an out-of-sync binary.
+// Status reports the daemon state and whether a rebase prevents scheduling.
 func Status(repoPath string) (State, error) {
-	running, err := Running(repoPath)
+	repo, gitDir, err := repository.Open(repoPath)
 	if err != nil {
 		return State{}, err
 	}
-	if !running {
-		return State{}, nil
-	}
-	repo, gitDir, err := repository.Open(repoPath)
-	if err != nil {
-		return State{Running: true}, err
-	}
 	_ = repo.Close()
-	return State{
-		Running:      true,
-		NeedsRestart: daemonVersionOutOfSync(gitDir),
-	}, nil
+	running, err := worktreeLocked(gitDir)
+	if err != nil {
+		return State{}, err
+	}
+	state := State{Running: running}
+	if running {
+		state.NeedsRestart = daemonVersionOutOfSync(gitDir)
+	}
+	state.Rebasing, err = rebaseInProgress(gitDir)
+	return state, err
 }
 
 func daemonVersionOutOfSync(gitDir string) bool {

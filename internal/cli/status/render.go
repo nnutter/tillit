@@ -15,8 +15,17 @@ import (
 	"github.com/nnutter/tillit/internal/verifier"
 )
 
+const (
+	autoPaused   = "auto-paused"
+	rebaseReason = "Git rebase in progress"
+)
+
 // renderStatic writes the non-interactive status view.
 func renderStatic(w io.Writer, branch validator.BranchResult, verification verifier.BranchResult, daemonState daemon.State, triggers string, theme ui.Theme) error {
+	if daemonState.Rebasing {
+		_, err := fmt.Fprintln(w, statusTitle(daemonState, false, theme))
+		return err
+	}
 	if theme.ColorEnabled {
 		return renderColor(w, branch, verification, daemonState, triggers, theme)
 	}
@@ -24,10 +33,25 @@ func renderStatic(w io.Writer, branch validator.BranchResult, verification verif
 }
 
 func statusTitle(daemonState daemon.State, paused bool, theme ui.Theme) string {
+	title := theme.Title.Render("Tillit") + " "
 	if paused {
-		return theme.Title.Render("Tillit") + " " + theme.DaemonPausedBadge()
+		return title + theme.DaemonPausedBadge("paused")
 	}
-	return theme.Title.Render("Tillit") + " " + theme.DaemonBadge(daemonState.Running, daemonState.NeedsRestart)
+	if daemonState.Rebasing {
+		return title + rebasingBadge(daemonState, theme)
+	}
+	return title + theme.DaemonBadge(daemonState.Running, daemonState.NeedsRestart)
+}
+
+func rebasingBadge(state daemon.State, theme ui.Theme) string {
+	if !state.Running {
+		return theme.DaemonBadge(false, false) + " (" + rebaseReason + ")"
+	}
+	badge := theme.DaemonPausedBadge(autoPaused + " (" + rebaseReason + ")")
+	if state.NeedsRestart {
+		badge += " " + theme.DaemonNeedsRestart.Render("(needs restart)")
+	}
+	return badge
 }
 
 func triggersLabel(triggers string) string {
@@ -232,12 +256,6 @@ type statusVerification struct {
 }
 
 func renderJSON(w io.Writer, branch validator.BranchResult, verification verifier.BranchResult, daemonState daemon.State) error {
-	daemonLabel := "stopped"
-	needsRestart := false
-	if daemonState.Running {
-		daemonLabel = "running"
-		needsRestart = daemonState.NeedsRestart
-	}
 	passed, failed, pending, running, errCount := countValidation(branch.Outcomes)
 	verified, rejected, bypassed, vpending, verr := countVerification(verification.Outcomes)
 
@@ -266,8 +284,8 @@ func renderJSON(w io.Writer, branch validator.BranchResult, verification verifie
 
 	rep := statusReport{
 		Version:            1,
-		Daemon:             daemonLabel,
-		DaemonNeedsRestart: needsRestart,
+		Daemon:             daemonStatusLabel(daemonState),
+		DaemonNeedsRestart: daemonState.NeedsRestart,
 		Branch:             branch.Snapshot.Branch,
 		Tip:                branch.Snapshot.Head,
 		Boundary:           branch.Snapshot.Base,
@@ -290,6 +308,16 @@ func renderJSON(w io.Writer, branch validator.BranchResult, verification verifie
 		Commits: commits,
 	}
 	return json.MarshalWrite(w, rep)
+}
+
+func daemonStatusLabel(state daemon.State) string {
+	if !state.Running {
+		return "stopped"
+	}
+	if state.Rebasing {
+		return autoPaused
+	}
+	return "running"
 }
 
 func jsonVerification(out verifier.BranchOutcome) statusVerification {

@@ -30,6 +30,10 @@ func Running(repoPath string) (bool, error) {
 		return false, err
 	}
 	_ = repo.Close()
+	return worktreeLocked(gitDir)
+}
+
+func worktreeLocked(gitDir string) (bool, error) {
 	path, err := worktreeLockPath(gitDir)
 	if err != nil {
 		return false, err

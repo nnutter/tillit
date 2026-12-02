@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/creack/pty"
 	"github.com/stretchr/testify/require"
 
 	"github.com/nnutter/gittest"
@@ -239,23 +241,28 @@ func TestStatusInProcessDaemonStopsChildOnSIGTERM(t *testing.T) {
 	out, err := commit.CombinedOutput()
 	require.NoError(t, err, "%s", out)
 
-	inR, inW, err := os.Pipe()
-	require.NoError(t, err)
-	defer func() { _ = inR.Close(); _ = inW.Close() }()
-
 	statusCmd := exec.CommandContext(t.Context(), bin, "status", "--interactive")
 	statusCmd.Dir = repo
 	statusCmd.Env = env
-	statusCmd.Stdin = inR
-	require.NoError(t, statusCmd.Start())
-	t.Cleanup(func() { _ = statusCmd.Process.Kill() })
+	// The interactive TUI requires a pty: without one, Bubble Tea cannot
+	// start, the in-process daemon is closed immediately, and the
+	// validation child never runs.
+	ptyFile, err := pty.StartWithSize(statusCmd, &pty.Winsize{Rows: 40, Cols: 120})
+	require.NoError(t, err)
+	go func() { _, _ = io.Copy(io.Discard, ptyFile) }()
+	t.Cleanup(func() {
+		_ = ptyFile.Close()
+		_ = statusCmd.Process.Kill()
+	})
 	done := make(chan error, 1)
 	go func() { done <- statusCmd.Wait() }()
 
+	// The base commit's validation takes several seconds before the stubborn
+	// validation command runs, so the marker only appears after ~10 seconds.
 	require.Eventually(t, func() bool {
 		_, err := os.Stat(marker)
 		return err == nil
-	}, 10*time.Second, 20*time.Millisecond)
+	}, 30*time.Second, 20*time.Millisecond)
 
 	running, err := daemon.Running(repo)
 	require.NoError(t, err)

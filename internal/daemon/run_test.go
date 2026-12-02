@@ -54,7 +54,18 @@ func TestRunValidatesBranchAtStartupAndOnPoll(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	_, err = os.Stat(log)
 	require.ErrorIs(t, err, os.ErrNotExist)
+
+	// Git can create the rebase state before detaching HEAD. Keep HEAD attached
+	// here so a detached-HEAD error cannot mask a missing scheduling guard.
+	rebaseDir := filepath.Join(dir, ".git", "rebase-apply")
+	require.NoError(t, os.Mkdir(rebaseDir, 0o755))
 	repository.ReleaseWriter(lock)
+	require.Never(t, func() bool {
+		_, err := os.Stat(log)
+		return err == nil
+	}, 600*time.Millisecond, 50*time.Millisecond)
+	require.NoError(t, os.Remove(rebaseDir))
+
 	require.Eventually(t, func() bool {
 		data, _ := os.ReadFile(log)
 		return strings.Count(string(data), "run\n") == 1
