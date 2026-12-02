@@ -5,60 +5,25 @@ import (
 	"database/sql"
 	json "encoding/json/v2"
 	"errors"
-	"net/url"
-	"os"
-	"path/filepath"
 	"slices"
 	"time"
 
 	"github.com/nnutter/commitstack"
 
-	_ "modernc.org/sqlite"
-
 	"github.com/nnutter/tillit/internal/config"
+	"github.com/nnutter/tillit/internal/statedb"
 )
 
-type statedb struct {
+type stateDB struct {
 	*sql.DB
 }
 
-func openState(ctx context.Context, gitDir string) (statedb, error) {
-	dir := filepath.Join(gitDir, "tillit")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return statedb{}, err
-	}
-	path := filepath.Join(dir, "state.db")
-	if err := privateStateFile(path); err != nil {
-		return statedb{}, err
-	}
-	u := url.URL{Scheme: "file", Path: path, RawQuery: "_pragma=busy_timeout(5000)&_txlock=immediate"}
-	db, err := sql.Open("sqlite", u.String())
+func openState(ctx context.Context, gitDir string) (stateDB, error) {
+	db, err := statedb.Open(ctx, gitDir)
 	if err != nil {
-		return statedb{}, err
+		return stateDB{}, err
 	}
-	if err := db.PingContext(ctx); err != nil {
-		_ = db.Close()
-		return statedb{}, err
-	}
-	return statedb{DB: db}, nil
-}
-
-// Validation output can contain secrets. Restrict existing Tillit databases
-// as well as newly created ones before writing evidence.
-func privateStateFile(path string) error {
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
-	if err != nil {
-		return err
-	}
-	if info.Mode().Perm() == 0o600 {
-		return nil
-	}
-	return file.Chmod(0o600)
+	return stateDB{DB: db}, nil
 }
 
 func ensureBranchValidation(ctx context.Context, db *sql.DB) error {
@@ -253,28 +218,15 @@ func scanValidationRun(row *sql.Row) (validationRun, error) {
 	return run, err
 }
 
-func openExistingState(ctx context.Context, gitDir string) (statedb, bool, error) {
-	path := filepath.Join(gitDir, "tillit", "state.db")
-	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		return statedb{}, false, nil
-	} else if err != nil {
-		return statedb{}, false, err
-	}
-	db, err := openState(ctx, gitDir)
+func openExistingState(ctx context.Context, gitDir string) (stateDB, bool, error) {
+	db, ok, err := statedb.OpenExisting(ctx, gitDir, "branch_validation")
 	if err != nil {
-		return statedb{}, false, err
+		return stateDB{}, false, err
 	}
-	var exists int
-	err = db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='branch_validation'`).Scan(&exists)
-	if err != nil {
-		_ = db.Close()
-		return statedb{}, false, err
+	if !ok {
+		return stateDB{}, false, nil
 	}
-	if exists == 0 {
-		_ = db.Close()
-		return statedb{}, false, nil
-	}
-	return db, true, nil
+	return stateDB{DB: db}, true, nil
 }
 
 func requestValidationRetry(ctx context.Context, db *sql.DB, stack commitstack.Stack, key string) (bool, error) {

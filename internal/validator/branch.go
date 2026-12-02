@@ -121,34 +121,34 @@ func resetStackValidation(ctx context.Context, repo repoType, gitDir string, sta
 	return requestValidationRetry(ctx, db.DB, stack, validation.commandKey)
 }
 
-func openValidation(ctx context.Context, repoPath string) (commitstack.Snapshot, repoType, string, string, statedb, error) {
+func openValidation(ctx context.Context, repoPath string) (commitstack.Snapshot, repoType, string, string, stateDB, error) {
 	snapshot, err := repository.SnapshotStacks(ctx, repoPath)
 	if err != nil {
-		return snapshot, nil, "", "", statedb{}, err
+		return snapshot, nil, "", "", stateDB{}, err
 	}
 	repo, gitDir, err := repository.Open(repoPath)
 	if err != nil {
-		return snapshot, nil, "", "", statedb{}, err
+		return snapshot, nil, "", "", stateDB{}, err
 	}
 	dest, err := repository.CheckoutDir(gitDir)
 	if err != nil {
 		_ = repo.Close()
-		return snapshot, nil, "", "", statedb{}, err
+		return snapshot, nil, "", "", stateDB{}, err
 	}
 	db, err := openState(ctx, gitDir)
 	if err != nil {
 		_ = repo.Close()
-		return snapshot, nil, "", "", statedb{}, err
+		return snapshot, nil, "", "", stateDB{}, err
 	}
 	if err := ensureBranchValidation(ctx, db.DB); err != nil {
 		_ = repo.Close()
 		_ = db.Close()
-		return snapshot, nil, "", "", statedb{}, err
+		return snapshot, nil, "", "", stateDB{}, err
 	}
 	return snapshot, repo, gitDir, dest, db, nil
 }
 
-func validateSnapshot(ctx context.Context, snapshot commitstack.Snapshot, repo repoType, gitDir, dest string, db statedb) (BranchResult, error) {
+func validateSnapshot(ctx context.Context, snapshot commitstack.Snapshot, repo repoType, gitDir, dest string, db stateDB) (BranchResult, error) {
 	result := BranchResult{Snapshot: snapshot}
 	baseRef := githubBaseRef(snapshot.Target)
 	for i, stack := range snapshot.Stacks {
@@ -181,7 +181,7 @@ func fillRemainingPending(snapshot commitstack.Snapshot, index int, result *Bran
 	}
 }
 
-func validateStack(ctx context.Context, db statedb, repo repoType, gitDir, dest, baseRef string, stack commitstack.Stack, isBase bool) (BranchOutcome, bool, error) {
+func validateStack(ctx context.Context, db stateDB, repo repoType, gitDir, dest, baseRef string, stack commitstack.Stack, isBase bool) (BranchOutcome, bool, error) {
 	validation, err := lookupStackValidation(ctx, validationStore{db: db.DB, hasIdentities: true}, repo, gitDir, stack, isBase)
 	outcome := validation.outcome
 	if err != nil {
@@ -215,7 +215,7 @@ func validateStack(ctx context.Context, db statedb, repo repoType, gitDir, dest,
 	return finished, false, err
 }
 
-func finishBranchValidation(ctx context.Context, db statedb, gitDir, dest, key, baseRef string, stack commitstack.Stack, outcome BranchOutcome) (BranchOutcome, error) {
+func finishBranchValidation(ctx context.Context, db stateDB, gitDir, dest, key, baseRef string, stack commitstack.Stack, outcome BranchOutcome) (BranchOutcome, error) {
 	if err := recordBranchOutcome(ctx, db.DB, key, stack, outcome); err != nil {
 		return outcome, fmt.Errorf("record branch validation: %w", err)
 	}
@@ -232,7 +232,7 @@ func finishBranchValidation(ctx context.Context, db statedb, gitDir, dest, key, 
 	return outcome, nil
 }
 
-func recordReproductions(ctx context.Context, db statedb, gitDir, dest, key, baseRef string, stack commitstack.Stack, outcome BranchOutcome) error {
+func recordReproductions(ctx context.Context, db stateDB, gitDir, dest, key, baseRef string, stack commitstack.Stack, outcome BranchOutcome) error {
 	if outcome.Evidence == nil {
 		return nil
 	}

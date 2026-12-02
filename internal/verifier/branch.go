@@ -6,17 +6,13 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
-	"net/url"
-	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
-
-	_ "modernc.org/sqlite"
 
 	"github.com/nnutter/commitstack"
 
 	"github.com/nnutter/tillit/internal/repository"
+	"github.com/nnutter/tillit/internal/statedb"
 )
 
 // BranchOutcome is one independent static verification result. A nil Result
@@ -75,15 +71,12 @@ func resetStackVerification(ctx context.Context, repoPath string, stack commitst
 		return false, err
 	}
 	defer func() { _ = repo.Close() }()
-	path := filepath.Join(gitDir, "tillit", "state.db")
-	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	} else if err != nil {
-		return false, fmt.Errorf("stat verification state: %w", err)
-	}
-	db, err := openVerificationState(ctx, path, true)
+	db, ok, err := statedb.OpenExisting(ctx, gitDir, "semantic_verification_by_patch")
 	if err != nil {
 		return false, err
+	}
+	if !ok {
+		return false, nil
 	}
 	defer func() { _ = db.Close() }()
 	res, err := db.ExecContext(ctx, `
@@ -107,7 +100,7 @@ func branch(ctx context.Context, repoPath string, verify bool) (BranchResult, er
 		return BranchResult{}, err
 	}
 	defer func() { _ = repo.Close() }()
-	db, err := openVerificationState(ctx, filepath.Join(gitDir, "tillit", "state.db"), verify)
+	db, err := openVerificationState(ctx, gitDir, verify)
 	if err != nil {
 		return BranchResult{}, err
 	}
@@ -128,16 +121,14 @@ func branch(ctx context.Context, repoPath string, verify bool) (BranchResult, er
 	return result, nil
 }
 
-func openVerificationState(ctx context.Context, path string, write bool) (*sql.DB, error) {
+func openVerificationState(ctx context.Context, gitDir string, write bool) (*sql.DB, error) {
 	if !write {
-		return openVerificationReport(ctx, path)
+		db, _, err := statedb.OpenReadOnly(ctx, gitDir, "semantic_verification_by_patch")
+		return db, err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, fmt.Errorf("create state directory: %w", err)
-	}
-	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: path, RawQuery: "_pragma=busy_timeout(5000)"}).String())
+	db, err := statedb.Open(ctx, gitDir)
 	if err != nil {
-		return nil, fmt.Errorf("open verification state: %w", err)
+		return nil, err
 	}
 	// The former tip-only table contains no proof inputs. Leave it intact and
 	// populate the new cache as stacks are verified.
@@ -150,32 +141,6 @@ func openVerificationState(ctx context.Context, path string, write bool) (*sql.D
 	if err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("create verification state: %w", err)
-	}
-	return db, nil
-}
-
-func openVerificationReport(ctx context.Context, path string) (*sql.DB, error) {
-	_, err := os.Stat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("stat verification state: %w", err)
-	}
-	u := &url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&_pragma=busy_timeout(5000)"}
-	db, err := sql.Open("sqlite", u.String())
-	if err != nil {
-		return nil, fmt.Errorf("open verification state: %w", err)
-	}
-	var exists int
-	err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='semantic_verification_by_patch')`).Scan(&exists)
-	if err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("read verification schema: %w", err)
-	}
-	if exists == 0 {
-		_ = db.Close()
-		return nil, nil
 	}
 	return db, nil
 }
