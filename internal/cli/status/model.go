@@ -11,7 +11,6 @@ import (
 	"charm.land/bubbles/v2/table"
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	"github.com/nnutter/commitstack"
 
 	"github.com/nnutter/tillit/internal/daemon"
@@ -272,18 +271,13 @@ func (m model) renderDetail() string {
 	inner := strings.Builder{}
 	inner.WriteString(m.theme.DetailTitle.Render(title))
 	inner.WriteString("\n")
-	if m.detailLoading {
-		inner.WriteString(m.detailViewport.View())
-	} else {
-		inner.WriteString(m.detailViewport.View())
-	}
+	inner.WriteString(m.detailViewport.View())
 	inner.WriteString("\n")
 	inner.WriteString(m.theme.DetailFooter.Render(detailFooter(m.theme.ColorEnabled)))
 
 	body := inner.String()
 	if m.theme.ColorEnabled {
 		body = m.theme.DetailBorder.Render(body)
-		// Also render with a faint background dim via lipgloss?
 	}
 	return body
 }
@@ -394,19 +388,6 @@ func NewModelWithRepo(branch validator.BranchResult, verification verifier.Branc
 	return m
 }
 
-func detailViewportKeyMap() viewport.KeyMap {
-	km := viewport.DefaultKeyMap()
-	km.PageUp = key.NewBinding(
-		key.WithKeys("ctrl+b", "b", "pgup"),
-		key.WithHelp("^b/b/pgup", "page up"),
-	)
-	km.PageDown = key.NewBinding(
-		key.WithKeys("ctrl+f", "f", "pgdown"),
-		key.WithHelp("^f/f/pgdn", "page down"),
-	)
-	return km
-}
-
 func fetchStatusMsg(ctx context.Context, repo string) refreshMsg {
 	daemonState, branch, verification, err := collectStatus(ctx, repo)
 	if err != nil {
@@ -452,196 +433,6 @@ func resetStackMsg(ctx context.Context, repo, hash string, stack commitstack.Sta
 		return retryMsg{hash: hash, err: verErr}
 	}
 	return retryMsg{hash: hash, resetValidation: resetVal, resetVerification: resetVer}
-}
-
-func isNonEmpty(s string) bool { return s != "" }
-func hasFailureTitle(f validator.Failure) bool {
-	return isNonEmpty(f.Kind) || isNonEmpty(f.Package) || isNonEmpty(f.Test)
-}
-
-func formatFeedbackHeader(outcome validator.BranchOutcome, theme ui.Theme) string {
-	var b strings.Builder
-	header := fmt.Sprintf("Commit %s  %s", ui.ShortHash(outcome.Hash), outcome.Subject)
-	if outcome.Base {
-		header += " (base)"
-	}
-	b.WriteString(theme.DetailTitle.Render(header))
-	if outcome.Reused() {
-		fmt.Fprintf(&b, "\nTested tip %s", outcome.TestedTip)
-	}
-	b.WriteString("\n")
-	b.WriteString(theme.Subtitle.Render(fmt.Sprintf("hash %s  validation: %s", outcome.Hash, outcome.State)))
-	b.WriteString("\n")
-	if hasError(outcome.Error) {
-		b.WriteString(outcome.Error)
-		b.WriteString("\n")
-	}
-	if isFailedBaseOutcome(outcome) {
-		b.WriteString("Upstream base commit failed and cannot be amended; create a fix commit first in Git history instead.\n")
-	}
-	return b.String()
-}
-
-func isFailedBaseOutcome(outcome validator.BranchOutcome) bool {
-	if !outcome.Base {
-		return false
-	}
-	_, ok := outcome.State.(validator.StateFailed)
-	return ok
-}
-
-func formatFeedbackBody(ev *validator.Evidence) string {
-	var b strings.Builder
-	b.WriteString("\n")
-	b.WriteString(fmt.Sprintf("  Command: %q\n", ev.Command))
-	if len(ev.Failures) == 0 {
-		b.WriteString(strings.TrimRight(ev.Output, "\n"))
-		b.WriteString("\n")
-	}
-	for _, f := range ev.Failures {
-		if hasFailureTitle(f) {
-			b.WriteString(fmt.Sprintf(" %s %s %s\n", f.Kind, f.Package, f.Test))
-		}
-		if isNonEmpty(f.Output) {
-			b.WriteString(strings.TrimRight(f.Output, "\n"))
-			b.WriteString("\n")
-		}
-		if f.OutputTruncated {
-			b.WriteString("    Failure output truncated\n")
-		}
-		for _, r := range f.Reproductions {
-			b.WriteString(fmt.Sprintf("    Rerun (%s): %q\n", r.State, r.Command))
-		}
-	}
-	if ev.OutputTruncated {
-		b.WriteString("  Command transcript truncated\n")
-	}
-	return b.String()
-}
-
-func formatFeedback(outcome validator.BranchOutcome, theme ui.Theme) string {
-	var b strings.Builder
-	b.WriteString(formatFeedbackHeader(outcome, theme))
-	if outcome.Evidence == nil {
-		b.WriteString("\n")
-		b.WriteString("No feedback recorded for this commit.\n")
-		b.WriteString("It is either pending/running (daemon still validating)\nor has passed without evidence (check `tillit feedback --json`).\n")
-		return b.String()
-	}
-	b.WriteString(formatFeedbackBody(outcome.Evidence))
-	return b.String()
-}
-
-func tableStyles(theme ui.Theme) table.Styles {
-	// Derive from theme; fall back to defaults when plain.
-	if !theme.ColorEnabled {
-		return table.DefaultStyles()
-	}
-	return table.Styles{
-		Header:   theme.TableHeader,
-		Cell:     theme.TableCell,
-		Selected: theme.TableSelected,
-	}
-}
-
-const (
-	defaultTableWidth = 80
-	minSubjectWidth   = 14
-	fixedColumnsWidth = 57 // Include two padding cells per column, including Subject.
-)
-
-func buildTableData(branch validator.BranchResult, verification verifier.BranchResult, theme ui.Theme, cursor, tableWidth int) ([]table.Column, []table.Row) {
-	ids := stackIDs(branch.Snapshot.Stacks)
-	fixups := stackFixups(branch.Snapshot.Stacks)
-	idWidth := 7
-	for tip, id := range ids {
-		idWidth = max(idWidth, tableIDWidth(id, fixups[tip]))
-	}
-	subjectWidth := max(minSubjectWidth, tableWidth-fixedColumnsWidth-idWidth)
-	cols := []table.Column{
-		{Title: "", Width: 1},
-		{Title: "ID", Width: idWidth},
-		{Title: "Validation", Width: 10},
-		{Title: "Verification", Width: 12},
-		{Title: "Change", Width: 6},
-		{Title: "Code", Width: 5},
-		{Title: "Commits", Width: 7},
-		{Title: "Subject", Width: subjectWidth},
-	}
-
-	return cols, buildTableRows(branch, verification, theme, cursor, subjectWidth, ids, fixups)
-}
-
-func buildTableRows(branch validator.BranchResult, verification verifier.BranchResult, theme ui.Theme, cursor, subjectWidth int, ids map[string]string, fixups map[string]int) []table.Row {
-	byHash := make(map[string]verifier.BranchOutcome, len(verification.Outcomes))
-	for _, out := range verification.Outcomes {
-		byHash[out.Hash] = out
-	}
-
-	var rows []table.Row
-	for i, item := range branch.Outcomes {
-		indicator := " "
-		if i == cursor {
-			indicator = theme.SymSelected
-		}
-		id := formatTableID(idForTip(ids, item.Hash), fixups[item.Hash], theme)
-		val := theme.ValidationBadge(item.State.String())
-		vOut := byHash[item.Hash]
-		verif := verificationBadge(vOut, theme)
-		change, code, commits := item.Identities.Change, item.Identities.Code, item.Identities.Commits
-		if item.Base {
-			badge := theme.BaseBadge()
-			change, code, commits = badge, badge, badge
-		}
-		subject := truncateSubject(item.Subject, subjectWidth)
-
-		rows = append(rows, table.Row{indicator, id, val, verif, change, code, commits, subject})
-	}
-	if len(rows) == 0 {
-		rows = []table.Row{{" ", "", "", "", "", "", "", "No commits selected for this branch"}}
-	}
-	return rows
-}
-
-func verificationBadge(out verifier.BranchOutcome, theme ui.Theme) string {
-	if out.Error != "" {
-		return theme.VerificationBadge("error")
-	}
-	if out.Result == nil {
-		return theme.VerificationBadge("pending")
-	}
-	return theme.VerificationBadge(string(out.Result.Status))
-}
-
-func truncateSubject(s string, max int) string {
-	if len(s) <= max {
-		return s
-	}
-	if max <= 3 {
-		return s[:max]
-	}
-	return s[:max-3] + "..."
-}
-
-func overlayWith(base, overlay string, width, height int) string {
-	// Use lipgloss.Place to center overlay over base when we have dimensions.
-	if !shouldOverlay(width, height) {
-		return overlay
-	}
-	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, overlay,
-		lipgloss.WithWhitespaceChars(" "),
-		lipgloss.WithWhitespaceStyle(lipgloss.NewStyle()),
-	)
-}
-
-func detailFooter(colorEnabled bool) string {
-	sep := "  "
-	footer := "gg/G top/bottom  ^b/^f page  up/down scroll  esc to close"
-	if colorEnabled {
-		sep = "  •  "
-		footer = "gg/G top/bottom  •  ^b/^f page  •  ↑/↓ scroll  •  esc to close"
-	}
-	return "r retry" + sep + footer
 }
 
 func updateRefreshMsg(m *model, msg refreshMsg) (tea.Model, tea.Cmd) {
@@ -879,14 +670,11 @@ func openDetail(m *model) (tea.Model, tea.Cmd) {
 		m.detailViewport.SetWidth(max(40, m.width-10))
 		m.detailViewport.SetHeight(max(8, m.height-8))
 	}
-	return *m, tea.Batch(
-		func() tea.Msg {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			return fetchFeedbackMsg(ctx, m.repo, m.detailHash)
-		},
-		nil,
-	)
+	return *m, func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return fetchFeedbackMsg(ctx, m.repo, m.detailHash)
+	}
 }
 
 func retrySelected(m *model) (tea.Model, tea.Cmd) {
@@ -936,121 +724,20 @@ func retryOutcome(m *model, outcome validator.BranchOutcome) (tea.Model, tea.Cmd
 	}
 }
 
-func isColorDisabled(t ui.Theme) bool { return !t.ColorEnabled }
-func hasError(s string) bool          { return s != "" }
-func isPositive(n int) bool           { return n > 0 }
 func isDetailHashNonEmpty(m *model) bool {
-	return m != nil && isNonEmpty(m.detailHash)
+	if m == nil {
+		return false
+	}
+	return m.detailHash != ""
 }
 
 func isShowingDetail(m *model) bool {
 	return m.showDetail && isDetailHashNonEmpty(m)
 }
-func isNonNegative(n int) bool { return n >= 0 }
-func isLessThan(a, b int) bool { return a < b }
+
 func isCursorValid(cursor, length int) bool {
-	return isNonNegative(cursor) && isLessThan(cursor, length)
-}
-
-func shouldOverlay(width, height int) bool {
-	return isPositive(width) && isPositive(height)
-}
-
-func countValidation(outcomes []validator.BranchOutcome) (passed, failed, pending, running, errCount int) {
-	for _, o := range outcomes {
-		switch o.State.(type) {
-		case validator.StatePassed:
-			passed++
-		case validator.StateFailed:
-			failed++
-		case validator.StateError:
-			errCount++
-		case validator.StateRunning:
-			running++
-		case validator.StatePending, validator.StateRetry, nil:
-			pending++
-		}
+	if cursor < 0 {
+		return false
 	}
-	return
+	return cursor < length
 }
-
-func countVerification(outcomes []verifier.BranchOutcome) (verified, rejected, bypassed, vpending, verr int) {
-	for _, o := range outcomes {
-		if o.Error != "" {
-			verr++
-			continue
-		}
-		if o.Result == nil {
-			vpending++
-			continue
-		}
-		switch o.Result.Status {
-		case verifier.Verified:
-			verified++
-		case verifier.Rejected:
-			rejected++
-		case verifier.Bypassed:
-			bypassed++
-		default:
-			vpending++
-		}
-	}
-	return
-}
-
-func buildSummary(branch validator.BranchResult, verification verifier.BranchResult, theme ui.Theme) string {
-	passed, failed, pending, running, errCount := countValidation(branch.Outcomes)
-	verified, rejected, bypassed, vpending, verr := countVerification(verification.Outcomes)
-
-	if isColorDisabled(theme) {
-		return fmt.Sprintf("Validation:   %d passed, %d failed, %d pending, %d running, %d error\nVerification: %d verified, %d rejected, %d bypassed, %d pending, %d error",
-			passed, failed, pending, running, errCount,
-			verified, rejected, bypassed, vpending, verr)
-	}
-	return buildColoredSummary(passed, failed, pending, running, errCount, verified, rejected, bypassed, vpending, verr, theme)
-}
-
-func buildColoredSummary(passed, failed, pending, running, errCount, verified, rejected, bypassed, vpending, verr int, theme ui.Theme) string {
-	label := theme.SummaryLabel
-
-	validParts := lipgloss.JoinHorizontal(lipgloss.Left,
-		label.Render("Validation:   "),
-		theme.ValidationPassed.Render(fmt.Sprintf("%d passed", passed)), ", ",
-		theme.ValidationFailed.Render(fmt.Sprintf("%d failed", failed)), ", ",
-		label.Render(fmt.Sprintf("%d pending", pending)),
-		", ", theme.ValidationRunning.Render(fmt.Sprintf("%d running", running)),
-	)
-	if isPositive(errCount) {
-		validParts = lipgloss.JoinHorizontal(lipgloss.Left,
-			validParts, ", ", theme.ValidationError.Render(fmt.Sprintf("%d error", errCount)),
-		)
-	}
-	verifParts := lipgloss.JoinHorizontal(lipgloss.Left,
-		label.Render("Verification: "),
-		theme.VerificationVerified.Render(fmt.Sprintf("%d verified", verified)), ", ",
-		theme.VerificationRejected.Render(fmt.Sprintf("%d rejected", rejected)), ", ",
-		theme.VerificationBypassed.Render(fmt.Sprintf("%d bypassed", bypassed)),
-	)
-	verifParts = appendPendingVerif(verifParts, vpending, verr, theme, label)
-	return validParts + "\n" + verifParts
-}
-
-func appendPendingVerif(parts string, vpending, verr int, theme ui.Theme, label lipgloss.Style) string {
-	if isPositive(vpending) || isPositive(verr) {
-		parts = lipgloss.JoinHorizontal(lipgloss.Left,
-			parts, ", ", label.Render(fmt.Sprintf("%d pending", vpending)),
-		)
-		if isPositive(verr) {
-			parts = lipgloss.JoinHorizontal(lipgloss.Left,
-				parts, ", ", theme.VerificationError.Render(fmt.Sprintf("%d error", verr)),
-			)
-		}
-	}
-	return parts
-}
-
-// Ensure imports used.
-var (
-	_ = validator.BranchResult{}
-	_ = verifier.BranchResult{}
-)

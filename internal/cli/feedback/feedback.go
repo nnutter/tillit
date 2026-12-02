@@ -24,7 +24,8 @@ func New() *cobra.Command {
 	return cmd
 }
 
-const baseFailureNote = "Upstream base commit failed and cannot be amended; create a fix commit first in Git history instead."
+// BaseFailureNote explains how to address a failure on the upstream base commit.
+const BaseFailureNote = "Upstream base commit failed and cannot be amended; create a fix commit first in Git history instead."
 
 type report struct {
 	Version  int            `json:"version"`
@@ -79,7 +80,7 @@ func baseOutcomeNote(outcome validator.BranchOutcome) string {
 	if _, ok := outcome.State.(validator.StateFailed); !ok {
 		return ""
 	}
-	return baseFailureNote
+	return BaseFailureNote
 }
 
 func printReport(w io.Writer, report report) error {
@@ -95,7 +96,7 @@ func printReport(w io.Writer, report report) error {
 			_, _ = fmt.Fprintf(&text, "  Tested tip %s\n", commit.TestedTip)
 		}
 		if commit.Evidence != nil {
-			printEvidence(&text, commit.Evidence)
+			FormatEvidence(&text, commit.Evidence)
 		}
 	}
 	_, err := io.WriteString(w, text.String())
@@ -113,14 +114,20 @@ func printCommitHeader(text *strings.Builder, commit commitReport) {
 	}
 }
 
-func printEvidence(w *strings.Builder, evidence *validator.Evidence) {
+// FormatEvidence appends a plain-text representation of validation evidence
+// to w, including per-failure output and isolated reproduction reruns.
+func FormatEvidence(w *strings.Builder, evidence *validator.Evidence) {
 	_, _ = fmt.Fprintf(w, "  Command: %q\n", evidence.Command)
 	if len(evidence.Failures) == 0 {
 		_, _ = fmt.Fprintln(w, strings.TrimRight(evidence.Output, "\n"))
 	}
 	for _, failure := range evidence.Failures {
-		_, _ = fmt.Fprintln(w, " ", failure.Kind, failure.Package, failure.Test)
-		_, _ = fmt.Fprintln(w, strings.TrimRight(failure.Output, "\n"))
+		if hasFailureTitle(failure) {
+			_, _ = fmt.Fprintf(w, " %s %s %s\n", failure.Kind, failure.Package, failure.Test)
+		}
+		if failure.Output != "" {
+			_, _ = fmt.Fprintln(w, strings.TrimRight(failure.Output, "\n"))
+		}
 		if failure.OutputTruncated {
 			_, _ = fmt.Fprintln(w, "    Failure output truncated")
 		}
@@ -129,6 +136,12 @@ func printEvidence(w *strings.Builder, evidence *validator.Evidence) {
 	if evidence.OutputTruncated {
 		_, _ = fmt.Fprintln(w, "  Command transcript truncated")
 	}
+}
+
+func isNonEmpty(s string) bool { return s != "" }
+
+func hasFailureTitle(f validator.Failure) bool {
+	return isNonEmpty(f.Kind) || isNonEmpty(f.Package) || isNonEmpty(f.Test)
 }
 
 func printReproductions(w *strings.Builder, runs []validator.Reproduction) {
