@@ -6,12 +6,9 @@ import (
 	"os"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/nnutter/tillit/internal/daemonlog"
-	"github.com/nnutter/tillit/internal/repository"
 	"github.com/nnutter/tillit/internal/validator"
-	"github.com/nnutter/tillit/internal/verifier"
 )
 
 // Controller owns an in-process daemon loop for a worktree.
@@ -86,46 +83,17 @@ func (c *Controller) TogglePause() bool {
 }
 
 func (c *Controller) poll(ctx context.Context) {
-	timer := time.NewTimer(200 * time.Millisecond)
-	defer timer.Stop()
-	for {
-		if !c.paused.Load() {
-			c.runOnce(ctx)
-		}
-		timer.Reset(200 * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			return
-		case <-c.wake:
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
-		case <-timer.C:
-		}
-	}
+	pollLoop(ctx, c.wake, func() {
+		runWorktreeChecks(ctx, c.repoPath, c.gitDir, c.Paused, c.runValidation)
+	})
 }
 
-func (c *Controller) runOnce(ctx context.Context) {
-	if rebaseBlocksChecks(c.gitDir) {
-		return
-	}
-	lock, err := repository.AcquireWriter(c.repoPath)
-	if err != nil {
-		return
-	}
-	defer repository.ReleaseWriter(lock)
-	_, _ = verifier.VerifyBranch(ctx, c.repoPath)
-	if c.paused.Load() || rebaseBlocksChecks(c.gitDir) {
-		return
-	}
+func (c *Controller) runValidation(ctx context.Context, repoPath string) {
 	valCtx, valCancel := context.WithCancel(ctx)
 	c.mu.Lock()
 	c.valCancel = valCancel
 	c.mu.Unlock()
-	_, _ = validator.ValidateBranch(valCtx, c.repoPath)
+	_, _ = validator.ValidateBranch(valCtx, repoPath)
 	c.mu.Lock()
 	c.valCancel = nil
 	c.mu.Unlock()
