@@ -194,7 +194,7 @@ func exitError(name string, exit *exec.ExitError) error {
 }
 
 func commandEnv() []string {
-	return stripGitEnv(os.Environ())
+	return repository.CleanEnv()
 }
 
 func validationCommandEnv(gh githubEnv) []string {
@@ -241,31 +241,6 @@ func isOverriddenGitHubEnv(key string, gh githubEnv) bool {
 		return gh.baseRef != ""
 	case "GITHUB_REF":
 		return gh.ref != ""
-	default:
-		return false
-	}
-}
-
-func stripGitEnv(env []string) []string {
-	kept := make([]string, 0, len(env))
-	for _, entry := range env {
-		key, _, _ := strings.Cut(entry, "=")
-		if gitEnvKey(key) {
-			continue
-		}
-		kept = append(kept, entry)
-	}
-	return kept
-}
-
-func gitEnvKey(key string) bool {
-	switch key {
-	case "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR":
-		return true
-	case "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES":
-		return true
-	case "GIT_PREFIX", "GIT_EXEC_PATH", "GIT_SEQUENCE_EDITOR":
-		return true
 	default:
 		return false
 	}
