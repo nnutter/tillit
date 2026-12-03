@@ -9,6 +9,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	charmlog "charm.land/log/v2"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
@@ -183,7 +184,7 @@ func startInProcessDaemon(cmd *cobra.Command, repo string, state daemon.State) (
 		}
 		return nil, daemon.State{Running: true}
 	}
-	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "tillit status: start daemon: %v\n", err)
+	slog.WarnContext(cmd.Context(), "Failed to start in-process daemon", "err", err)
 	if updated, checkErr := daemon.Status(repo); checkErr == nil {
 		return nil, updated
 	}
@@ -204,7 +205,7 @@ func runInteractive(cmd *cobra.Command, repo string, branch validator.BranchResu
 	}
 	if ctrl != nil {
 		prevLogger := slog.Default()
-		slog.SetDefault(slog.New(slog.NewTextHandler(ctrl.LogWriter(), nil)))
+		slog.SetDefault(slog.New(charmlog.New(ctrl.LogWriter())))
 		defer slog.SetDefault(prevLogger)
 		defer ctrl.Close()
 	}
