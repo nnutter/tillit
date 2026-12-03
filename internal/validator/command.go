@@ -197,8 +197,23 @@ func commandEnv() []string {
 	return repository.CleanEnv()
 }
 
+const validationGoMaxProcs = "2"
+
 func validationCommandEnv(gh githubEnv) []string {
-	return applyGitHubEnv(commandEnv(), gh)
+	return setEnvVar(applyGitHubEnv(commandEnv(), gh), "GOMAXPROCS", validationGoMaxProcs)
+}
+
+//constable:pure
+func setEnvVar(env []string, key, value string) []string {
+	kept := make([]string, 0, len(env)+1)
+	for _, entry := range env {
+		entryKey, _, _ := strings.Cut(entry, "=")
+		if entryKey == key {
+			continue
+		}
+		kept = append(kept, entry)
+	}
+	return append(kept, key+"="+value)
 }
 
 //constable:pure

@@ -406,3 +406,26 @@ func TestValidateBranchContinuesPastFailedBaseAndSuppressesChangeIDWarning(t *te
 	require.Equal(t, validator.StatePassed{}, result.Outcomes[1].State)
 	require.Equal(t, "Change-Id is missing", result.Outcomes[1].Identities.Warning)
 }
+
+func TestValidateBranchSetsGoMaxProcs(t *testing.T) {
+	t.Setenv("GOMAXPROCS", "8")
+
+	dir := validationRepo(t)
+	logPath := filepath.Join(t.TempDir(), "gomaxprocs.log")
+	script := filepath.Join(t.TempDir(), "check")
+	writeFile(t, script, "#!/bin/sh\nprintf '%s\\n' \"$GOMAXPROCS\" >> \""+logPath+"\"\n")
+	data, err := json.Marshal(map[string]any{"validate": map[string]any{"command": []string{"sh", script}}})
+	require.NoError(t, err)
+	writeFile(t, filepath.Join(dir, ".git", "tillit", "config.json"), string(data))
+
+	writeFile(t, filepath.Join(dir, "file.txt"), "hello\n")
+	runGit(t, dir, "add", "file.txt")
+	runGit(t, dir, "commit", "-m", "check gomaxprocs")
+
+	result, err := validator.ValidateBranch(t.Context(), dir)
+	require.NoError(t, err)
+	require.Len(t, result.Outcomes, 2)
+	require.Equal(t, validator.StatePassed{}, result.Outcomes[0].State)
+	require.Equal(t, validator.StatePassed{}, result.Outcomes[1].State)
+	require.Equal(t, []string{"2", "2"}, logLines(t, logPath))
+}
