@@ -1,22 +1,19 @@
 package status
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
-	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
-	"github.com/nnutter/tillit/internal/config"
 	"github.com/nnutter/tillit/internal/daemon"
-	"github.com/nnutter/tillit/internal/repository"
+	statusdata "github.com/nnutter/tillit/internal/status"
 	"github.com/nnutter/tillit/internal/ui"
 	"github.com/nnutter/tillit/internal/validator"
 	"github.com/nnutter/tillit/internal/verifier"
@@ -66,10 +63,11 @@ func run(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 
-	daemonState, branch, verification, triggers, err := collectStatus(cmd.Context(), repo)
+	snap, err := statusdata.Collect(cmd.Context(), repo)
 	if err != nil {
 		return err
 	}
+	daemonState, branch, verification, triggers := snap.Daemon, snap.Branch, snap.Verification, snap.Triggers
 
 	if jsonFlag {
 		return renderJSON(cmd.OutOrStdout(), branch, verification, daemonState)
@@ -154,18 +152,6 @@ func validateFlags(interactive, simple, asJSON bool, interval time.Duration) err
 	return nil
 }
 
-func validationTriggersAt(gitDir string) string {
-	cfg, err := config.Load(gitDir)
-	if err != nil {
-		return ""
-	}
-	values := make([]string, 0, len(cfg.Triggers))
-	for _, trigger := range cfg.Triggers {
-		values = append(values, string(trigger))
-	}
-	return strings.Join(values, ", ")
-}
-
 func shouldUseInteractive(a, b bool) bool { return isTruthy(a) || isTruthy(b) }
 func isTruthy(b bool) bool                { return b }
 func shouldStartInProcess(running, noStart bool) bool {
@@ -173,31 +159,6 @@ func shouldStartInProcess(running, noStart bool) bool {
 		return false
 	}
 	return !noStart
-}
-
-func collectStatus(ctx context.Context, repo string) (daemon.State, validator.BranchResult, verifier.BranchResult, string, error) {
-	gitRepo, gitDir, err := repository.Open(repo)
-	if err != nil {
-		return daemon.State{}, validator.BranchResult{}, verifier.BranchResult{}, "", fmt.Errorf("report daemon: %w", err)
-	}
-	_ = gitRepo.Close()
-	daemonState, err := daemon.StatusAt(gitDir)
-	if err != nil {
-		return daemon.State{}, validator.BranchResult{}, verifier.BranchResult{}, "", fmt.Errorf("report daemon: %w", err)
-	}
-	if daemonState.Rebasing {
-		return daemonState, validator.BranchResult{}, verifier.BranchResult{}, "", nil
-	}
-	branch, err := validator.ReportBranch(ctx, repo)
-	if err != nil {
-		return daemonState, validator.BranchResult{}, verifier.BranchResult{}, "", err
-	}
-	normalizeValidationRunning(&branch, daemonState.Running)
-	verification, err := verifier.ReportSnapshot(ctx, repo, gitDir, branch.Snapshot)
-	if err != nil {
-		return daemonState, branch, verifier.BranchResult{}, "", fmt.Errorf("report verification: %w", err)
-	}
-	return daemonState, branch, verification, validationTriggersAt(gitDir), nil
 }
 
 func startInProcessDaemon(cmd *cobra.Command, repo string, state daemon.State) (*daemon.Controller, daemon.State) {
@@ -271,34 +232,8 @@ func runInteractive(cmd *cobra.Command, repo string, branch validator.BranchResu
 	if ctrl != nil {
 		return nil
 	}
-	return stopExternalDaemon(cmd, repo, finalModel.(model))
-}
-
-func stopExternalDaemon(cmd *cobra.Command, repo string, final model) error {
-	if !final.stopDaemon {
+	if !finalModel.(model).stopDaemon {
 		return nil
 	}
-	running, err := daemon.Running(repo)
-	if err != nil {
-		return fmt.Errorf("check daemon before stopping: %w", err)
-	}
-	if !running {
-		return nil
-	}
-	return daemon.Stop(cmd.Context(), repo, false)
-}
-
-// normalizeValidationRunning maps a stale "running" row to "pending" when
-// the daemon is not active. The daemon persists "running" while a validation
-// command executes; if it later stops before finishing (crash, SIGTERM), the
-// row would otherwise stay "running" forever.
-func normalizeValidationRunning(branch *validator.BranchResult, daemonRunning bool) {
-	if daemonRunning {
-		return
-	}
-	for i := range branch.Outcomes {
-		if _, ok := branch.Outcomes[i].State.(validator.StateRunning); ok {
-			branch.Outcomes[i].State = validator.StatePending{}
-		}
-	}
+	return statusdata.StopExternalDaemon(cmd.Context(), repo)
 }

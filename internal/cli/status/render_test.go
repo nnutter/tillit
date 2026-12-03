@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nnutter/tillit/internal/daemon"
+	statusdata "github.com/nnutter/tillit/internal/status"
 	"github.com/nnutter/tillit/internal/ui"
 	"github.com/nnutter/tillit/internal/validator"
 	"github.com/nnutter/tillit/internal/verifier"
@@ -83,10 +84,10 @@ func TestNormalizeValidationRunning(t *testing.T) {
 		},
 	}
 
-	normalizeValidationRunning(&branch, true)
+	statusdata.NormalizeValidationRunning(&branch, true)
 	assert.Equal(t, validator.StateRunning{}, branch.Outcomes[0].State)
 
-	normalizeValidationRunning(&branch, false)
+	statusdata.NormalizeValidationRunning(&branch, false)
 	assert.Equal(t, validator.StatePending{}, branch.Outcomes[0].State)
 	assert.Equal(t, validator.StatePassed{}, branch.Outcomes[1].State)
 }

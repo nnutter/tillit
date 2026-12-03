@@ -14,6 +14,7 @@ import (
 	"github.com/nnutter/commitstack"
 
 	"github.com/nnutter/tillit/internal/daemon"
+	statusdata "github.com/nnutter/tillit/internal/status"
 	"github.com/nnutter/tillit/internal/ui"
 	"github.com/nnutter/tillit/internal/validator"
 	"github.com/nnutter/tillit/internal/verifier"
@@ -389,15 +390,15 @@ func NewModelWithRepo(branch validator.BranchResult, verification verifier.Branc
 }
 
 func fetchStatusMsg(ctx context.Context, repo string) refreshMsg {
-	daemonState, branch, verification, triggers, err := collectStatus(ctx, repo)
+	snap, err := statusdata.Collect(ctx, repo)
 	if err != nil {
 		return refreshMsg{fetchErr: err}
 	}
 	return refreshMsg{
-		branch:       branch,
-		verification: verification,
-		daemon:       daemonState,
-		triggers:     triggers,
+		branch:       snap.Branch,
+		verification: snap.Verification,
+		daemon:       snap.Daemon,
+		triggers:     snap.Triggers,
 	}
 }
 
