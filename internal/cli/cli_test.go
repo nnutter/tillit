@@ -293,6 +293,28 @@ func TestStatusReportsAutomaticBranchVerification(t *testing.T) {
 	}
 }
 
+func TestStatusRejectsInvalidFlags(t *testing.T) {
+	dir := cleanRepo(t)
+	type testCase struct {
+		name string
+		args []string
+		want string
+	}
+	cases := []testCase{
+		{name: "interactive and simple", args: []string{"status", "--interactive", "--simple"}, want: "mutually exclusive"},
+		{name: "interactive and json", args: []string{"status", "--interactive", "--json"}, want: "mutually exclusive"},
+		{name: "simple and json", args: []string{"status", "--simple", "--json"}, want: "mutually exclusive"},
+		{name: "zero interval", args: []string{"status", "--interval", "0s"}, want: "interval"},
+		{name: "negative interval", args: []string{"status", "--interval", "-1s"}, want: "interval"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := runCLI(t, dir, tc.args...)
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
+}
+
 func TestVersion(t *testing.T) {
 	require.Equal(t, "0.1.0", cli.New("0.1.0").Version)
 }

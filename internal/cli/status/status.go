@@ -61,11 +61,10 @@ Press q to quit (or Q to quit and stop an external daemon).
 
 func run(cmd *cobra.Command, _ []string) error {
 	const repo = "."
-	interactiveFlag, _ := cmd.Flags().GetBool("interactive")
-	simpleFlag, _ := cmd.Flags().GetBool("simple")
-	jsonFlag, _ := cmd.Flags().GetBool("json")
-	interval, _ := cmd.Flags().GetDuration("interval")
-	noStart, _ := cmd.Flags().GetBool("no-start")
+	interactiveFlag, simpleFlag, jsonFlag, interval, noStart, err := parseFlags(cmd)
+	if err != nil {
+		return err
+	}
 
 	daemonState, branch, verification, triggers, err := collectStatus(cmd.Context(), repo)
 	if err != nil {
@@ -106,6 +105,53 @@ func run(cmd *cobra.Command, _ []string) error {
 	// semantic summary and branch info.
 	theme := ui.New(false, false)
 	return renderStatic(cmd.OutOrStdout(), branch, verification, daemonState, triggers, theme)
+}
+
+func parseFlags(cmd *cobra.Command) (bool, bool, bool, time.Duration, bool, error) {
+	interactiveFlag, err := cmd.Flags().GetBool("interactive")
+	if err != nil {
+		return false, false, false, 0, false, err
+	}
+	simpleFlag, err := cmd.Flags().GetBool("simple")
+	if err != nil {
+		return false, false, false, 0, false, err
+	}
+	jsonFlag, err := cmd.Flags().GetBool("json")
+	if err != nil {
+		return false, false, false, 0, false, err
+	}
+	interval, err := cmd.Flags().GetDuration("interval")
+	if err != nil {
+		return false, false, false, 0, false, err
+	}
+	noStart, err := cmd.Flags().GetBool("no-start")
+	if err != nil {
+		return false, false, false, 0, false, err
+	}
+	if err := validateFlags(interactiveFlag, simpleFlag, jsonFlag, interval); err != nil {
+		return false, false, false, 0, false, err
+	}
+	return interactiveFlag, simpleFlag, jsonFlag, interval, noStart, nil
+}
+
+func validateFlags(interactive, simple, asJSON bool, interval time.Duration) error {
+	var modes int
+	if interactive {
+		modes++
+	}
+	if simple {
+		modes++
+	}
+	if asJSON {
+		modes++
+	}
+	if modes > 1 {
+		return errors.New("status output flags --interactive, --simple, and --json are mutually exclusive")
+	}
+	if interval <= 0 {
+		return errors.New("--interval must be positive")
+	}
+	return nil
 }
 
 func validationTriggersAt(gitDir string) string {
