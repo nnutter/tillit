@@ -11,6 +11,8 @@ import (
 	"github.com/nnutter/tillit/internal/cli/start"
 	"github.com/nnutter/tillit/internal/cli/status"
 	"github.com/nnutter/tillit/internal/cli/stop"
+	"github.com/nnutter/tillit/internal/cli/supervisor"
+	"github.com/nnutter/tillit/internal/cli/worker"
 )
 
 // New builds the tillit command tree.
@@ -22,6 +24,6 @@ func New(version string) *cobra.Command {
 		Version: version,
 		Args:    cobra.NoArgs,
 	}
-	root.AddCommand(status.New(), config.New(), feedback.New(), start.New(), stop.New())
+	root.AddCommand(status.New(), config.New(), feedback.New(), start.New(), stop.New(), supervisor.New(), worker.New())
 	return root
 }
