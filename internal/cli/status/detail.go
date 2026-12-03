@@ -8,7 +8,7 @@ import (
 	"charm.land/bubbles/v2/viewport"
 	"charm.land/lipgloss/v2"
 
-	"github.com/nnutter/tillit/internal/cli/feedback"
+	"github.com/nnutter/tillit/internal/feedback"
 	"github.com/nnutter/tillit/internal/ui"
 	"github.com/nnutter/tillit/internal/validator"
 )
