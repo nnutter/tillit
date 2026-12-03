@@ -9,20 +9,28 @@ import (
 
 // New builds the config show command.
 func New() *cobra.Command {
+	opts := new(options)
 	return &cobra.Command{
 		Use:   "show",
 		Short: "Show the configuration",
 		Args:  cobra.NoArgs,
-		RunE:  run,
+		RunE:  opts.RunE,
 	}
 }
 
-func run(cmd *cobra.Command, _ []string) error {
+type options struct {
+	gitDir string
+	scope  tillitconfig.Scope
+}
+
+func (o *options) RunE(cmd *cobra.Command, _ []string) error {
 	gitDir, selected, err := scope.Prepare(cmd, tillitconfig.ScopeEffective)
 	if err != nil {
 		return err
 	}
-	text, err := tillitconfig.Show(gitDir, selected)
+	o.gitDir = gitDir
+	o.scope = selected
+	text, err := tillitconfig.Show(o.gitDir, o.scope)
 	if err != nil {
 		return err
 	}

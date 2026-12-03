@@ -21,6 +21,7 @@ import (
 
 // New builds the status command.
 func New() *cobra.Command {
+	opts := new(options)
 	cmd := &cobra.Command{
 		Use:   "status",
 		Short: "Show validation and verification of branch commits",
@@ -46,7 +47,7 @@ s to stop a running validation.
 Press q to quit (or Q to quit and stop an external daemon).
 `,
 		Args: cobra.NoArgs,
-		RunE: run,
+		RunE: opts.RunE,
 	}
 	cmd.Flags().Bool("interactive", false, "force interactive TUI")
 	cmd.Flags().Bool("simple", false, "render plain text without TUI or colors (implies --no-start)")
@@ -56,10 +57,17 @@ Press q to quit (or Q to quit and stop an external daemon).
 	return cmd
 }
 
-func run(cmd *cobra.Command, _ []string) error {
+type options struct {
+	interactive bool
+	simple      bool
+	asJSON      bool
+	interval    time.Duration
+	noStart     bool
+}
+
+func (o *options) RunE(cmd *cobra.Command, _ []string) error {
 	const repo = "."
-	interactiveFlag, simpleFlag, jsonFlag, interval, noStart, err := parseFlags(cmd)
-	if err != nil {
+	if err := o.parse(cmd); err != nil {
 		return err
 	}
 
@@ -69,7 +77,7 @@ func run(cmd *cobra.Command, _ []string) error {
 	}
 	daemonState, branch, verification, triggers := snap.Daemon, snap.Branch, snap.Verification, snap.Triggers
 
-	if jsonFlag {
+	if o.asJSON {
 		return renderJSON(cmd.OutOrStdout(), branch, verification, daemonState)
 	}
 
@@ -82,20 +90,20 @@ func run(cmd *cobra.Command, _ []string) error {
 	if !isTTY {
 		// If output is piped to a file or buffer, not a TTY.
 		// Fall back to checking os.Stdout directly for --interactive explicit.
-		isTTY = interactiveFlag && isTerminal(os.Stdin)
+		isTTY = o.interactive && isTerminal(os.Stdin)
 	}
 
-	if simpleFlag {
+	if o.simple {
 		theme := ui.New(false, false)
 		return renderStatic(cmd.OutOrStdout(), branch, verification, daemonState, triggers, theme)
 	}
 
-	if shouldUseInteractive(interactiveFlag, isTTY) {
+	if shouldUseInteractive(o.interactive, isTTY) {
 		// Interactive path - requires Bubble Tea.
 		theme := ui.Default()
-		resume := buildProgramResume(repo, interactiveFlag, interval, noStart)
+		resume := buildProgramResume(repo, o.interactive, o.interval, o.noStart)
 		// Allow bubbletea to update theme on BackgroundColorMsg.
-		return runInteractive(cmd, repo, branch, verification, daemonState, triggers, theme, interval, noStart, resume)
+		return runInteractive(cmd, repo, branch, verification, daemonState, triggers, theme, o.interval, o.noStart, resume)
 	}
 
 	// Non-TTY auto plain - but still with improved header/summary (plain theme).
@@ -105,48 +113,50 @@ func run(cmd *cobra.Command, _ []string) error {
 	return renderStatic(cmd.OutOrStdout(), branch, verification, daemonState, triggers, theme)
 }
 
-func parseFlags(cmd *cobra.Command) (bool, bool, bool, time.Duration, bool, error) {
-	interactiveFlag, err := cmd.Flags().GetBool("interactive")
+func (o *options) parse(cmd *cobra.Command) error {
+	interactive, err := cmd.Flags().GetBool("interactive")
 	if err != nil {
-		return false, false, false, 0, false, err
+		return err
 	}
-	simpleFlag, err := cmd.Flags().GetBool("simple")
+	simple, err := cmd.Flags().GetBool("simple")
 	if err != nil {
-		return false, false, false, 0, false, err
+		return err
 	}
-	jsonFlag, err := cmd.Flags().GetBool("json")
+	asJSON, err := cmd.Flags().GetBool("json")
 	if err != nil {
-		return false, false, false, 0, false, err
+		return err
 	}
 	interval, err := cmd.Flags().GetDuration("interval")
 	if err != nil {
-		return false, false, false, 0, false, err
+		return err
 	}
 	noStart, err := cmd.Flags().GetBool("no-start")
 	if err != nil {
-		return false, false, false, 0, false, err
+		return err
 	}
-	if err := validateFlags(interactiveFlag, simpleFlag, jsonFlag, interval); err != nil {
-		return false, false, false, 0, false, err
-	}
-	return interactiveFlag, simpleFlag, jsonFlag, interval, noStart, nil
+	o.interactive = interactive
+	o.simple = simple
+	o.asJSON = asJSON
+	o.interval = interval
+	o.noStart = noStart
+	return o.validate()
 }
 
-func validateFlags(interactive, simple, asJSON bool, interval time.Duration) error {
+func (o *options) validate() error {
 	var modes int
-	if interactive {
+	if o.interactive {
 		modes++
 	}
-	if simple {
+	if o.simple {
 		modes++
 	}
-	if asJSON {
+	if o.asJSON {
 		modes++
 	}
 	if modes > 1 {
 		return errors.New("status output flags --interactive, --simple, and --json are mutually exclusive")
 	}
-	if interval <= 0 {
+	if o.interval <= 0 {
 		return errors.New("--interval must be positive")
 	}
 	return nil

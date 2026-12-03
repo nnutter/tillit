@@ -9,21 +9,33 @@ import (
 
 // New builds the config append command.
 func New() *cobra.Command {
+	opts := new(options)
 	command := &cobra.Command{
 		Use:               "append KEY VALUE",
 		Short:             "Append one element to a list value",
 		Args:              cobra.ExactArgs(2),
-		RunE:              run,
+		RunE:              opts.RunE,
 		ValidArgsFunction: scope.CompleteKey,
 	}
 	command.Flags().SetInterspersed(false)
 	return command
 }
 
-func run(cmd *cobra.Command, args []string) error {
+type options struct {
+	gitDir string
+	scope  tillitconfig.Scope
+	key    string
+	value  string
+}
+
+func (o *options) RunE(cmd *cobra.Command, args []string) error {
 	gitDir, selected, err := scope.Prepare(cmd, tillitconfig.ScopeWorktreeRoot)
 	if err != nil {
 		return err
 	}
-	return tillitconfig.Append(gitDir, selected, args[0], args[1])
+	o.gitDir = gitDir
+	o.scope = selected
+	o.key = args[0]
+	o.value = args[1]
+	return tillitconfig.Append(o.gitDir, o.scope, o.key, o.value)
 }

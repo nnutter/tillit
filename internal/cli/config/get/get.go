@@ -9,21 +9,31 @@ import (
 
 // New builds the config get command.
 func New() *cobra.Command {
+	opts := new(options)
 	return &cobra.Command{
 		Use:               "get KEY",
 		Short:             "Print one configuration value",
 		Args:              cobra.ExactArgs(1),
-		RunE:              run,
+		RunE:              opts.RunE,
 		ValidArgsFunction: scope.CompleteKey,
 	}
 }
 
-func run(cmd *cobra.Command, args []string) error {
+type options struct {
+	gitDir string
+	scope  tillitconfig.Scope
+	key    string
+}
+
+func (o *options) RunE(cmd *cobra.Command, args []string) error {
 	gitDir, selected, err := scope.Prepare(cmd, tillitconfig.ScopeEffective)
 	if err != nil {
 		return err
 	}
-	text, err := tillitconfig.Get(gitDir, selected, args[0])
+	o.gitDir = gitDir
+	o.scope = selected
+	o.key = args[0]
+	text, err := tillitconfig.Get(o.gitDir, o.scope, o.key)
 	if err != nil {
 		return err
 	}

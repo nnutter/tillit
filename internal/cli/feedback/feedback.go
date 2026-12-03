@@ -12,27 +12,33 @@ import (
 
 // New builds the feedback command.
 func New() *cobra.Command {
+	opts := new(options)
 	cmd := &cobra.Command{
 		Use:   "feedback",
 		Short: "Report recorded validation failures and their output",
 		Args:  cobra.NoArgs,
-		RunE:  run,
+		RunE:  opts.RunE,
 	}
 	cmd.Flags().Bool("json", false, "Print the report as JSON")
 	return cmd
 }
 
-func run(cmd *cobra.Command, _ []string) error {
+type options struct {
+	asJSON bool
+}
+
+func (o *options) RunE(cmd *cobra.Command, _ []string) error {
 	asJSON, err := cmd.Flags().GetBool("json")
 	if err != nil {
 		return err
 	}
+	o.asJSON = asJSON
 	result, err := validator.ReportEvidence(cmd.Context(), ".")
 	if err != nil {
 		return fmt.Errorf("report validation: %w", err)
 	}
 	report := feedbackreport.Build(result)
-	if asJSON {
+	if o.asJSON {
 		return feedbackreport.WriteJSON(cmd.OutOrStdout(), report)
 	}
 	return feedbackreport.WriteText(cmd.OutOrStdout(), report)
