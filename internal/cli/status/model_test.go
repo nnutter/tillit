@@ -379,6 +379,47 @@ func TestRetryKeyResetsValidationToPending(t *testing.T) {
 	require.Equal(t, validator.StatePending{}, report.Outcomes[2].State)
 }
 
+func TestRetryFailedKeyResetsOnlyFailedCommits(t *testing.T) {
+	dir, branch := setupFailedRepo(t)
+	// Add a second failing commit so multiple failed stacks are reset at once.
+	commit := exec.CommandContext(t.Context(), "git", "commit", "--allow-empty", "-m", "second failure")
+	commit.Dir = dir
+	out, err := commit.CombinedOutput()
+	require.NoError(t, err, "git commit: %s", string(out))
+	branch, err = validator.ValidateBranch(t.Context(), dir)
+	require.NoError(t, err)
+	require.Len(t, branch.Outcomes, 4)
+	require.Equal(t, validator.StatePassed{}, branch.Outcomes[0].State)
+	require.Equal(t, validator.StatePassed{}, branch.Outcomes[1].State)
+	require.Equal(t, validator.StateFailed{}, branch.Outcomes[2].State)
+	require.Equal(t, validator.StateFailed{}, branch.Outcomes[3].State)
+
+	verification := verifier.BranchResult{Snapshot: branch.Snapshot}
+	m := NewModelWithRepo(branch, verification, daemon.State{Running: true}, ui.New(true, true), dir, 250*time.Millisecond)
+	assert.Contains(t, stripANSI(m.View().Content), "R retry failed")
+
+	next, cmd := m.Update(tea.KeyPressMsg{Code: 'R', Text: "R"})
+	require.NotNil(t, cmd)
+	m = next.(model)
+	next, _ = m.Update(cmd())
+	m = next.(model)
+
+	view := stripANSI(m.View().Content)
+	assert.Contains(t, view, "2 passed, 0 failed, 2 pending")
+	assert.NotContains(t, view, "✗ failed")
+
+	report, err := validator.ReportBranch(t.Context(), dir)
+	require.NoError(t, err)
+	require.Equal(t, validator.StatePassed{}, report.Outcomes[0].State)
+	require.Equal(t, validator.StatePassed{}, report.Outcomes[1].State)
+	require.Equal(t, validator.StatePending{}, report.Outcomes[2].State)
+	require.Equal(t, validator.StatePending{}, report.Outcomes[3].State)
+
+	// Pressing R when no commits are failed is a no-op.
+	_, cmd = m.Update(tea.KeyPressMsg{Code: 'R', Text: "R"})
+	assert.Nil(t, cmd)
+}
+
 func TestRetryKeyWorksFromDetailPopover(t *testing.T) {
 	dir, branch := setupFailedRepo(t)
 	verification := verifier.BranchResult{Snapshot: branch.Snapshot}

@@ -42,7 +42,8 @@ to disable auto-start (--simple and --json imply --no-start).
 The daemon pauses scheduling during a Git rebase and resumes when it ends.
 In the TUI, select a commit and press <enter> to see its feedback in a pop-over
 (scroll with ↑/↓, esc/enter to close). Press r on a commit to reset its
-validation and verification to pending for retry.
+validation and verification to pending for retry, or R to retry all failed
+commits.
 When running the daemon in-process, press p to pause or resume scheduling and
 s to stop a running validation.
 Press q to quit (or Q to quit and stop an external daemon).

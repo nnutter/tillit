@@ -30,6 +30,7 @@ type KeyMap struct {
 	Bottom      key.Binding
 	Detail      key.Binding
 	Retry       key.Binding
+	RetryFailed key.Binding
 	Pause       key.Binding
 	Stop        key.Binding
 	Quit        key.Binding
@@ -41,13 +42,13 @@ type KeyMap struct {
 func (k KeyMap) FullHelp() [][]key.Binding {
 	return [][]key.Binding{
 		{k.Up, k.Down, k.PageUp, k.PageDown, k.Top, k.Bottom},
-		{k.Detail, k.Retry, k.Pause, k.Stop, k.Help},
+		{k.Detail, k.Retry, k.RetryFailed, k.Pause, k.Stop, k.Help},
 		{k.Quit, k.QuitAndStop, k.ForceQuit},
 	}
 }
 
 func (k KeyMap) ShortHelp() []key.Binding {
-	return []key.Binding{k.Up, k.Down, k.Detail, k.Retry, k.Pause, k.Stop, k.Help}
+	return []key.Binding{k.Up, k.Down, k.Detail, k.Retry, k.RetryFailed, k.Pause, k.Stop, k.Help}
 }
 
 func defaultKeyMap() KeyMap {
@@ -83,6 +84,10 @@ func defaultKeyMap() KeyMap {
 		Retry: key.NewBinding(
 			key.WithKeys("r"),
 			key.WithHelp("r", "retry"),
+		),
+		RetryFailed: key.NewBinding(
+			key.WithKeys("R"),
+			key.WithHelp("R", "retry failed"),
 		),
 		Pause: key.NewBinding(
 			key.WithKeys("p"),
@@ -170,6 +175,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return updateFeedbackMsg(&m, msg)
 	case retryMsg:
 		return updateRetryMsg(&m, msg)
+	case retryBatchMsg:
+		return updateRetryBatchMsg(&m, msg)
 	case tea.WindowSizeMsg:
 		return updateWindowSizeMsg(&m, msg)
 	case tea.BackgroundColorMsg:
@@ -349,6 +356,16 @@ type retryMsg struct {
 	err               error
 }
 
+type retryBatchMsg struct {
+	results []retryMsg
+}
+
+type retryTarget struct {
+	hash     string
+	stack    commitstack.Stack
+	hasStack bool
+}
+
 // NewModel creates a status model.
 func NewModel(branch validator.BranchResult, verification verifier.BranchResult, daemonState daemon.State, theme ui.Theme) model {
 	return NewModelWithRepo(branch, verification, daemonState, theme, "", defaultRefreshInterval)
@@ -471,10 +488,36 @@ func updateRetryMsg(m *model, msg retryMsg) (tea.Model, tea.Cmd) {
 		m.fetchErr = fmt.Errorf("retry validation: %w", msg.err)
 		return *m, nil
 	}
-	if !msg.anyReset() {
+	if !applyRetryResult(m, msg) {
 		return *m, nil
 	}
 	m.refreshGen++
+	m.rebuildTableLocked()
+	return *m, nil
+}
+
+func updateRetryBatchMsg(m *model, msg retryBatchMsg) (tea.Model, tea.Cmd) {
+	var changed bool
+	for _, res := range msg.results {
+		if res.err != nil {
+			m.fetchErr = fmt.Errorf("retry validation: %w", res.err)
+			continue
+		}
+		if applyRetryResult(m, res) {
+			changed = true
+		}
+	}
+	if changed {
+		m.refreshGen++
+		m.rebuildTableLocked()
+	}
+	return *m, nil
+}
+
+func applyRetryResult(m *model, msg retryMsg) bool {
+	if !msg.anyReset() {
+		return false
+	}
 	if msg.resetValidation {
 		clearValidationOutcome(m, msg.hash)
 	}
@@ -488,8 +531,7 @@ func updateRetryMsg(m *model, msg retryMsg) (tea.Model, tea.Cmd) {
 			m.pendingG = false
 		}
 	}
-	m.rebuildTableLocked()
-	return *m, nil
+	return true
 }
 
 func (r retryMsg) anyReset() bool {
@@ -571,10 +613,7 @@ func updateKeyMsg(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return updateDetailKey(m, msg)
 	}
 	switch {
-	case key.Matches(msg, m.keys.ForceQuit):
-		m.quitting = true
-		return *m, tea.Quit
-	case key.Matches(msg, m.keys.Quit):
+	case key.Matches(msg, m.keys.ForceQuit, m.keys.Quit):
 		m.quitting = true
 		return *m, tea.Quit
 	case key.Matches(msg, m.keys.Help):
@@ -584,6 +623,8 @@ func updateKeyMsg(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return openDetail(m)
 	case key.Matches(msg, m.keys.Retry):
 		return retrySelected(m)
+	case key.Matches(msg, m.keys.RetryFailed):
+		return retryFailed(m)
 	case key.Matches(msg, m.keys.Pause):
 		return togglePause(m)
 	case key.Matches(msg, m.keys.Stop):
@@ -687,6 +728,34 @@ func retrySelected(m *model) (tea.Model, tea.Cmd) {
 		return *m, nil
 	}
 	return retryOutcome(m, m.branch.Outcomes[cursor])
+}
+
+func retryFailed(m *model) (tea.Model, tea.Cmd) {
+	if m.repo == "" {
+		return *m, nil
+	}
+	var targets []retryTarget
+	for _, outcome := range m.branch.Outcomes {
+		if _, ok := outcome.State.(validator.StateFailed); !ok {
+			continue
+		}
+		stack, hasStack := stackForHash(m.branch.Snapshot.Stacks, outcome.Hash)
+		targets = append(targets, retryTarget{hash: outcome.Hash, stack: stack, hasStack: hasStack})
+	}
+	if len(targets) == 0 {
+		return *m, nil
+	}
+	m.refreshGen++
+	repo := m.repo
+	return *m, func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		results := make([]retryMsg, 0, len(targets))
+		for _, target := range targets {
+			results = append(results, resetStackMsg(ctx, repo, target.hash, target.stack, target.hasStack))
+		}
+		return retryBatchMsg{results: results}
+	}
 }
 
 func retryDetail(m *model) (tea.Model, tea.Cmd) {
