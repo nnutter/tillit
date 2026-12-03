@@ -276,7 +276,7 @@ func renderJSON(w io.Writer, branch validator.BranchResult, verification verifie
 			TestedTip:      item.TestedTip,
 			Subject:        item.Subject,
 			Fixups:         fixups[item.Hash],
-			Validation:     item.State,
+			Validation:     item.State.String(),
 			Error:          item.Error,
 			Verification:   jsonVerification(byHash[item.Hash]),
 		})

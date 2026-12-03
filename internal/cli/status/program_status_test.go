@@ -82,7 +82,9 @@ func TestViewProgramStatus(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			outcomes := make([]validator.BranchOutcome, len(tc.states))
-			for i, state := range tc.states {
+			for i, raw := range tc.states {
+				state, err := validator.ParseState(raw)
+				require.NoError(t, err)
 				outcomes[i] = validator.BranchOutcome{State: state}
 			}
 			m := NewModel(

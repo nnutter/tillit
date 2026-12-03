@@ -4,23 +4,29 @@ import (
 	"log/slog"
 	"os"
 
+	charmlog "charm.land/log/v2"
 	"github.com/spf13/cobra"
 
 	"github.com/nnutter/tillit/internal/cli/config"
-	clicmd "github.com/nnutter/tillit/internal/cli/daemon"
 	"github.com/nnutter/tillit/internal/cli/feedback"
+	"github.com/nnutter/tillit/internal/cli/start"
 	"github.com/nnutter/tillit/internal/cli/status"
+	"github.com/nnutter/tillit/internal/cli/stop"
+	"github.com/nnutter/tillit/internal/cli/supervisor"
+	"github.com/nnutter/tillit/internal/cli/worker"
 )
 
 // New builds the tillit command tree.
 func New(version string) *cobra.Command {
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	logger := charmlog.New(os.Stderr)
+	charmlog.SetDefault(logger)
+	slog.SetDefault(slog.New(logger))
 	root := &cobra.Command{
 		Use:     "tillit",
 		Short:   "Validate and verify feature-branch commits",
 		Version: version,
 		Args:    cobra.NoArgs,
 	}
-	root.AddCommand(status.New(), config.New(), feedback.New(), clicmd.Start(), clicmd.Stop())
+	root.AddCommand(status.New(), config.New(), feedback.New(), start.New(), stop.New(), supervisor.New(), worker.New())
 	return root
 }

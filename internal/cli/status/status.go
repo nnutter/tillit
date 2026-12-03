@@ -1,24 +1,20 @@
 package status
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
-	"slices"
-	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/nnutter/commitstack"
+	charmlog "charm.land/log/v2"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
-	"github.com/nnutter/tillit/internal/config"
 	"github.com/nnutter/tillit/internal/daemon"
-	"github.com/nnutter/tillit/internal/repository"
+	statusdata "github.com/nnutter/tillit/internal/status"
 	"github.com/nnutter/tillit/internal/ui"
 	"github.com/nnutter/tillit/internal/validator"
 	"github.com/nnutter/tillit/internal/verifier"
@@ -26,6 +22,7 @@ import (
 
 // New builds the status command.
 func New() *cobra.Command {
+	opts := new(options)
 	cmd := &cobra.Command{
 		Use:   "status",
 		Short: "Show validation and verification of branch commits",
@@ -45,13 +42,14 @@ to disable auto-start (--simple and --json imply --no-start).
 The daemon pauses scheduling during a Git rebase and resumes when it ends.
 In the TUI, select a commit and press <enter> to see its feedback in a pop-over
 (scroll with ↑/↓, esc/enter to close). Press r on a commit to reset its
-validation and verification to pending for retry.
+validation and verification to pending for retry, or R to retry all failed
+commits.
 When running the daemon in-process, press p to pause or resume scheduling and
 s to stop a running validation.
 Press q to quit (or Q to quit and stop an external daemon).
 `,
 		Args: cobra.NoArgs,
-		RunE: run,
+		RunE: opts.RunE,
 	}
 	cmd.Flags().Bool("interactive", false, "force interactive TUI")
 	cmd.Flags().Bool("simple", false, "render plain text without TUI or colors (implies --no-start)")
@@ -61,24 +59,29 @@ Press q to quit (or Q to quit and stop an external daemon).
 	return cmd
 }
 
-func run(cmd *cobra.Command, _ []string) error {
-	const repo = "."
-	interactiveFlag, _ := cmd.Flags().GetBool("interactive")
-	simpleFlag, _ := cmd.Flags().GetBool("simple")
-	jsonFlag, _ := cmd.Flags().GetBool("json")
-	interval, _ := cmd.Flags().GetDuration("interval")
-	noStart, _ := cmd.Flags().GetBool("no-start")
+type options struct {
+	interactive bool
+	simple      bool
+	asJSON      bool
+	interval    time.Duration
+	noStart     bool
+}
 
-	daemonState, branch, verification, err := collectStatus(cmd.Context(), repo)
-	if err != nil {
+func (o *options) RunE(cmd *cobra.Command, _ []string) error {
+	const repo = "."
+	if err := o.parse(cmd); err != nil {
 		return err
 	}
 
-	if jsonFlag {
+	snap, err := statusdata.Collect(cmd.Context(), repo)
+	if err != nil {
+		return err
+	}
+	daemonState, branch, verification, triggers := snap.Daemon, snap.Branch, snap.Verification, snap.Triggers
+
+	if o.asJSON {
 		return renderJSON(cmd.OutOrStdout(), branch, verification, daemonState)
 	}
-
-	triggers := validationTriggers(repo)
 
 	// Determine output mode.
 	// - --simple forces plain (tests, piping, scripting).
@@ -89,20 +92,20 @@ func run(cmd *cobra.Command, _ []string) error {
 	if !isTTY {
 		// If output is piped to a file or buffer, not a TTY.
 		// Fall back to checking os.Stdout directly for --interactive explicit.
-		isTTY = interactiveFlag && isTerminal(os.Stdin)
+		isTTY = o.interactive && isTerminal(os.Stdin)
 	}
 
-	if simpleFlag {
+	if o.simple {
 		theme := ui.New(false, false)
 		return renderStatic(cmd.OutOrStdout(), branch, verification, daemonState, triggers, theme)
 	}
 
-	if shouldUseInteractive(interactiveFlag, isTTY) {
+	if shouldUseInteractive(o.interactive, isTTY) {
 		// Interactive path - requires Bubble Tea.
 		theme := ui.Default()
-		resume := buildProgramResume(repo, interactiveFlag, interval, noStart)
+		resume := buildProgramResume(repo, o.interactive, o.interval, o.noStart)
 		// Allow bubbletea to update theme on BackgroundColorMsg.
-		return runInteractive(cmd, repo, branch, verification, daemonState, triggers, theme, interval, noStart, resume)
+		return runInteractive(cmd, repo, branch, verification, daemonState, triggers, theme, o.interval, o.noStart, resume)
 	}
 
 	// Non-TTY auto plain - but still with improved header/summary (plain theme).
@@ -112,21 +115,53 @@ func run(cmd *cobra.Command, _ []string) error {
 	return renderStatic(cmd.OutOrStdout(), branch, verification, daemonState, triggers, theme)
 }
 
-func validationTriggers(repoPath string) string {
-	repo, gitDir, err := repository.Open(repoPath)
+func (o *options) parse(cmd *cobra.Command) error {
+	interactive, err := cmd.Flags().GetBool("interactive")
 	if err != nil {
-		return ""
+		return err
 	}
-	_ = repo.Close()
-	cfg, err := config.Load(gitDir)
+	simple, err := cmd.Flags().GetBool("simple")
 	if err != nil {
-		return ""
+		return err
 	}
-	values := make([]string, 0, len(cfg.Triggers))
-	for _, trigger := range cfg.Triggers {
-		values = append(values, string(trigger))
+	asJSON, err := cmd.Flags().GetBool("json")
+	if err != nil {
+		return err
 	}
-	return strings.Join(values, ", ")
+	interval, err := cmd.Flags().GetDuration("interval")
+	if err != nil {
+		return err
+	}
+	noStart, err := cmd.Flags().GetBool("no-start")
+	if err != nil {
+		return err
+	}
+	o.interactive = interactive
+	o.simple = simple
+	o.asJSON = asJSON
+	o.interval = interval
+	o.noStart = noStart
+	return o.validate()
+}
+
+func (o *options) validate() error {
+	var modes int
+	if o.interactive {
+		modes++
+	}
+	if o.simple {
+		modes++
+	}
+	if o.asJSON {
+		modes++
+	}
+	if modes > 1 {
+		return errors.New("status output flags --interactive, --simple, and --json are mutually exclusive")
+	}
+	if o.interval <= 0 {
+		return errors.New("--interval must be positive")
+	}
+	return nil
 }
 
 func shouldUseInteractive(a, b bool) bool { return isTruthy(a) || isTruthy(b) }
@@ -136,26 +171,6 @@ func shouldStartInProcess(running, noStart bool) bool {
 		return false
 	}
 	return !noStart
-}
-
-func collectStatus(ctx context.Context, repo string) (daemon.State, validator.BranchResult, verifier.BranchResult, error) {
-	daemonState, err := daemon.Status(repo)
-	if err != nil {
-		return daemon.State{}, validator.BranchResult{}, verifier.BranchResult{}, fmt.Errorf("report daemon: %w", err)
-	}
-	if daemonState.Rebasing {
-		return daemonState, validator.BranchResult{}, verifier.BranchResult{}, nil
-	}
-	branch, err := validator.ReportBranch(ctx, repo)
-	if err != nil {
-		return daemonState, validator.BranchResult{}, verifier.BranchResult{}, err
-	}
-	normalizeValidationRunning(&branch, daemonState.Running)
-	verification, err := branchVerification(ctx, repo, branch.Snapshot)
-	if err != nil {
-		return daemonState, branch, verifier.BranchResult{}, err
-	}
-	return daemonState, branch, verification, nil
 }
 
 func startInProcessDaemon(cmd *cobra.Command, repo string, state daemon.State) (*daemon.Controller, daemon.State) {
@@ -170,7 +185,7 @@ func startInProcessDaemon(cmd *cobra.Command, repo string, state daemon.State) (
 		}
 		return nil, daemon.State{Running: true}
 	}
-	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "tillit status: start daemon: %v\n", err)
+	slog.WarnContext(cmd.Context(), "Failed to start in-process daemon", "err", err)
 	if updated, checkErr := daemon.Status(repo); checkErr == nil {
 		return nil, updated
 	}
@@ -191,7 +206,7 @@ func runInteractive(cmd *cobra.Command, repo string, branch validator.BranchResu
 	}
 	if ctrl != nil {
 		prevLogger := slog.Default()
-		slog.SetDefault(slog.New(slog.NewTextHandler(ctrl.LogWriter(), nil)))
+		slog.SetDefault(slog.New(charmlog.New(ctrl.LogWriter())))
 		defer slog.SetDefault(prevLogger)
 		defer ctrl.Close()
 	}
@@ -229,58 +244,8 @@ func runInteractive(cmd *cobra.Command, repo string, branch validator.BranchResu
 	if ctrl != nil {
 		return nil
 	}
-	return stopExternalDaemon(cmd, repo, finalModel.(model))
-}
-
-func stopExternalDaemon(cmd *cobra.Command, repo string, final model) error {
-	if !final.stopDaemon {
+	if !finalModel.(model).stopDaemon {
 		return nil
 	}
-	running, err := daemon.Running(repo)
-	if err != nil {
-		return fmt.Errorf("check daemon before stopping: %w", err)
-	}
-	if !running {
-		return nil
-	}
-	return daemon.Stop(cmd.Context(), repo, false)
-}
-
-func branchVerification(ctx context.Context, repo string, snapshot commitstack.Snapshot) (verifier.BranchResult, error) {
-	result, err := verifier.ReportBranch(ctx, repo)
-	if err != nil {
-		return result, fmt.Errorf("report verification: %w", err)
-	}
-	if !sameSnapshot(snapshot, result.Snapshot) {
-		return result, fmt.Errorf("branch changed while collecting status; retry")
-	}
-	return result, nil
-}
-
-func sameSnapshot(a, b commitstack.Snapshot) bool {
-	if a.Branch != b.Branch {
-		return false
-	}
-	if a.Head != b.Head {
-		return false
-	}
-	if a.Base != b.Base {
-		return false
-	}
-	return slices.EqualFunc(a.Stacks, b.Stacks, commitstack.SameStack)
-}
-
-// normalizeValidationRunning maps a stale "running" row to "pending" when
-// the daemon is not active. The daemon persists "running" while a validation
-// command executes; if it later stops before finishing (crash, SIGTERM), the
-// row would otherwise stay "running" forever.
-func normalizeValidationRunning(branch *validator.BranchResult, daemonRunning bool) {
-	if daemonRunning {
-		return
-	}
-	for i := range branch.Outcomes {
-		if branch.Outcomes[i].State == "running" {
-			branch.Outcomes[i].State = "pending"
-		}
-	}
+	return statusdata.StopExternalDaemon(cmd.Context(), repo)
 }

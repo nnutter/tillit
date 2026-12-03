@@ -63,10 +63,10 @@ func TestValidationTriggersSelectCompletedRuns(t *testing.T) {
 			wantTip := first.Hash
 			checkRewriteIdentities(t, tc.changeID, tc.editPatch, tc.changeCommand, report.Outcomes[1].Identities)
 			if tc.reuse {
-				require.Equal(t, "passed", report.Outcomes[1].State)
+				require.Equal(t, validator.StatePassed{}, report.Outcomes[1].State)
 				require.Equal(t, first.Hash, report.Outcomes[1].TestedTip)
 			} else {
-				require.Equal(t, "pending", report.Outcomes[1].State)
+				require.Equal(t, validator.StatePending{}, report.Outcomes[1].State)
 				if tc.changeCommand {
 					wantRuns = append(wantRuns, base)
 				}
@@ -139,10 +139,10 @@ func TestValidationReadsLegacyExactTip(t *testing.T) {
 	require.Equal(t, tip, report.Outcomes[1].TestedTip)
 	migrated, err := validator.ValidateBranch(t.Context(), dir)
 	require.NoError(t, err)
-	require.Equal(t, "passed", migrated.Outcomes[0].State)
+	require.Equal(t, validator.StatePassed{}, migrated.Outcomes[0].State)
 	require.Equal(t, report.Outcomes[1], migrated.Outcomes[1])
 	runGit(t, dir, "commit", "--amend", "--allow-empty", "-m", stackMessage("rewrite", true))
-	require.Equal(t, "passed", validateOne(t, dir).State)
+	require.Equal(t, validator.StatePassed{}, validateOne(t, dir).State)
 }
 
 func validateOne(t *testing.T, dir string) validator.BranchOutcome {

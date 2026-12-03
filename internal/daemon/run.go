@@ -10,6 +10,8 @@ import (
 	"github.com/nnutter/tillit/internal/verifier"
 )
 
+const pollInterval = 200 * time.Millisecond
+
 // Run owns the tillit worktree lock and polls queued requests until cancelled.
 // Only one daemon may hold the lock for a worktree at a time.
 func Run(ctx context.Context, repoPath string) error {
@@ -28,25 +30,40 @@ func runReady(ctx context.Context, repoPath string, ready func()) error {
 	if ready != nil {
 		ready()
 	}
-	return poll(ctx, repoPath, gitDir)
+	pollLoop(ctx, nil, func() {
+		runWorktreeChecks(ctx, repoPath, gitDir, nil, defaultValidate)
+	})
+	return nil
 }
 
-func poll(ctx context.Context, repoPath, gitDir string) error {
-	timer := time.NewTimer(200 * time.Millisecond)
+func pollLoop(ctx context.Context, wake <-chan struct{}, step func()) {
+	timer := time.NewTimer(pollInterval)
 	defer timer.Stop()
 	for {
-		runChecks(ctx, repoPath, gitDir)
+		step()
 		// Leave an idle interval even when validation took longer than a poll.
-		timer.Reset(200 * time.Millisecond)
+		timer.Reset(pollInterval)
 		select {
 		case <-ctx.Done():
-			return nil
+			return
+		case <-wake:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
 		case <-timer.C:
 		}
 	}
 }
 
-func runChecks(ctx context.Context, repoPath, gitDir string) {
+func runWorktreeChecks(ctx context.Context, repoPath, gitDir string, paused func() bool, validate func(context.Context, string)) {
+	if paused != nil {
+		if paused() {
+			return
+		}
+	}
 	if rebaseBlocksChecks(gitDir) {
 		return
 	}
@@ -57,7 +74,16 @@ func runChecks(ctx context.Context, repoPath, gitDir string) {
 	}
 	defer repository.ReleaseWriter(lock)
 	_, _ = verifier.VerifyBranch(ctx, repoPath)
-	if !rebaseBlocksChecks(gitDir) {
-		_, _ = validator.ValidateBranch(ctx, repoPath)
+	if paused != nil {
+		if paused() {
+			return
+		}
 	}
+	if !rebaseBlocksChecks(gitDir) {
+		validate(ctx, repoPath)
+	}
+}
+
+func defaultValidate(ctx context.Context, repoPath string) {
+	_, _ = validator.ValidateBranch(ctx, repoPath)
 }

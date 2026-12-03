@@ -2,13 +2,9 @@ package validator
 
 import (
 	"context"
-	"database/sql"
-	"errors"
-	"net/url"
-	"os"
-	"path/filepath"
 
 	"github.com/nnutter/tillit/internal/repository"
+	"github.com/nnutter/tillit/internal/statedb"
 )
 
 // ReportBranch reports cached validation for every commit in a branch snapshot.
@@ -32,7 +28,7 @@ func reportBranch(ctx context.Context, repoPath string, includeEvidence bool) (B
 		return BranchResult{}, err
 	}
 	defer func() { _ = repo.Close() }()
-	db, err := openBranchReport(ctx, gitDir)
+	db, _, err := statedb.OpenReadOnly(ctx, gitDir, "branch_validation")
 	if err != nil {
 		return BranchResult{}, err
 	}
@@ -55,29 +51,4 @@ func reportBranch(ctx context.Context, repoPath string, includeEvidence bool) (B
 		result.Outcomes = append(result.Outcomes, validation.outcome)
 	}
 	return result, nil
-}
-
-func openBranchReport(ctx context.Context, gitDir string) (*sql.DB, error) {
-	path := filepath.Join(gitDir, "tillit", "state.db")
-	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	} else if err != nil {
-		return nil, err
-	}
-	u := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&_pragma=busy_timeout(5000)"}
-	db, err := sql.Open("sqlite", u.String())
-	if err != nil {
-		return nil, err
-	}
-	var exists int
-	err = db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='branch_validation'`).Scan(&exists)
-	if err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	if exists == 0 {
-		_ = db.Close()
-		return nil, nil
-	}
-	return db, nil
 }
