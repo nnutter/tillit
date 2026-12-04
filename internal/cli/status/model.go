@@ -401,6 +401,8 @@ func NewModelWithRepo(branch validator.BranchResult, verification verifier.Branc
 
 	// Build table columns/rows.
 	cols, rows := buildTableData(branch, verification, theme, 0, defaultTableWidth)
+	tableKeys := table.DefaultKeyMap()
+	tableKeys.GotoBottom = m.keys.Bottom
 	m.table = table.New(
 		table.WithColumns(cols),
 		table.WithRows(rows),
@@ -408,7 +410,7 @@ func NewModelWithRepo(branch validator.BranchResult, verification verifier.Branc
 		table.WithHeight(20),
 		table.WithFocused(true),
 		table.WithStyles(tableStyles(theme)),
-		table.WithKeyMap(table.DefaultKeyMap()),
+		table.WithKeyMap(tableKeys),
 	)
 	// Apply our keymap to help.
 	m.help = help.New()
@@ -696,7 +698,7 @@ func updateDetailKey(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case key.Matches(msg, m.keys.Skip):
 		return skipOutcome(m, m.detailHash)
 	}
-	// gg goes to top, G goes to bottom.
+	// gg goes to the top.
 	if msg.String() == "g" {
 		if m.pendingG {
 			m.pendingG = false
@@ -706,7 +708,7 @@ func updateDetailKey(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.pendingG = true
 		return *m, nil
 	}
-	if msg.String() == "G" {
+	if key.Matches(msg, m.keys.Bottom) {
 		m.pendingG = false
 		m.detailViewport.GotoBottom()
 		return *m, nil

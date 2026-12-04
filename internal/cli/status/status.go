@@ -38,6 +38,7 @@ Status runs the daemon in-process when attached to a terminal and no daemon
 is already running, so quitting status also stops the daemon; use --no-start
 to disable auto-start (--simple and --json imply --no-start).
 The daemon pauses scheduling during a Git rebase and resumes when it ends.
+Press G or End to go to the end of the table or the feedback view.
 In the TUI, select a commit and press <enter> to see its feedback in a pop-over
 (scroll with ↑/↓, esc/enter to close). Press s to skip validation and verification
 for the selected change. The skip follows the configured validation triggers.

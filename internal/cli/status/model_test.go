@@ -157,6 +157,22 @@ func TestViewOmitsAutoRefreshFooter(t *testing.T) {
 	assert.NotContains(t, plain, "last updated")
 }
 
+func TestFeedbackGoToEnd(t *testing.T) {
+	branch, verification := sampleStatusData()
+	for _, key := range []tea.KeyPressMsg{{Code: 'G', Text: "G"}, {Code: tea.KeyEnd}} {
+		t.Run(key.String(), func(t *testing.T) {
+			m := NewModel(branch, verification, daemon.State{}, ui.New(false, true))
+			m.showDetail = true
+			m.detailHash = branch.Outcomes[0].Hash
+			m.detailViewport.SetContent(strings.Repeat("Output\n", 30) + "End of feedback")
+			assert.NotContains(t, m.View().Content, "End of feedback")
+
+			next, _ := m.Update(key)
+			assert.Contains(t, next.View().Content, "End of feedback")
+		})
+	}
+}
+
 func TestHeaderLayout(t *testing.T) {
 	branch, verification := sampleStatusData()
 	m := NewModelWithRepo(branch, verification, daemon.State{Running: true}, ui.New(true, true), "/tmp/repo", 250*time.Millisecond)

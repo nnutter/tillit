@@ -87,10 +87,10 @@ func shouldOverlay(width, height int) bool {
 
 func detailFooter(colorEnabled bool) string {
 	sep := "  "
-	footer := "gg/G top/bottom  ^b/^f page  up/down scroll  esc to close"
+	footer := "gg top  G/end bottom  ^b/^f page  up/down scroll  esc to close"
 	if colorEnabled {
 		sep = "  •  "
-		footer = "gg/G top/bottom  •  ^b/^f page  •  ↑/↓ scroll  •  esc to close"
+		footer = "gg top  •  G/end bottom  •  ^b/^f page  •  ↑/↓ scroll  •  esc to close"
 	}
 	return "r retry" + sep + "s skip" + sep + footer
 }
