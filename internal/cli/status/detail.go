@@ -92,5 +92,5 @@ func detailFooter(colorEnabled bool) string {
 		sep = "  •  "
 		footer = "gg/G top/bottom  •  ^b/^f page  •  ↑/↓ scroll  •  esc to close"
 	}
-	return "r retry" + sep + "S skip" + sep + footer
+	return "r retry" + sep + "s skip" + sep + footer
 }

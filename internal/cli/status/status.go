@@ -39,12 +39,12 @@ is already running, so quitting status also stops the daemon; use --no-start
 to disable auto-start (--simple and --json imply --no-start).
 The daemon pauses scheduling during a Git rebase and resumes when it ends.
 In the TUI, select a commit and press <enter> to see its feedback in a pop-over
-(scroll with ↑/↓, esc/enter to close). Press S to skip validation and verification
+(scroll with ↑/↓, esc/enter to close). Press s to skip validation and verification
 for the selected change. The skip follows the configured validation triggers.
 Press r to retry the selected change, including skipped changes, or R to
 retry all failed commits.
 When running the daemon in-process, press p to pause or resume scheduling and
-s to stop a running validation.
+S to stop a running validation.
 Press q to quit (or Q to quit and stop an external daemon).
 `,
 		Args: cobra.NoArgs,

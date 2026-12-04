@@ -91,8 +91,8 @@ func defaultKeyMap() KeyMap {
 			key.WithHelp("R", "retry failed"),
 		),
 		Skip: key.NewBinding(
-			key.WithKeys("S"),
-			key.WithHelp("S", "skip"),
+			key.WithKeys("s"),
+			key.WithHelp("s", "skip"),
 		),
 		Pause: key.NewBinding(
 			key.WithKeys("p"),
@@ -100,8 +100,8 @@ func defaultKeyMap() KeyMap {
 			key.WithDisabled(),
 		),
 		Stop: key.NewBinding(
-			key.WithKeys("s"),
-			key.WithHelp("s", "stop validation"),
+			key.WithKeys("S"),
+			key.WithHelp("S", "stop validation"),
 			key.WithDisabled(),
 		),
 		Quit: key.NewBinding(
