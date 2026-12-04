@@ -22,6 +22,7 @@ yamlfmt = "latest"
 node = "24"
 "npm:oxfmt" = "latest"
 uv = "latest"
+"github:nnutter/fracture" = "latest"
 
 [env]
 # Test and build temporaries stay out of ./... because the Go tool
