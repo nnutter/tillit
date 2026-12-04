@@ -199,7 +199,7 @@ func renderColor(w io.Writer, branch validator.BranchResult, verification verifi
 		table.WithWidth(defaultTableWidth),
 		table.WithHeight(min(20, len(rows)+6)),
 		table.WithFocused(false),
-		table.WithStyles(tableStyles(theme)),
+		table.WithStyles(tableStyles(theme, false)),
 	)
 	// Table header is already styled via tableStyles.
 	b.WriteString(t.View())

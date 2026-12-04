@@ -1,6 +1,8 @@
 package status
 
 import (
+	"strings"
+
 	"charm.land/bubbles/v2/table"
 
 	"github.com/nnutter/tillit/internal/ui"
@@ -11,18 +13,25 @@ import (
 const (
 	defaultTableWidth = 80
 	minSubjectWidth   = 14
+	validationWidth   = 10
+	verificationWidth = 12
 	fixedColumnsWidth = 57 // Include two padding cells per column, including Subject.
 )
 
-func tableStyles(theme ui.Theme) table.Styles {
-	if !theme.ColorEnabled {
-		return table.DefaultStyles()
+func tableStyles(theme ui.Theme, compact bool) table.Styles {
+	styles := table.DefaultStyles()
+	if theme.ColorEnabled {
+		styles = table.Styles{
+			Header:   theme.TableHeader,
+			Cell:     theme.TableCell,
+			Selected: theme.TableSelected,
+		}
 	}
-	return table.Styles{
-		Header:   theme.TableHeader,
-		Cell:     theme.TableCell,
-		Selected: theme.TableSelected,
+	if compact {
+		styles.Cell = styles.Cell.Padding(0, 1, 0, 0)
+		styles.Header = styles.Header.Padding(0, 1, 0, 0)
 	}
+	return styles
 }
 
 func buildTableData(branch validator.BranchResult, verification verifier.BranchResult, theme ui.Theme, cursor, tableWidth int) ([]table.Column, []table.Row) {
@@ -36,8 +45,8 @@ func buildTableData(branch validator.BranchResult, verification verifier.BranchR
 	cols := []table.Column{
 		{Title: "", Width: 1},
 		{Title: "ID", Width: idWidth},
-		{Title: "Validation", Width: 10},
-		{Title: "Verification", Width: 12},
+		{Title: "Validation", Width: validationWidth},
+		{Title: "Verification", Width: verificationWidth},
 		{Title: "Change", Width: 6},
 		{Title: "Code", Width: 5},
 		{Title: "Commits", Width: 7},
@@ -48,27 +57,20 @@ func buildTableData(branch validator.BranchResult, verification verifier.BranchR
 }
 
 func buildTableRows(branch validator.BranchResult, verification verifier.BranchResult, theme ui.Theme, cursor, subjectWidth int, ids map[string]string, fixups map[string]int) []table.Row {
-	byHash := make(map[string]verifier.BranchOutcome, len(verification.Outcomes))
-	for _, out := range verification.Outcomes {
-		byHash[out.Hash] = out
-	}
+	byHash := verificationByHash(verification)
 
 	var rows []table.Row
 	for i, item := range branch.Outcomes {
-		indicator := " "
-		if i == cursor {
-			indicator = theme.SymSelected
-		}
-		id := formatTableID(idForTip(ids, item.Hash), fixups[item.Hash], theme)
+		indicator := selectionIndicator(i, cursor, theme)
 		val := theme.ValidationBadge(item.State.String())
-		vOut := byHash[item.Hash]
-		verif := verificationBadge(vOut, theme)
+		verif := theme.VerificationBadge(verificationState(byHash[item.Hash]))
+		id := appendFixupBadge(idForTip(ids, item.Hash), fixups[item.Hash], theme)
 		change, code, commits := item.Identities.Change, item.Identities.Code, item.Identities.Commits
 		if item.Base {
 			badge := theme.BaseBadge()
 			change, code, commits = badge, badge, badge
 		}
-		subject := truncateSubject(item.Subject, subjectWidth)
+		subject := truncateSubject(abbreviateSubject(item.Subject), subjectWidth)
 
 		rows = append(rows, table.Row{indicator, id, val, verif, change, code, commits, subject})
 	}
@@ -78,14 +80,36 @@ func buildTableRows(branch validator.BranchResult, verification verifier.BranchR
 	return rows
 }
 
-func verificationBadge(out verifier.BranchOutcome, theme ui.Theme) string {
+func abbreviateSubject(subject string) string {
+	if rest, ok := strings.CutPrefix(subject, "Refactor: "); ok {
+		return "RF: " + rest
+	}
+	return subject
+}
+
+func selectionIndicator(row, cursor int, theme ui.Theme) string {
+	if row == cursor {
+		return theme.SymSelected
+	}
+	return " "
+}
+
+func verificationByHash(verification verifier.BranchResult) map[string]verifier.BranchOutcome {
+	byHash := make(map[string]verifier.BranchOutcome, len(verification.Outcomes))
+	for _, out := range verification.Outcomes {
+		byHash[out.Hash] = out
+	}
+	return byHash
+}
+
+func verificationState(out verifier.BranchOutcome) string {
 	if out.Error != "" {
-		return theme.VerificationBadge("error")
+		return "error"
 	}
 	if out.Result == nil {
-		return theme.VerificationBadge("pending")
+		return "pending"
 	}
-	return theme.VerificationBadge(string(out.Result.Status))
+	return string(out.Result.Status)
 }
 
 func truncateSubject(s string, maxLen int) string {

@@ -3,6 +3,7 @@ package status
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,6 +30,7 @@ type KeyMap struct {
 	PageDown    key.Binding
 	Top         key.Binding
 	Bottom      key.Binding
+	ToggleView  key.Binding
 	Detail      key.Binding
 	Retry       key.Binding
 	RetryFailed key.Binding
@@ -44,13 +46,13 @@ type KeyMap struct {
 func (k KeyMap) FullHelp() [][]key.Binding {
 	return [][]key.Binding{
 		{k.Up, k.Down, k.PageUp, k.PageDown, k.Top, k.Bottom},
-		{k.Detail, k.Retry, k.RetryFailed, k.Skip, k.Pause, k.Stop, k.Help},
+		{k.ToggleView, k.Detail, k.Retry, k.RetryFailed, k.Skip, k.Pause, k.Stop, k.Help},
 		{k.Quit, k.QuitAndStop, k.ForceQuit},
 	}
 }
 
 func (k KeyMap) ShortHelp() []key.Binding {
-	return []key.Binding{k.Up, k.Down, k.Detail, k.Retry, k.RetryFailed, k.Skip, k.Help}
+	return []key.Binding{k.ToggleView, k.Up, k.Down, k.Detail, k.Retry, k.RetryFailed, k.Skip, k.Help}
 }
 
 func defaultKeyMap() KeyMap {
@@ -79,9 +81,13 @@ func defaultKeyMap() KeyMap {
 			key.WithKeys("G", "end"),
 			key.WithHelp("G/end", "go to end"),
 		),
+		ToggleView: key.NewBinding(
+			key.WithKeys("v"),
+			key.WithHelp("v", "view"),
+		),
 		Detail: key.NewBinding(
 			key.WithKeys("enter"),
-			key.WithHelp("enter", "view feedback"),
+			key.WithHelp("enter", "feedback"),
 		),
 		Retry: key.NewBinding(
 			key.WithKeys("r"),
@@ -151,9 +157,10 @@ type model struct {
 	width  int
 	height int
 
-	table table.Model
-	help  help.Model
-	keys  KeyMap
+	table   table.Model
+	help    help.Model
+	keys    KeyMap
+	compact bool
 
 	// Pop-over feedback detail.
 	showDetail     bool
@@ -197,22 +204,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m model) View() tea.View {
 	var b strings.Builder
 
-	b.WriteString(statusTitle(m.daemon, m.paused, m.theme))
-	b.WriteByte('\n')
-	b.WriteString(styledStatusMetadata(m.triggers, m.branch.Snapshot, m.theme))
-	b.WriteString("\n\n")
-
-	b.WriteString(buildSummary(m.branch, m.verification, m.theme))
-	b.WriteString("\n\n")
-
-	// Table.
-	b.WriteString(m.table.View())
-	b.WriteString(identityWarning(m.branch))
-	b.WriteString(fixupNotice(m.branch))
-	b.WriteString("\n\n")
+	m.writeStatus(&b)
 
 	// Help footer.
-	b.WriteString(m.help.View(m.keys))
+	b.WriteString(m.renderHelp())
 	if m.fetchErr != nil {
 		b.WriteString("\n")
 		b.WriteString(m.theme.Help.Render(fmt.Sprintf("refresh error: %v", m.fetchErr)))
@@ -220,7 +215,9 @@ func (m model) View() tea.View {
 
 	// Apply document padding.
 	content := b.String()
-	if m.theme.ColorEnabled {
+	if m.compact {
+		content = lipgloss.NewStyle().MaxWidth(m.tableWidth()).Render(content)
+	} else if m.theme.ColorEnabled {
 		content = m.theme.Document.PaddingTop(0).Render(content)
 	}
 
@@ -228,7 +225,11 @@ func (m model) View() tea.View {
 	if m.showDetail {
 		overlay := m.renderDetail()
 		if overlay != "" {
-			content = overlayWith(content, overlay, m.width, m.height)
+			width := m.width
+			if m.compact {
+				width = m.tableWidth()
+			}
+			content = overlayWith(content, overlay, width, m.height)
 		}
 	}
 
@@ -242,7 +243,20 @@ func (m model) View() tea.View {
 	return v
 }
 
+func (m model) detailWidth() int {
+	if m.compact {
+		return max(1, m.tableWidth()-m.theme.DetailBorder.GetHorizontalFrameSize())
+	}
+	return max(40, m.width-10)
+}
+
 func (m *model) rebuildTableLocked() {
+	if m.compact {
+		cols, rows := compactTableData(m.branch, m.verification, m.theme, m.table.Cursor(), m.tableWidth())
+		m.table.SetColumns(cols)
+		m.table.SetRows(rows)
+		return
+	}
 	cols, rows := buildTableData(m.branch, m.verification, m.theme, m.table.Cursor(), m.tableWidth())
 	m.table.SetColumns(cols)
 	m.table.SetRows(rows)
@@ -282,12 +296,20 @@ func (m model) renderDetail() string {
 	}
 
 	// Build the pop-over body with a scrollable viewport.
+	titleStyle := m.theme.DetailTitle
+	footerStyle := m.theme.DetailFooter
+	footer := detailFooter(m.theme.ColorEnabled)
+	if m.compact {
+		titleStyle = titleStyle.MaxWidth(m.detailWidth())
+		footerStyle = footerStyle.MaxWidth(m.detailWidth())
+		footer = "r retry  s skip  esc close"
+	}
 	inner := strings.Builder{}
-	inner.WriteString(m.theme.DetailTitle.Render(title))
+	inner.WriteString(titleStyle.Render(title))
 	inner.WriteString("\n")
 	inner.WriteString(m.detailViewport.View())
 	inner.WriteString("\n")
-	inner.WriteString(m.theme.DetailFooter.Render(detailFooter(m.theme.ColorEnabled)))
+	inner.WriteString(footerStyle.Render(footer))
 
 	body := inner.String()
 	if m.theme.ColorEnabled {
@@ -296,12 +318,34 @@ func (m model) renderDetail() string {
 	return body
 }
 
+func (m model) renderHelp() string {
+	if !m.compact {
+		return m.help.View(m.keys)
+	}
+	if m.help.ShowAll {
+		return m.help.FullHelpView([][]key.Binding{slices.Concat(m.keys.FullHelp()...)})
+	}
+	return m.help.ShortHelpView([]key.Binding{m.keys.ToggleView, m.keys.Help, m.keys.Detail, m.keys.Quit})
+}
+
+func (m *model) resizeStatusTable() {
+	width := m.tableWidth()
+	m.table.SetWidth(width)
+	m.help.SetWidth(width)
+	m.resizeTableHeight()
+	m.rebuildTableLocked()
+}
+
 func (m *model) resizeTableHeight() {
 	if m.height == 0 {
 		return
 	}
-	extraHelpRows := max(0, lipgloss.Height(m.help.View(m.keys))-1)
-	m.table.SetHeight(max(2, m.height-12-extraHelpRows))
+	extraHelpRows := max(0, lipgloss.Height(m.renderHelp())-1)
+	headerAndFooter := 12
+	if m.compact {
+		headerAndFooter = 6
+	}
+	m.table.SetHeight(max(2, m.height-headerAndFooter-extraHelpRows))
 }
 
 func (m *model) setController(ctrl daemonController) {
@@ -340,10 +384,44 @@ func (m *model) syncSelectionIndicator() {
 }
 
 func (m model) tableWidth() int {
+	if m.compact {
+		if m.width <= 0 {
+			return compactMaxWidth
+		}
+		return min(m.width, compactMaxWidth)
+	}
 	if m.width <= 0 {
 		return defaultTableWidth
 	}
 	return max(40, m.width-4)
+}
+
+func (m model) writeStatus(b *strings.Builder) {
+	title := statusTitle(m.daemon, m.paused, m.theme)
+	if m.compact {
+		b.WriteString(title)
+		b.WriteByte('\n')
+		if branch := m.branch.Snapshot.Branch; branch != "" {
+			b.WriteString(m.theme.BranchInfo.Render(branch))
+			b.WriteByte('\n')
+		}
+		b.WriteString(compactSummary(m.branch, m.verification, m.theme))
+		b.WriteByte('\n')
+		b.WriteString(m.table.View())
+		b.WriteByte('\n')
+		return
+	}
+
+	b.WriteString(title)
+	b.WriteByte('\n')
+	b.WriteString(styledStatusMetadata(m.triggers, m.branch.Snapshot, m.theme))
+	b.WriteString("\n\n")
+	b.WriteString(buildSummary(m.branch, m.verification, m.theme))
+	b.WriteString("\n\n")
+	b.WriteString(m.table.View())
+	b.WriteString(identityWarning(m.branch))
+	b.WriteString(fixupNotice(m.branch))
+	b.WriteString("\n\n")
 }
 
 type refreshMsg struct {
@@ -414,7 +492,7 @@ func NewModelWithRepo(branch validator.BranchResult, verification verifier.Branc
 		table.WithWidth(80),
 		table.WithHeight(20),
 		table.WithFocused(true),
-		table.WithStyles(tableStyles(theme)),
+		table.WithStyles(tableStyles(theme, false)),
 		table.WithKeyMap(tableKeys),
 	)
 	// Apply our keymap to help.
@@ -603,13 +681,12 @@ func clearVerificationOutcome(m *model, hash string) {
 func updateWindowSizeMsg(m *model, msg tea.WindowSizeMsg) (tea.Model, tea.Cmd) {
 	m.width = msg.Width
 	m.height = msg.Height
-	w := m.tableWidth()
 	h := max(8, msg.Height-12)
-	m.table.SetWidth(w)
-	m.help.SetWidth(w)
-	m.resizeTableHeight()
-	m.rebuildTableLocked()
-	vw := max(40, w-10)
+	m.resizeStatusTable()
+	vw := max(40, m.tableWidth()-10)
+	if m.compact {
+		vw = m.detailWidth()
+	}
 	vh := max(8, h-8)
 	m.detailViewport.SetWidth(vw)
 	m.detailViewport.SetHeight(vh)
@@ -620,7 +697,10 @@ func updateWindowSizeMsg(m *model, msg tea.WindowSizeMsg) (tea.Model, tea.Cmd) {
 
 func updateBackgroundMsg(m *model, msg tea.BackgroundColorMsg) (tea.Model, tea.Cmd) {
 	m.theme = ui.New(m.theme.ColorEnabled, msg.IsDark())
-	m.table.SetStyles(tableStyles(m.theme))
+	m.table.SetStyles(tableStyles(m.theme, m.compact))
+	if m.compact {
+		m.rebuildTableLocked()
+	}
 	m.help.Styles = help.DefaultStyles(msg.IsDark())
 	if m.showDetail {
 		m.detailViewport.SetContent(formatFeedback(m.detailOutcome, m.theme))
@@ -648,6 +728,12 @@ func updateKeyMsg(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	if m.showDetail {
 		return updateDetailKey(m, msg)
+	}
+	if key.Matches(msg, m.keys.ToggleView) {
+		m.compact = !m.compact
+		m.table.SetStyles(tableStyles(m.theme, m.compact))
+		m.resizeStatusTable()
+		return *m, nil
 	}
 	return updateTableKey(m, msg)
 }
@@ -759,7 +845,7 @@ func openDetail(m *model) (tea.Model, tea.Cmd) {
 	m.detailViewport.SetContent("Loading feedback…")
 	m.detailViewport.GotoTop()
 	if m.width > 0 {
-		m.detailViewport.SetWidth(max(40, m.width-10))
+		m.detailViewport.SetWidth(m.detailWidth())
 		m.detailViewport.SetHeight(max(8, m.height-8))
 	}
 	return *m, func() tea.Msg {

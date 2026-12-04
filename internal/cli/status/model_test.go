@@ -148,6 +148,73 @@ func TestSelectedRowShowsIndicatorWithoutIndenting(t *testing.T) {
 	assert.Equal(t, colOf(row0, "aaaaaaa"), colOf(row1, "bbbbbbb"), "alignment should hold after moving selection")
 }
 
+func TestSwitchStatusViewPreservesSelectionAndRefreshes(t *testing.T) {
+	branch, verification := sampleStatusData()
+	branch.Outcomes[1].Hash = "aabbbbb2222222"
+	branch.Outcomes[1].Subject = "Refactor: Second commit"
+	verification.Outcomes[1].Hash = branch.Outcomes[1].Hash
+	branch.Outcomes = append(branch.Outcomes, validator.BranchOutcome{
+		Hash: "bbbbbbb3333333", Subject: "Upstream", Base: true, State: validator.StateSkipped{},
+	}, validator.BranchOutcome{
+		Hash: "ccccccc4444444", Subject: "Active change", State: validator.StateRunning{},
+	})
+	m := NewModelWithRepo(branch, verification, daemon.State{Running: true}, ui.New(true, true), "/tmp/repo", defaultRefreshInterval)
+	m.triggers = "commit"
+	view, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	initial := stripANSI(view.View().Content)
+	assert.Contains(t, initial, "Commits")
+	assert.Contains(t, initial, "Triggers: commit")
+	assert.Contains(t, initial, "RF: Second commit")
+	assert.Contains(t, initial, "v view")
+
+	toggle := tea.KeyPressMsg{Code: 'v', Text: "v"}
+	view, _ = view.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	view, _ = view.Update(toggle)
+	assert.Equal(t, 56, lipgloss.Width(view.View().Content))
+	view, _ = view.Update(tea.WindowSizeMsg{Width: 42, Height: 80})
+	compact := stripANSI(view.View().Content)
+	assert.Contains(t, compact, "feature")
+	assert.NotContains(t, compact, "Triggers:")
+	assert.NotContains(t, compact, "Head:")
+	assert.NotContains(t, compact, "Base:")
+	assert.NotContains(t, compact, "Commits")
+	assert.Regexp(t, `ID +Va +Ve +CCC +Subject`, compact)
+	assert.Contains(t, compact, "Va ✓ 1 > 1 ⚠ 1 ↷ 1")
+	assert.Contains(t, compact, "Ve ✓ 1 – 1")
+	assert.Regexp(t, `(?m)^  aaa  ✓  ✓ ✓ ~ ~ First commit`, compact)
+	assert.Regexp(t, `▸ aab  ⚠  – — \+ \+ RF: Second commit`, compact)
+	assert.Regexp(t, `(?m)^  b    ↷  ○ ═ ═ ═ Upstream`, compact)
+	assert.Regexp(t, `(?m)^  c    >  ○ — — — Active change`, compact)
+	assert.LessOrEqual(t, lipgloss.Width(compact), 42)
+	assert.LessOrEqual(t, lipgloss.Height(compact), 80)
+
+	help := tea.KeyPressMsg{Code: '?', Text: "?"}
+	view, _ = view.Update(help)
+	expanded := stripANSI(view.View().Content)
+	assert.Contains(t, expanded, "quit and stop daemon")
+	assert.LessOrEqual(t, lipgloss.Width(expanded), 42)
+	assert.LessOrEqual(t, lipgloss.Height(expanded), 80)
+	view, _ = view.Update(help)
+
+	branch.Outcomes[1].State = validator.StatePassed{}
+	view, _ = view.Update(refreshMsg{branch: branch, verification: verification, daemon: daemon.State{Running: true}})
+	assert.Regexp(t, `▸ aab  ✓  – — \+ \+ RF: Second commit`, stripANSI(view.View().Content))
+
+	view, _ = view.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	detail := stripANSI(view.View().Content)
+	assert.Contains(t, detail, "Feedback")
+	assert.Contains(t, detail, "esc close")
+	assert.LessOrEqual(t, lipgloss.Width(detail), 42)
+	view, _ = view.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+
+	view, _ = view.Update(toggle)
+	view, _ = view.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	full := stripANSI(view.View().Content)
+	assert.Contains(t, full, "Commits")
+	assert.Regexp(t, `▸[^\n]+aabbbbb[^\n]+passed[^\n]+RF: Second commit`, full)
+	assert.Regexp(t, `ccccccc +> running[^\n]+Active change`, full)
+}
+
 func TestViewOmitsAutoRefreshFooter(t *testing.T) {
 	branch, verification := sampleStatusData()
 	m := NewModelWithRepo(branch, verification, daemon.State{Running: true}, ui.New(true, true), "/tmp/repo", 250*time.Millisecond)
