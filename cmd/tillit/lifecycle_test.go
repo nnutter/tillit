@@ -24,6 +24,12 @@ import (
 	"github.com/nnutter/tillit/internal/repository"
 )
 
+// daemonTimeout bounds waits for daemon validation work. Each poll spawns
+// several Git subprocesses, so a Git wrapper such as a Homebrew shim running
+// brew shellenv can make the first validation take seconds on a loaded
+// machine.
+const daemonTimeout = 60 * time.Second
+
 func TestDetachedDaemonLifecycle(t *testing.T) {
 	gittest.WithSetenvEnviron(t)
 	bin := filepath.Join(t.TempDir(), "tillit")
@@ -64,7 +70,7 @@ func TestDetachedDaemonLifecycle(t *testing.T) {
 	require.Eventually(t, func() bool {
 		data, _ := os.ReadFile(logPath)
 		return strings.Contains(string(data), "validation-output")
-	}, 10*time.Second, 20*time.Millisecond)
+	}, daemonTimeout, 20*time.Millisecond)
 	out, err = call(repo, "start")
 	require.Error(t, err)
 	require.Contains(t, out, "already running")
@@ -157,7 +163,7 @@ func checkForeground(t *testing.T, bin, repo string, env []string, interrupt boo
 			return false
 		}
 		return state == "running"
-	}, 10*time.Second, 50*time.Millisecond)
+	}, daemonTimeout, 50*time.Millisecond)
 	if interrupt {
 		require.NoError(t, cmd.Process.Signal(os.Interrupt))
 	} else {
@@ -208,7 +214,7 @@ func TestStopKillStopsValidationDescendants(t *testing.T) {
 	require.Eventually(t, func() bool {
 		_, err := os.Stat(marker)
 		return err == nil
-	}, 10*time.Second, 20*time.Millisecond)
+	}, daemonTimeout, 20*time.Millisecond)
 	pidText, err := os.ReadFile(marker)
 	require.NoError(t, err)
 	pid, err := strconv.Atoi(strings.TrimSpace(string(pidText)))

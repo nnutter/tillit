@@ -27,6 +27,12 @@ func f() {
 }
 `
 
+// daemonTimeout bounds waits for daemon validation work. Each poll spawns
+// several Git subprocesses, so a Git wrapper such as a Homebrew shim running
+// brew shellenv can make the first validation take seconds on a loaded
+// machine.
+const daemonTimeout = 60 * time.Second
+
 func newRepo(t *testing.T) string {
 	t.Helper()
 	gittest.WithSetenvEnviron(t)

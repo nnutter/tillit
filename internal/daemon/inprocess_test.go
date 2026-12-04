@@ -38,7 +38,7 @@ func TestInProcessPauseAndStopValidation(t *testing.T) {
 	require.Eventually(t, func() bool {
 		_, err := os.Stat(marker)
 		return err == nil
-	}, 5*time.Second, 20*time.Millisecond)
+	}, daemonTimeout, 20*time.Millisecond)
 
 	require.True(t, ctrl.StopValidation())
 	require.True(t, ctrl.Paused())
@@ -53,7 +53,7 @@ func TestInProcessPauseAndStopValidation(t *testing.T) {
 			return false
 		}
 		return allOutcomesInState(res.Outcomes, validator.StatePending{})
-	}, 5*time.Second, 20*time.Millisecond)
+	}, daemonTimeout, 20*time.Millisecond)
 
 	// Switch to a fast passing command while paused; it should not run until resumed.
 	require.NoError(t, os.WriteFile(cfgPath, []byte(`{"validate":{"command":["true"]}}`), 0o644))
@@ -76,7 +76,7 @@ func TestInProcessPauseAndStopValidation(t *testing.T) {
 			return false
 		}
 		return allOutcomesInState(res.Outcomes, validator.StatePassed{})
-	}, 10*time.Second, 20*time.Millisecond)
+	}, daemonTimeout, 20*time.Millisecond)
 
 	// Closing releases the worktree lock.
 	ctrl.Close()

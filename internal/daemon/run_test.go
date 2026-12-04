@@ -69,12 +69,12 @@ func TestRunValidatesBranchAtStartupAndOnPoll(t *testing.T) {
 	require.Eventually(t, func() bool {
 		data, _ := os.ReadFile(log)
 		return strings.Count(string(data), "run\n") == 1
-	}, 10*time.Second, 50*time.Millisecond)
+	}, daemonTimeout, 50*time.Millisecond)
 	branchGit(t, dir, "commit", "--allow-empty", "-m", "another change")
 	require.Eventually(t, func() bool {
 		data, _ := os.ReadFile(log)
 		return strings.Count(string(data), "run\n") == 2
-	}, 10*time.Second, 50*time.Millisecond)
+	}, daemonTimeout, 50*time.Millisecond)
 	time.Sleep(500 * time.Millisecond)
 	data, err := os.ReadFile(log)
 	require.NoError(t, err)
@@ -95,5 +95,5 @@ func TestRunContinuesAfterMissingBoundary(t *testing.T) {
 	require.Eventually(t, func() bool {
 		data, _ := os.ReadFile(log)
 		return strings.Contains(string(data), "run\n")
-	}, 10*time.Second, 50*time.Millisecond)
+	}, daemonTimeout, 50*time.Millisecond)
 }

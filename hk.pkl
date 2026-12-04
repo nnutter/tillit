@@ -2,10 +2,10 @@
 // Both package paths name the same hk-config version, and that version must
 // target the hk pin in mise.toml.
 amends
-  "package://github.com/nnutter/hk-config/releases/download/v2.15.0-2/hk-config@2.15.0-2#/Config.pkl"
+  "package://github.com/nnutter/hk-config/releases/download/v2.15.0-3/hk-config@2.15.0-3#/Config.pkl"
 
 import
-  "package://github.com/nnutter/hk-config/releases/download/v2.15.0-2/hk-config@2.15.0-2#/Hooks.pkl"
+  "package://github.com/nnutter/hk-config/releases/download/v2.15.0-3/hk-config@2.15.0-3#/Hooks.pkl"
   as Hooks
 
 fail_fast = false
