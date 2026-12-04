@@ -8,6 +8,14 @@ description: Wait for Tillit branch validation, retrieve recorded failure eviden
 Use this skill when waiting for Tillit to validate a feature branch or when inspecting and fixing validation failures.
 Run commands from the feature worktree.
 
+## Commit as you go and delegate full validation
+
+Run targeted tests or reproductions as needed while developing or debugging.
+Commit each completed, coherent change as you go so Tillit can validate it.
+Before handing off, commit any remaining completed work.
+Leave full validation to Tillit and use `tillit feedback --wait --json` to get the result after committing.
+If Tillit is unavailable, report that full validation is pending.
+
 ## Retrieve validation status and feedback
 
 Inspect branch status (daemon state, validation, and verification per commit stack) with:
@@ -83,12 +91,6 @@ Before rewriting history, check that the working tree is clean and record a back
 git update-ref refs/agents/tillit-fixup/backup HEAD
 ```
 
-### Defer validation to a running daemon
-
-When `tillit status --json` reports `"daemon": "running"`, Tillit automatically runs the configured validation command against each updated commit stack.
-To defer full validation to Tillit, commit your change and run `tillit feedback --wait --json` for the daemon's result.
-Run the validation command directly only if the daemon is stopped, or run a targeted reproduction command when debugging a failure before committing.
-
 ### Upstream base commit failed
 
 When `base` is `true`, the failing commit is upstream history and cannot be amended or targeted with `git commit --fixup`.
@@ -97,7 +99,7 @@ Instead, create a new fix commit first in Git history (directly on top of `<boun
 ### Target stack is at HEAD
 
 1. Make the minimal fix needed for the failing validation check.
-1. If the daemon is not running (or to quickly check a narrow reproduction from `evidence.failures[].reproductions`), run the check locally to confirm the failure is resolved.
+1. Run a targeted check if it helps confirm the fix, using `evidence.failures[].reproductions` when available.
 1. Stage the changes and create a fixup commit targeting the stack tip:
 
 ```sh
@@ -113,7 +115,7 @@ feature_branch=$(git branch --show-current)
 git switch --detach "$target_tip"
 ```
 
-1. Implement the fix, running the failing validation command locally if the daemon is not running.
+1. Implement the fix and run targeted checks as needed.
 1. Stage the changes and create the fixup commit:
 
 ```sh
@@ -135,6 +137,5 @@ Keep original and `fixup!` commits separate unless the user explicitly requests 
 ## Verify and report
 
 1. Confirm the checkout is back on the feature branch with a clean working tree.
-1. If the daemon is running, use `tillit feedback --wait --json` to await validation of the updated stacks.
-   If the daemon is stopped, run the repository's validation checks on the final branch tip.
+1. Follow the validation workflow above for the updated stacks.
 1. Report each failing stack tip: either the fixup commit created and its verification result, or why the failure was left unaddressed because it cannot be resolved at that commit alone.
