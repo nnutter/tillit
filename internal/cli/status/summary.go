@@ -10,83 +10,105 @@ import (
 	"github.com/nnutter/tillit/internal/verifier"
 )
 
-func countValidation(outcomes []validator.BranchOutcome) (passed, failed, pending, running, errCount int) {
+type validationCounts struct {
+	passed, failed, pending, running, errors, skipped int
+}
+
+type verificationCounts struct {
+	verified, rejected, bypassed, pending, errors, skipped int
+}
+
+func countValidation(outcomes []validator.BranchOutcome) (counts validationCounts) {
 	for _, o := range outcomes {
 		switch o.State.(type) {
 		case validator.StatePassed:
-			passed++
+			counts.passed++
+		case validator.StateSkipped:
+			counts.skipped++
 		case validator.StateFailed:
-			failed++
+			counts.failed++
 		case validator.StateError:
-			errCount++
+			counts.errors++
 		case validator.StateRunning:
-			running++
+			counts.running++
 		case validator.StatePending, validator.StateRetry, nil:
-			pending++
+			counts.pending++
 		}
 	}
 	return
 }
 
-func countVerification(outcomes []verifier.BranchOutcome) (verified, rejected, bypassed, vpending, verr int) {
+func countVerification(outcomes []verifier.BranchOutcome) (counts verificationCounts) {
 	for _, o := range outcomes {
 		if o.Error != "" {
-			verr++
+			counts.errors++
 			continue
 		}
 		if o.Result == nil {
-			vpending++
+			counts.pending++
 			continue
 		}
 		switch o.Result.Status {
 		case verifier.Verified:
-			verified++
+			counts.verified++
 		case verifier.Rejected:
-			rejected++
+			counts.rejected++
 		case verifier.Bypassed:
-			bypassed++
+			counts.bypassed++
+		case verifier.Skipped:
+			counts.skipped++
 		default:
-			vpending++
+			counts.pending++
 		}
 	}
 	return
 }
 
 func buildSummary(branch validator.BranchResult, verification verifier.BranchResult, theme ui.Theme) string {
-	passed, failed, pending, running, errCount := countValidation(branch.Outcomes)
-	verified, rejected, bypassed, vpending, verr := countVerification(verification.Outcomes)
+	validation := countValidation(branch.Outcomes)
+	verified := countVerification(verification.Outcomes)
 
 	if !theme.ColorEnabled {
-		return fmt.Sprintf("Validation:   %d passed, %d failed, %d pending, %d running, %d error\nVerification: %d verified, %d rejected, %d bypassed, %d pending, %d error",
-			passed, failed, pending, running, errCount,
-			verified, rejected, bypassed, vpending, verr)
+		return fmt.Sprintf("Validation:   %s\nVerification: %s", plainValidationCounts(validation), plainVerificationCounts(verified))
 	}
-	return buildColoredSummary(passed, failed, pending, running, errCount, verified, rejected, bypassed, vpending, verr, theme)
+	return buildColoredSummary(validation, verified, theme)
 }
 
-func buildColoredSummary(passed, failed, pending, running, errCount, verified, rejected, bypassed, vpending, verr int, theme ui.Theme) string {
+func buildColoredSummary(validation validationCounts, verification verificationCounts, theme ui.Theme) string {
 	label := theme.SummaryLabel
 
 	validParts := lipgloss.JoinHorizontal(lipgloss.Left,
 		label.Render("Validation:   "),
-		theme.ValidationPassed.Render(fmt.Sprintf("%d passed", passed)), ", ",
-		theme.ValidationFailed.Render(fmt.Sprintf("%d failed", failed)), ", ",
-		label.Render(fmt.Sprintf("%d pending", pending)),
-		", ", theme.ValidationRunning.Render(fmt.Sprintf("%d running", running)),
+		theme.ValidationPassed.Render(fmt.Sprintf("%d passed", validation.passed)), ", ",
+		theme.ValidationFailed.Render(fmt.Sprintf("%d failed", validation.failed)), ", ",
+		label.Render(fmt.Sprintf("%d pending", validation.pending)),
+		", ", theme.ValidationRunning.Render(fmt.Sprintf("%d running", validation.running)),
+		", ", theme.ValidationStyle("skipped").Render(fmt.Sprintf("%d skipped", validation.skipped)),
 	)
-	if isPositive(errCount) {
+	if isPositive(validation.errors) {
 		validParts = lipgloss.JoinHorizontal(lipgloss.Left,
-			validParts, ", ", theme.ValidationError.Render(fmt.Sprintf("%d error", errCount)),
+			validParts, ", ", theme.ValidationError.Render(fmt.Sprintf("%d error", validation.errors)),
 		)
 	}
 	verifParts := lipgloss.JoinHorizontal(lipgloss.Left,
 		label.Render("Verification: "),
-		theme.VerificationVerified.Render(fmt.Sprintf("%d verified", verified)), ", ",
-		theme.VerificationRejected.Render(fmt.Sprintf("%d rejected", rejected)), ", ",
-		theme.VerificationBypassed.Render(fmt.Sprintf("%d bypassed", bypassed)),
+		theme.VerificationVerified.Render(fmt.Sprintf("%d verified", verification.verified)), ", ",
+		theme.VerificationRejected.Render(fmt.Sprintf("%d rejected", verification.rejected)), ", ",
+		theme.VerificationBypassed.Render(fmt.Sprintf("%d bypassed", verification.bypassed)), ", ",
+		theme.VerificationStyle("skipped").Render(fmt.Sprintf("%d skipped", verification.skipped)),
 	)
-	verifParts = appendPendingVerif(verifParts, vpending, verr, theme, label)
+	verifParts = appendPendingVerif(verifParts, verification.pending, verification.errors, theme, label)
 	return validParts + "\n" + verifParts
+}
+
+func plainValidationCounts(counts validationCounts) string {
+	return fmt.Sprintf("%d passed, %d failed, %d pending, %d running, %d error, %d skipped",
+		counts.passed, counts.failed, counts.pending, counts.running, counts.errors, counts.skipped)
+}
+
+func plainVerificationCounts(counts verificationCounts) string {
+	return fmt.Sprintf("%d verified, %d rejected, %d bypassed, %d pending, %d error, %d skipped",
+		counts.verified, counts.rejected, counts.bypassed, counts.pending, counts.errors, counts.skipped)
 }
 
 func appendPendingVerif(parts string, vpending, verr int, theme ui.Theme, label lipgloss.Style) string {

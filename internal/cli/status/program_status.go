@@ -32,13 +32,13 @@ func validationProgramStatus(outcomes []validator.BranchOutcome, quitting bool) 
 		}
 	}
 
-	passed, failed, pending, running, errCount := countValidation(outcomes)
-	failedTotal := failed + errCount
+	counts := countValidation(outcomes)
+	failedTotal := counts.failed + counts.errors
 
 	var ps *tea.ProgramStatus
 	switch {
-	case running > 0:
-		completed := passed + failedTotal
+	case counts.running > 0:
+		completed := counts.passed + counts.skipped + failedTotal
 		ps = &tea.ProgramStatus{
 			State:       tea.ProgramStateWorking,
 			App:         "tillit",
@@ -52,17 +52,20 @@ func validationProgramStatus(outcomes []validator.BranchOutcome, quitting bool) 
 			App:     "tillit",
 			Message: fmt.Sprintf("%d/%d failed", failedTotal, total),
 		}
-	case pending > 0:
+	case counts.pending > 0:
 		ps = &tea.ProgramStatus{
 			State:   tea.ProgramStateBlocked,
 			App:     "tillit",
-			Message: fmt.Sprintf("%d/%d pending", pending, total),
+			Message: fmt.Sprintf("%d/%d pending", counts.pending, total),
 		}
 	default:
 		ps = &tea.ProgramStatus{
 			State:   tea.ProgramStateDone,
 			App:     "tillit",
-			Message: fmt.Sprintf("%d/%d passed", passed, total),
+			Message: fmt.Sprintf("%d/%d passed", counts.passed, total),
+		}
+		if counts.skipped > 0 {
+			ps.Message = fmt.Sprintf("%d passed, %d skipped", counts.passed, counts.skipped)
 		}
 	}
 

@@ -81,6 +81,33 @@ func ResetStackValidation(ctx context.Context, repoPath string, stack commitstac
 	return resetStackValidation(ctx, repo, gitDir, stack)
 }
 
+// SkipStackValidation records a completed skip for the selected stack's inputs.
+// Verification honors the same decision through the validation report.
+func SkipStackValidation(ctx context.Context, repoPath string, stack commitstack.Stack) error {
+	repo, gitDir, err := repository.Open(repoPath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = repo.Close() }()
+	validation, err := lookupStackValidation(ctx, validationStore{}, repo, gitDir, stack, false)
+	if err != nil {
+		return err
+	}
+	if validation.configErr != nil {
+		return validation.configErr
+	}
+	db, err := openState(ctx, gitDir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+	if err := ensureBranchValidation(ctx, db.DB); err != nil {
+		return err
+	}
+	_, err = recordBranchOutcome(ctx, db.DB, validation.commandKey, stack, BranchOutcome{State: StateSkipped{}})
+	return err
+}
+
 func resetStackValidation(ctx context.Context, repo repoType, gitDir string, stack commitstack.Stack) (bool, error) {
 	db, ok, err := openExistingState(ctx, gitDir)
 	if err != nil {
@@ -187,14 +214,21 @@ func validateStack(ctx context.Context, db stateDB, repo repoType, gitDir, dest,
 	if outcome.State.Cached() {
 		return outcome, true, nil
 	}
+	if len(validation.config.Command) == 0 {
+		return outcome, false, nil
+	}
 
 	// Persist a transient "running" state so tillit status shows progress
 	// instead of "pending" while the command executes.
 	outcome.State = StateRunning{}
 	outcome.Error = ""
 	outcome.Evidence = nil
-	if err := recordBranchOutcome(ctx, db.DB, validation.commandKey, stack, outcome); err != nil {
+	started, err := recordBranchOutcome(ctx, db.DB, validation.commandKey, stack, outcome)
+	if err != nil {
 		return outcome, false, fmt.Errorf("record running validation: %w", err)
+	}
+	if !started {
+		return skippedOutcome(stack, isBase), true, nil
 	}
 	if err := prepareBranchCheckout(ctx, gitDir, dest, outcome.Hash); err != nil {
 		outcome.State, outcome.Error = StateError{}, err.Error()
@@ -210,8 +244,12 @@ func validateStack(ctx context.Context, db stateDB, repo repoType, gitDir, dest,
 }
 
 func finishBranchValidation(ctx context.Context, db stateDB, gitDir, dest, key, baseRef string, stack commitstack.Stack, outcome BranchOutcome) (BranchOutcome, error) {
-	if err := recordBranchOutcome(ctx, db.DB, key, stack, outcome); err != nil {
+	recorded, err := recordBranchOutcome(ctx, db.DB, key, stack, outcome)
+	if err != nil {
 		return outcome, fmt.Errorf("record branch validation: %w", err)
+	}
+	if !recorded {
+		return skippedOutcome(stack, outcome.Base), nil
 	}
 	if isFailedState(outcome.State) {
 		if err := recordReproductions(ctx, db, gitDir, dest, key, baseRef, stack, outcome); err != nil {
@@ -226,6 +264,13 @@ func finishBranchValidation(ctx context.Context, db stateDB, gitDir, dest, key, 
 	return outcome, nil
 }
 
+func skippedOutcome(stack commitstack.Stack, isBase bool) BranchOutcome {
+	outcome := pendingStackOutcome(stack, isBase)
+	outcome.State = StateSkipped{}
+	outcome.Identities = compareValidationIdentities(stack, validationRun{changeID: stack.ChangeID, patchHash: stack.PatchHash, stackKey: stack.Key}, isBase)
+	return outcome
+}
+
 func recordReproductions(ctx context.Context, db stateDB, gitDir, dest, key, baseRef string, stack commitstack.Stack, outcome BranchOutcome) error {
 	if outcome.Evidence == nil {
 		return nil
@@ -236,7 +281,7 @@ func recordReproductions(ctx context.Context, db stateDB, gitDir, dest, key, bas
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := recordBranchOutcome(ctx, db.DB, key, stack, outcome); err != nil {
+	if _, err := recordBranchOutcome(ctx, db.DB, key, stack, outcome); err != nil {
 		return fmt.Errorf("record isolated reproductions: %w", err)
 	}
 	return nil

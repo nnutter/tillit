@@ -31,7 +31,7 @@ type CommitReport struct {
 
 // Build constructs a Report from validation outcomes.
 func Build(result validator.BranchResult) Report {
-	summary := map[string]int{"passed": 0, "failed": 0, "pending": 0, "running": 0, "error": 0}
+	summary := map[string]int{"passed": 0, "skipped": 0, "failed": 0, "pending": 0, "running": 0, "error": 0}
 	commits := make([]CommitReport, 0, len(result.Outcomes))
 	for _, commit := range result.Outcomes {
 		summary[commit.State.String()]++
@@ -58,8 +58,8 @@ func WriteJSON(w io.Writer, report Report) error {
 // WriteText writes a human-readable summary of report to w.
 func WriteText(w io.Writer, report Report) error {
 	var text strings.Builder
-	_, _ = fmt.Fprintf(&text, "%s: %d passed, %d failed, %d pending, %d running, %d errors\n",
-		report.Branch, report.Summary["passed"], report.Summary["failed"], report.Summary["pending"], report.Summary["running"], report.Summary["error"])
+	_, _ = fmt.Fprintf(&text, "%s: %d passed, %d skipped, %d failed, %d pending, %d running, %d errors\n",
+		report.Branch, report.Summary["passed"], report.Summary["skipped"], report.Summary["failed"], report.Summary["pending"], report.Summary["running"], report.Summary["error"])
 	for _, commit := range report.Commits {
 		if commit.Error == "" {
 			continue

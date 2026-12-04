@@ -81,12 +81,12 @@ func branchValidationColumn(ctx context.Context, db validationQuerier, name stri
 	return exists, err
 }
 
-func recordBranchOutcome(ctx context.Context, db *sql.DB, key string, stack commitstack.Stack, outcome BranchOutcome) error {
+func recordBranchOutcome(ctx context.Context, db *sql.DB, key string, stack commitstack.Stack, outcome BranchOutcome) (bool, error) {
 	var raw string
 	if outcome.Evidence != nil {
 		data, err := json.Marshal(outcome.Evidence)
 		if err != nil {
-			return err
+			return false, err
 		}
 		raw = string(data)
 	}
@@ -96,7 +96,8 @@ func recordBranchOutcome(ctx context.Context, db *sql.DB, key string, stack comm
 	}
 	// Keep the last completed identities available for status while the
 	// current attempt is running or has encountered an infrastructure error.
-	_, err := db.ExecContext(ctx, `
+	// A skip entered while a worker is active takes precedence over its result.
+	result, err := db.ExecContext(ctx, `
 		INSERT INTO branch_validation (commit_hash, input, state, error, evidence, change_id, patch_hash, stack_key, completed_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (commit_hash, input) DO UPDATE SET
@@ -104,10 +105,16 @@ func recordBranchOutcome(ctx context.Context, db *sql.DB, key string, stack comm
 			change_id = CASE WHEN excluded.completed_at = 0 THEN branch_validation.change_id ELSE excluded.change_id END,
 			patch_hash = CASE WHEN excluded.completed_at = 0 THEN branch_validation.patch_hash ELSE excluded.patch_hash END,
 			stack_key = CASE WHEN excluded.completed_at = 0 THEN branch_validation.stack_key ELSE excluded.stack_key END,
-			completed_at = CASE WHEN excluded.completed_at = 0 OR branch_validation.state = excluded.state
+			completed_at = CASE WHEN excluded.state = 'skipped' THEN excluded.completed_at
+				WHEN excluded.completed_at = 0 OR branch_validation.state = excluded.state
 				THEN branch_validation.completed_at ELSE excluded.completed_at END
+		WHERE excluded.state = 'skipped' OR branch_validation.state <> 'skipped'
 	`, stack.Tip, key, outcome.State.String(), outcome.Error, raw, stack.ChangeID, stack.PatchHash, stack.Key, completedAt)
-	return err
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n > 0, err
 }
 
 func clearRunningOutcome(ctx context.Context, db *sql.DB, key, hash string) error {
@@ -166,7 +173,7 @@ func readValidationRun(ctx context.Context, store validationStore, stack commits
 		FROM branch_validation
 		WHERE input = ?1 AND (
 			(commit_hash = ?2 AND (state IN ('retry', 'running', 'error') OR stack_key = ''))
-			OR (state IN ('passed', 'failed') AND stack_key <> ''
+			OR (state IN ('passed', 'failed', 'skipped') AND stack_key <> ''
 				AND (NOT ?3 OR change_id = ?4)
 				AND (NOT ?5 OR patch_hash = ?6)
 				AND (NOT ?7 OR stack_key = ?8))
@@ -249,7 +256,7 @@ func requestValidationRetry(ctx context.Context, db *sql.DB, stack commitstack.S
 		VALUES (?, ?, 'retry', '', ?, ?, ?)
 		ON CONFLICT (commit_hash, input) DO UPDATE SET
 			state = excluded.state, error = '', evidence = ''
-		WHERE branch_validation.state IN ('passed', 'failed', 'error')
+		WHERE branch_validation.state IN ('passed', 'failed', 'skipped', 'error')
 	`, stack.Tip, key, stack.ChangeID, stack.PatchHash, stack.Key)
 	if err != nil {
 		return false, err

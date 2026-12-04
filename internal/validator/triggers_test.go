@@ -10,7 +10,57 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nnutter/tillit/internal/validator"
+	"github.com/nnutter/tillit/internal/verifier"
 )
+
+func TestSkippedChecksFollowValidationTriggers(t *testing.T) {
+	cases := []struct {
+		name    string
+		trigger string
+		reuse   bool
+	}{
+		{name: "change matches after a message rewrite", trigger: "change", reuse: true},
+		{name: "commits require the same stack", trigger: "commits"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			dir := validationRepo(t)
+			log := filepath.Join(t.TempDir(), "log")
+			writeTriggerConfig(t, dir, log, "", []string{tc.trigger})
+			writeFile(t, filepath.Join(dir, "file.txt"), "first\n")
+			runGit(t, dir, "add", "file.txt")
+			runGit(t, dir, "commit", "-m", stackMessage("first", true))
+
+			before, err := validator.ReportBranch(ctx, dir)
+			require.NoError(t, err)
+			require.Len(t, before.Snapshot.Stacks, 2)
+			require.NoError(t, validator.SkipStackValidation(ctx, dir, before.Snapshot.Stacks[1]))
+			require.Equal(t, validator.StateSkipped{}, validateOne(t, dir).State)
+
+			runGit(t, dir, "commit", "--amend", "-m", stackMessage("rewritten", true))
+			current, err := validator.ReportBranch(ctx, dir)
+			require.NoError(t, err)
+			require.Len(t, current.Outcomes, 2)
+			verification, err := verifier.VerifyBranch(ctx, dir)
+			require.NoError(t, err)
+			require.Len(t, verification.Outcomes, 2)
+			require.NotNil(t, verification.Outcomes[1].Result)
+			if tc.reuse {
+				require.Equal(t, validator.StateSkipped{}, current.Outcomes[1].State)
+				require.Equal(t, verifier.Skipped, verification.Outcomes[1].Result.Status)
+				reset, err := validator.ResetValidation(ctx, dir, current.Outcomes[1].Hash)
+				require.NoError(t, err)
+				require.True(t, reset)
+			} else {
+				require.Equal(t, validator.StatePending{}, current.Outcomes[1].State)
+				require.Equal(t, verifier.Bypassed, verification.Outcomes[1].Result.Status)
+			}
+			require.Equal(t, validator.StatePassed{}, validateOne(t, dir).State)
+			require.Equal(t, []string{before.Snapshot.Base, current.Snapshot.Head}, logLines(t, log))
+		})
+	}
+}
 
 func TestValidationTriggersSelectCompletedRuns(t *testing.T) {
 	cases := []struct {

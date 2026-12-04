@@ -25,6 +25,7 @@ const (
 	Verified Status = "verified"
 	Rejected Status = "rejected"
 	Bypassed Status = "bypassed"
+	Skipped  Status = "skipped"
 )
 
 func (s Status) valid() bool {
