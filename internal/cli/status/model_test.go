@@ -157,6 +157,20 @@ func TestViewOmitsAutoRefreshFooter(t *testing.T) {
 	assert.NotContains(t, plain, "last updated")
 }
 
+func TestDaemonControlsAppearOnlyInExpandedHelp(t *testing.T) {
+	branch, verification := sampleStatusData()
+	m := NewModel(branch, verification, daemon.State{Running: true}, ui.New(true, true))
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	assert.NotContains(t, next.View().Content, "pause/resume")
+	assert.NotContains(t, next.View().Content, "stop validation")
+
+	next, _ = next.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
+	help := next.View().Content
+	assert.Contains(t, help, "pause/resume")
+	assert.Contains(t, help, "stop validation")
+	assert.LessOrEqual(t, lipgloss.Height(help), 30)
+}
+
 func TestFeedbackGoToEnd(t *testing.T) {
 	branch, verification := sampleStatusData()
 	for _, key := range []tea.KeyPressMsg{{Code: 'G', Text: "G"}, {Code: tea.KeyEnd}} {

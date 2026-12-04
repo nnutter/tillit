@@ -11,6 +11,7 @@ import (
 	"charm.land/bubbles/v2/table"
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/nnutter/commitstack"
 
 	"github.com/nnutter/tillit/internal/daemon"
@@ -49,7 +50,7 @@ func (k KeyMap) FullHelp() [][]key.Binding {
 }
 
 func (k KeyMap) ShortHelp() []key.Binding {
-	return []key.Binding{k.Up, k.Down, k.Detail, k.Retry, k.RetryFailed, k.Skip, k.Pause, k.Stop, k.Help}
+	return []key.Binding{k.Up, k.Down, k.Detail, k.Retry, k.RetryFailed, k.Skip, k.Help}
 }
 
 func defaultKeyMap() KeyMap {
@@ -97,12 +98,10 @@ func defaultKeyMap() KeyMap {
 		Pause: key.NewBinding(
 			key.WithKeys("p"),
 			key.WithHelp("p", "pause/resume"),
-			key.WithDisabled(),
 		),
 		Stop: key.NewBinding(
 			key.WithKeys("S"),
 			key.WithHelp("S", "stop validation"),
-			key.WithDisabled(),
 		),
 		Quit: key.NewBinding(
 			key.WithKeys("q", "esc"),
@@ -297,14 +296,20 @@ func (m model) renderDetail() string {
 	return body
 }
 
+func (m *model) resizeTableHeight() {
+	if m.height == 0 {
+		return
+	}
+	extraHelpRows := max(0, lipgloss.Height(m.help.View(m.keys))-1)
+	m.table.SetHeight(max(2, m.height-12-extraHelpRows))
+}
+
 func (m *model) setController(ctrl daemonController) {
 	m.controller = ctrl
 	if ctrl == nil {
 		return
 	}
 	m.paused = ctrl.Paused()
-	m.keys.Pause.SetEnabled(true)
-	m.keys.Stop.SetEnabled(true)
 	m.keys.QuitAndStop.SetEnabled(false)
 }
 
@@ -601,9 +606,9 @@ func updateWindowSizeMsg(m *model, msg tea.WindowSizeMsg) (tea.Model, tea.Cmd) {
 	w := m.tableWidth()
 	h := max(8, msg.Height-12)
 	m.table.SetWidth(w)
-	m.table.SetHeight(h)
-	m.rebuildTableLocked()
 	m.help.SetWidth(w)
+	m.resizeTableHeight()
+	m.rebuildTableLocked()
 	vw := max(40, w-10)
 	vh := max(8, h-8)
 	m.detailViewport.SetWidth(vw)
@@ -654,6 +659,7 @@ func updateTableKey(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return *m, tea.Quit
 	case key.Matches(msg, m.keys.Help):
 		m.help.ShowAll = !m.help.ShowAll
+		m.resizeTableHeight()
 		return *m, nil
 	case key.Matches(msg, m.keys.Detail):
 		return openDetail(m)
