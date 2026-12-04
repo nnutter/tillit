@@ -31,6 +31,7 @@ type KeyMap struct {
 	Detail      key.Binding
 	Retry       key.Binding
 	RetryFailed key.Binding
+	Skip        key.Binding
 	Pause       key.Binding
 	Stop        key.Binding
 	Quit        key.Binding
@@ -42,13 +43,13 @@ type KeyMap struct {
 func (k KeyMap) FullHelp() [][]key.Binding {
 	return [][]key.Binding{
 		{k.Up, k.Down, k.PageUp, k.PageDown, k.Top, k.Bottom},
-		{k.Detail, k.Retry, k.RetryFailed, k.Pause, k.Stop, k.Help},
+		{k.Detail, k.Retry, k.RetryFailed, k.Skip, k.Pause, k.Stop, k.Help},
 		{k.Quit, k.QuitAndStop, k.ForceQuit},
 	}
 }
 
 func (k KeyMap) ShortHelp() []key.Binding {
-	return []key.Binding{k.Up, k.Down, k.Detail, k.Retry, k.RetryFailed, k.Pause, k.Stop, k.Help}
+	return []key.Binding{k.Up, k.Down, k.Detail, k.Retry, k.RetryFailed, k.Skip, k.Pause, k.Stop, k.Help}
 }
 
 func defaultKeyMap() KeyMap {
@@ -88,6 +89,10 @@ func defaultKeyMap() KeyMap {
 		RetryFailed: key.NewBinding(
 			key.WithKeys("R"),
 			key.WithHelp("R", "retry failed"),
+		),
+		Skip: key.NewBinding(
+			key.WithKeys("S"),
+			key.WithHelp("S", "skip"),
 		),
 		Pause: key.NewBinding(
 			key.WithKeys("p"),
@@ -177,6 +182,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return updateRetryMsg(&m, msg)
 	case retryBatchMsg:
 		return updateRetryBatchMsg(&m, msg)
+	case skipMsg:
+		return updateSkipMsg(&m, msg)
 	case tea.WindowSizeMsg:
 		return updateWindowSizeMsg(&m, msg)
 	case tea.BackgroundColorMsg:
@@ -366,6 +373,12 @@ type retryTarget struct {
 	hasStack bool
 }
 
+type skipMsg struct {
+	hash   string
+	status refreshMsg
+	err    error
+}
+
 // NewModel creates a status model.
 func NewModel(branch validator.BranchResult, verification verifier.BranchResult, daemonState daemon.State, theme ui.Theme) model {
 	return NewModelWithRepo(branch, verification, daemonState, theme, "", defaultRefreshInterval)
@@ -514,6 +527,23 @@ func updateRetryBatchMsg(m *model, msg retryBatchMsg) (tea.Model, tea.Cmd) {
 	return *m, nil
 }
 
+func updateSkipMsg(m *model, msg skipMsg) (tea.Model, tea.Cmd) {
+	if msg.err != nil {
+		m.fetchErr = fmt.Errorf("skip checks: %w", msg.err)
+		return *m, nil
+	}
+	if m.detailHash == msg.hash {
+		m.showDetail = false
+		m.detailHash = ""
+		m.pendingG = false
+	}
+	m.refreshGen++
+	msg.status.gen = m.refreshGen
+	next, _ := updateRefreshMsg(m, msg.status)
+	// The periodic refresh already has a tick scheduled.
+	return next, nil
+}
+
 func applyRetryResult(m *model, msg retryMsg) bool {
 	if !msg.anyReset() {
 		return false
@@ -612,6 +642,10 @@ func updateKeyMsg(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.showDetail {
 		return updateDetailKey(m, msg)
 	}
+	return updateTableKey(m, msg)
+}
+
+func updateTableKey(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case key.Matches(msg, m.keys.ForceQuit, m.keys.Quit):
 		m.quitting = true
@@ -625,6 +659,12 @@ func updateKeyMsg(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return retrySelected(m)
 	case key.Matches(msg, m.keys.RetryFailed):
 		return retryFailed(m)
+	case key.Matches(msg, m.keys.Skip):
+		cursor := m.table.Cursor()
+		if isCursorValid(cursor, len(m.branch.Outcomes)) {
+			return skipOutcome(m, m.branch.Outcomes[cursor].Hash)
+		}
+		return *m, nil
 	case key.Matches(msg, m.keys.Pause):
 		return togglePause(m)
 	case key.Matches(msg, m.keys.Stop):
@@ -653,6 +693,8 @@ func updateDetailKey(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return *m, nil
 	case key.Matches(msg, m.keys.Retry):
 		return retryDetail(m)
+	case key.Matches(msg, m.keys.Skip):
+		return skipOutcome(m, m.detailHash)
 	}
 	// gg goes to top, G goes to bottom.
 	if msg.String() == "g" {
@@ -791,6 +833,25 @@ func retryOutcome(m *model, outcome validator.BranchOutcome) (tea.Model, tea.Cmd
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		return resetStackMsg(ctx, repo, hash, stack, hasStack)
+	}
+}
+
+func skipOutcome(m *model, hash string) (tea.Model, tea.Cmd) {
+	if m.repo == "" {
+		return *m, nil
+	}
+	stack, ok := stackForHash(m.branch.Snapshot.Stacks, hash)
+	if !ok {
+		return *m, nil
+	}
+	repo := m.repo
+	return *m, func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := validator.SkipStackValidation(ctx, repo, stack); err != nil {
+			return skipMsg{hash: hash, err: err}
+		}
+		return skipMsg{hash: hash, status: fetchStatusMsg(ctx, repo)}
 	}
 }
 

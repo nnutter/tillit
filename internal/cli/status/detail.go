@@ -32,7 +32,6 @@ func formatFeedback(outcome validator.BranchOutcome, theme ui.Theme) string {
 	if outcome.Evidence == nil {
 		b.WriteString("\n")
 		b.WriteString("No feedback recorded for this commit.\n")
-		b.WriteString("It is either pending/running (daemon still validating)\nor has passed without evidence (check `tillit feedback --json`).\n")
 		return b.String()
 	}
 	b.WriteString("\n")
@@ -93,5 +92,5 @@ func detailFooter(colorEnabled bool) string {
 		sep = "  •  "
 		footer = "gg/G top/bottom  •  ^b/^f page  •  ↑/↓ scroll  •  esc to close"
 	}
-	return "r retry" + sep + footer
+	return "r retry" + sep + "S skip" + sep + footer
 }

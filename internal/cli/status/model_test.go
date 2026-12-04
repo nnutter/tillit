@@ -379,6 +379,26 @@ func TestRetryKeyResetsValidationToPending(t *testing.T) {
 	require.Equal(t, validator.StatePending{}, report.Outcomes[2].State)
 }
 
+func TestSkipKeyUpdatesOnlyTheSelectedChange(t *testing.T) {
+	dir, _ := setupFailedRepo(t)
+	initial := fetchStatusMsg(t.Context(), dir)
+	require.NoError(t, initial.fetchErr)
+	m := NewModelWithRepo(initial.branch, initial.verification, daemon.State{}, ui.New(true, true), dir, defaultRefreshInterval)
+	assert.Contains(t, stripANSI(m.View().Content), "S skip")
+	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	next, _ = next.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	next, cmd := next.Update(tea.KeyPressMsg{Code: 'S', Text: "S"})
+	require.NotNil(t, cmd)
+	next, _ = next.Update(cmd())
+	m = next.(model)
+	require.NoError(t, m.fetchErr)
+	assert.Equal(t, validator.StatePassed{}, m.branch.Outcomes[0].State)
+	assert.Equal(t, validator.StatePassed{}, m.branch.Outcomes[1].State)
+	assert.Equal(t, validator.StateSkipped{}, m.branch.Outcomes[2].State)
+	assert.Equal(t, verifier.Skipped, m.verification.Outcomes[2].Result.Status)
+	assert.Contains(t, stripANSI(m.View().Content), "↷ skipped")
+}
+
 func TestRetryFailedKeyResetsOnlyFailedCommits(t *testing.T) {
 	dir, branch := setupFailedRepo(t)
 	// Add a second failing commit so multiple failed stacks are reset at once.
