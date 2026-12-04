@@ -1,6 +1,8 @@
 package cli_test
 
 import (
+	"bytes"
+	"context"
 	json "encoding/json/v2"
 	"os"
 	"path/filepath"
@@ -11,8 +13,106 @@ import (
 	"github.com/go-git/go-git/v6/plumbing/object"
 	"github.com/stretchr/testify/require"
 
+	"github.com/nnutter/tillit/internal/cli"
+	"github.com/nnutter/tillit/internal/daemon"
 	"github.com/nnutter/tillit/internal/validator"
 )
+
+func TestFeedbackWaitReportsFirstFailureWithLaterStackPending(t *testing.T) {
+	dir := cleanRepo(t)
+	gate := filepath.Join(t.TempDir(), "release")
+	writeConfig(t, dir, []string{"sh", "-c", `
+if [ -f fail ]; then
+  while [ ! -f "$1" ]; do sleep 0.05; done
+  printf '%s\n' 'intentional validation failure'
+  exit 1
+fi
+`, "validation", gate}, "")
+	repo, err := git.PlainOpen(dir)
+	require.NoError(t, err)
+	defer func() { _ = repo.Close() }()
+	wt, err := repo.Worktree()
+	require.NoError(t, err)
+	for _, file := range []string{"fail", "later"} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, file), []byte(file), 0o644))
+		_, err = wt.Add(file)
+		require.NoError(t, err)
+		_, err = wt.Commit("add "+file, new(git.CommitOptions{
+			Author: new(object.Signature{Name: "Test", Email: "test@example.com", When: time.Now()}),
+		}))
+		require.NoError(t, err)
+	}
+
+	out, err := runCLI(t, dir, "feedback", "--wait", "--json")
+	require.ErrorContains(t, err, "daemon is stopped")
+	require.Empty(t, out)
+
+	root := cli.New("0.1.0")
+	var stdout bytes.Buffer
+	root.SetOut(&stdout)
+	root.SetArgs([]string{"feedback", "--wait", "--json"})
+	ctrl, err := daemon.StartInProcess(t.Context(), dir)
+	require.NoError(t, err)
+	t.Cleanup(ctrl.Close)
+	require.Eventually(t, func() bool {
+		result, err := validator.ReportBranch(t.Context(), dir)
+		if err != nil {
+			return false
+		}
+		if len(result.Outcomes) != 3 {
+			return false
+		}
+		return result.Outcomes[1].State.String() == "running"
+	}, 10*time.Second, 50*time.Millisecond)
+	ctrl.SetPaused(true)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- root.ExecuteContext(ctx) }()
+	select {
+	case err := <-done:
+		require.FailNow(t, "feedback returned before validation finished", "%v", err)
+	case <-time.After(350 * time.Millisecond):
+	}
+	require.NoError(t, os.WriteFile(gate, nil, 0o644))
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-ctx.Done():
+		require.FailNow(t, "feedback did not return after validation failed")
+	}
+
+	var report struct {
+		Summary map[string]int `json:"summary"`
+		Commits []struct {
+			State    string              `json:"validation"`
+			Evidence *validator.Evidence `json:"evidence"`
+		} `json:"commits"`
+	}
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &report))
+	require.Equal(t, 1, report.Summary["failed"])
+	require.Equal(t, 1, report.Summary["pending"])
+	require.Len(t, report.Commits, 3)
+	require.Equal(t, "failed", report.Commits[1].State)
+	require.NotNil(t, report.Commits[1].Evidence)
+	require.Contains(t, report.Commits[1].Evidence.Output, "intentional validation failure")
+	require.Equal(t, "pending", report.Commits[2].State)
+}
+
+func TestFeedbackWaitUsesCachedSuccessWithoutDaemon(t *testing.T) {
+	dir := cleanRepo(t)
+	writeConfig(t, dir, []string{"true"}, "")
+	_, err := validator.ValidateBranch(t.Context(), dir)
+	require.NoError(t, err)
+
+	out := execute(t, dir, "feedback", "--wait", "--json")
+	var report struct {
+		Summary map[string]int `json:"summary"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &report))
+	require.Equal(t, 1, report.Summary["passed"])
+}
 
 func TestFeedbackReportsGoFailureWithoutRunningChecks(t *testing.T) {
 	dir := cleanRepo(t)

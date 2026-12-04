@@ -126,12 +126,12 @@ func clearRunningOutcome(ctx context.Context, db *sql.DB, key, hash string) erro
 }
 
 type validationStore struct {
-	db            *sql.DB
+	db            validationQuerier
 	hasEvidence   bool
 	hasIdentities bool
 }
 
-func readValidationStore(ctx context.Context, db *sql.DB, includeEvidence bool) (validationStore, error) {
+func readValidationStore(ctx context.Context, db validationQuerier, includeEvidence bool) (validationStore, error) {
 	store := validationStore{db: db}
 	if db == nil {
 		return store, nil
