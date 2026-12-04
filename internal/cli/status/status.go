@@ -32,20 +32,20 @@ By default, status renders an interactive TUI (Bubble Tea + Bubbles + Lip Gloss)
 when attached to a terminal, and a plain, scriptable summary otherwise.
 Use --simple for plain output, --json for machine-readable JSON,
 and --interactive to force the TUI.
-The design language is centralized in internal/ui/theme.go and uses
-semantic colors for every state (passed/failed/pending/running/error, verified/rejected/bypassed).
 The TUI auto-refreshes every 250ms (configurable with --interval) so that
 validation states transition pending → running → passed/failed without restart.
 Status runs the daemon in-process when attached to a terminal and no daemon
 is already running, so quitting status also stops the daemon; use --no-start
 to disable auto-start (--simple and --json imply --no-start).
 The daemon pauses scheduling during a Git rebase and resumes when it ends.
+Press G or End to go to the end of the table or the feedback view.
 In the TUI, select a commit and press <enter> to see its feedback in a pop-over
-(scroll with ↑/↓, esc/enter to close). Press r on a commit to reset its
-validation and verification to pending for retry, or R to retry all failed
-commits.
+(scroll with ↑/↓, esc/enter to close). Press s to skip validation and verification
+for the selected change. The skip follows the configured validation triggers.
+Press r to retry the selected change, including skipped changes, or R to
+retry all failed commits.
 When running the daemon in-process, press p to pause or resume scheduling and
-s to stop a running validation.
+S to stop a running validation.
 Press q to quit (or Q to quit and stop an external daemon).
 `,
 		Args: cobra.NoArgs,

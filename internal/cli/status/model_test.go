@@ -157,6 +157,36 @@ func TestViewOmitsAutoRefreshFooter(t *testing.T) {
 	assert.NotContains(t, plain, "last updated")
 }
 
+func TestDaemonControlsAppearOnlyInExpandedHelp(t *testing.T) {
+	branch, verification := sampleStatusData()
+	m := NewModel(branch, verification, daemon.State{Running: true}, ui.New(true, true))
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	assert.NotContains(t, next.View().Content, "pause/resume")
+	assert.NotContains(t, next.View().Content, "stop validation")
+
+	next, _ = next.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
+	help := next.View().Content
+	assert.Contains(t, help, "pause/resume")
+	assert.Contains(t, help, "stop validation")
+	assert.LessOrEqual(t, lipgloss.Height(help), 30)
+}
+
+func TestFeedbackGoToEnd(t *testing.T) {
+	branch, verification := sampleStatusData()
+	for _, key := range []tea.KeyPressMsg{{Code: 'G', Text: "G"}, {Code: tea.KeyEnd}} {
+		t.Run(key.String(), func(t *testing.T) {
+			m := NewModel(branch, verification, daemon.State{}, ui.New(false, true))
+			m.showDetail = true
+			m.detailHash = branch.Outcomes[0].Hash
+			m.detailViewport.SetContent(strings.Repeat("Output\n", 30) + "End of feedback")
+			assert.NotContains(t, m.View().Content, "End of feedback")
+
+			next, _ := m.Update(key)
+			assert.Contains(t, next.View().Content, "End of feedback")
+		})
+	}
+}
+
 func TestHeaderLayout(t *testing.T) {
 	branch, verification := sampleStatusData()
 	m := NewModelWithRepo(branch, verification, daemon.State{Running: true}, ui.New(true, true), "/tmp/repo", 250*time.Millisecond)
@@ -379,6 +409,26 @@ func TestRetryKeyResetsValidationToPending(t *testing.T) {
 	require.Equal(t, validator.StatePending{}, report.Outcomes[2].State)
 }
 
+func TestSkipKeyUpdatesOnlyTheSelectedChange(t *testing.T) {
+	dir, _ := setupFailedRepo(t)
+	initial := fetchStatusMsg(t.Context(), dir)
+	require.NoError(t, initial.fetchErr)
+	m := NewModelWithRepo(initial.branch, initial.verification, daemon.State{}, ui.New(true, true), dir, defaultRefreshInterval)
+	assert.Contains(t, stripANSI(m.View().Content), "s skip")
+	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	next, _ = next.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	next, cmd := next.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
+	require.NotNil(t, cmd)
+	next, _ = next.Update(cmd())
+	m = next.(model)
+	require.NoError(t, m.fetchErr)
+	assert.Equal(t, validator.StatePassed{}, m.branch.Outcomes[0].State)
+	assert.Equal(t, validator.StatePassed{}, m.branch.Outcomes[1].State)
+	assert.Equal(t, validator.StateSkipped{}, m.branch.Outcomes[2].State)
+	assert.Equal(t, verifier.Skipped, m.verification.Outcomes[2].Result.Status)
+	assert.Contains(t, stripANSI(m.View().Content), "↷ skipped")
+}
+
 func TestRetryFailedKeyResetsOnlyFailedCommits(t *testing.T) {
 	dir, branch := setupFailedRepo(t)
 	// Add a second failing commit so multiple failed stacks are reset at once.
@@ -492,7 +542,7 @@ func TestModelPauseAndStopControls(t *testing.T) {
 	require.False(t, ctrl.paused)
 	require.Contains(t, m.View().Content, "Tillit running")
 
-	next, _ = m.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'S', Text: "S"})
 	m = next.(model)
 	require.Equal(t, 1, ctrl.stopCalls)
 	require.True(t, ctrl.paused)

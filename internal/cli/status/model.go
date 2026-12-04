@@ -11,6 +11,7 @@ import (
 	"charm.land/bubbles/v2/table"
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/nnutter/commitstack"
 
 	"github.com/nnutter/tillit/internal/daemon"
@@ -31,6 +32,7 @@ type KeyMap struct {
 	Detail      key.Binding
 	Retry       key.Binding
 	RetryFailed key.Binding
+	Skip        key.Binding
 	Pause       key.Binding
 	Stop        key.Binding
 	Quit        key.Binding
@@ -42,13 +44,13 @@ type KeyMap struct {
 func (k KeyMap) FullHelp() [][]key.Binding {
 	return [][]key.Binding{
 		{k.Up, k.Down, k.PageUp, k.PageDown, k.Top, k.Bottom},
-		{k.Detail, k.Retry, k.RetryFailed, k.Pause, k.Stop, k.Help},
+		{k.Detail, k.Retry, k.RetryFailed, k.Skip, k.Pause, k.Stop, k.Help},
 		{k.Quit, k.QuitAndStop, k.ForceQuit},
 	}
 }
 
 func (k KeyMap) ShortHelp() []key.Binding {
-	return []key.Binding{k.Up, k.Down, k.Detail, k.Retry, k.RetryFailed, k.Pause, k.Stop, k.Help}
+	return []key.Binding{k.Up, k.Down, k.Detail, k.Retry, k.RetryFailed, k.Skip, k.Help}
 }
 
 func defaultKeyMap() KeyMap {
@@ -89,15 +91,17 @@ func defaultKeyMap() KeyMap {
 			key.WithKeys("R"),
 			key.WithHelp("R", "retry failed"),
 		),
+		Skip: key.NewBinding(
+			key.WithKeys("s"),
+			key.WithHelp("s", "skip"),
+		),
 		Pause: key.NewBinding(
 			key.WithKeys("p"),
 			key.WithHelp("p", "pause/resume"),
-			key.WithDisabled(),
 		),
 		Stop: key.NewBinding(
-			key.WithKeys("s"),
-			key.WithHelp("s", "stop validation"),
-			key.WithDisabled(),
+			key.WithKeys("S"),
+			key.WithHelp("S", "stop validation"),
 		),
 		Quit: key.NewBinding(
 			key.WithKeys("q", "esc"),
@@ -177,6 +181,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return updateRetryMsg(&m, msg)
 	case retryBatchMsg:
 		return updateRetryBatchMsg(&m, msg)
+	case skipMsg:
+		return updateSkipMsg(&m, msg)
 	case tea.WindowSizeMsg:
 		return updateWindowSizeMsg(&m, msg)
 	case tea.BackgroundColorMsg:
@@ -290,14 +296,20 @@ func (m model) renderDetail() string {
 	return body
 }
 
+func (m *model) resizeTableHeight() {
+	if m.height == 0 {
+		return
+	}
+	extraHelpRows := max(0, lipgloss.Height(m.help.View(m.keys))-1)
+	m.table.SetHeight(max(2, m.height-12-extraHelpRows))
+}
+
 func (m *model) setController(ctrl daemonController) {
 	m.controller = ctrl
 	if ctrl == nil {
 		return
 	}
 	m.paused = ctrl.Paused()
-	m.keys.Pause.SetEnabled(true)
-	m.keys.Stop.SetEnabled(true)
 	m.keys.QuitAndStop.SetEnabled(false)
 }
 
@@ -366,6 +378,12 @@ type retryTarget struct {
 	hasStack bool
 }
 
+type skipMsg struct {
+	hash   string
+	status refreshMsg
+	err    error
+}
+
 // NewModel creates a status model.
 func NewModel(branch validator.BranchResult, verification verifier.BranchResult, daemonState daemon.State, theme ui.Theme) model {
 	return NewModelWithRepo(branch, verification, daemonState, theme, "", defaultRefreshInterval)
@@ -388,6 +406,8 @@ func NewModelWithRepo(branch validator.BranchResult, verification verifier.Branc
 
 	// Build table columns/rows.
 	cols, rows := buildTableData(branch, verification, theme, 0, defaultTableWidth)
+	tableKeys := table.DefaultKeyMap()
+	tableKeys.GotoBottom = m.keys.Bottom
 	m.table = table.New(
 		table.WithColumns(cols),
 		table.WithRows(rows),
@@ -395,7 +415,7 @@ func NewModelWithRepo(branch validator.BranchResult, verification verifier.Branc
 		table.WithHeight(20),
 		table.WithFocused(true),
 		table.WithStyles(tableStyles(theme)),
-		table.WithKeyMap(table.DefaultKeyMap()),
+		table.WithKeyMap(tableKeys),
 	)
 	// Apply our keymap to help.
 	m.help = help.New()
@@ -514,6 +534,23 @@ func updateRetryBatchMsg(m *model, msg retryBatchMsg) (tea.Model, tea.Cmd) {
 	return *m, nil
 }
 
+func updateSkipMsg(m *model, msg skipMsg) (tea.Model, tea.Cmd) {
+	if msg.err != nil {
+		m.fetchErr = fmt.Errorf("skip checks: %w", msg.err)
+		return *m, nil
+	}
+	if m.detailHash == msg.hash {
+		m.showDetail = false
+		m.detailHash = ""
+		m.pendingG = false
+	}
+	m.refreshGen++
+	msg.status.gen = m.refreshGen
+	next, _ := updateRefreshMsg(m, msg.status)
+	// The periodic refresh already has a tick scheduled.
+	return next, nil
+}
+
 func applyRetryResult(m *model, msg retryMsg) bool {
 	if !msg.anyReset() {
 		return false
@@ -569,9 +606,9 @@ func updateWindowSizeMsg(m *model, msg tea.WindowSizeMsg) (tea.Model, tea.Cmd) {
 	w := m.tableWidth()
 	h := max(8, msg.Height-12)
 	m.table.SetWidth(w)
-	m.table.SetHeight(h)
-	m.rebuildTableLocked()
 	m.help.SetWidth(w)
+	m.resizeTableHeight()
+	m.rebuildTableLocked()
 	vw := max(40, w-10)
 	vh := max(8, h-8)
 	m.detailViewport.SetWidth(vw)
@@ -612,12 +649,17 @@ func updateKeyMsg(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.showDetail {
 		return updateDetailKey(m, msg)
 	}
+	return updateTableKey(m, msg)
+}
+
+func updateTableKey(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case key.Matches(msg, m.keys.ForceQuit, m.keys.Quit):
 		m.quitting = true
 		return *m, tea.Quit
 	case key.Matches(msg, m.keys.Help):
 		m.help.ShowAll = !m.help.ShowAll
+		m.resizeTableHeight()
 		return *m, nil
 	case key.Matches(msg, m.keys.Detail):
 		return openDetail(m)
@@ -625,6 +667,12 @@ func updateKeyMsg(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return retrySelected(m)
 	case key.Matches(msg, m.keys.RetryFailed):
 		return retryFailed(m)
+	case key.Matches(msg, m.keys.Skip):
+		cursor := m.table.Cursor()
+		if isCursorValid(cursor, len(m.branch.Outcomes)) {
+			return skipOutcome(m, m.branch.Outcomes[cursor].Hash)
+		}
+		return *m, nil
 	case key.Matches(msg, m.keys.Pause):
 		return togglePause(m)
 	case key.Matches(msg, m.keys.Stop):
@@ -653,8 +701,10 @@ func updateDetailKey(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return *m, nil
 	case key.Matches(msg, m.keys.Retry):
 		return retryDetail(m)
+	case key.Matches(msg, m.keys.Skip):
+		return skipOutcome(m, m.detailHash)
 	}
-	// gg goes to top, G goes to bottom.
+	// gg goes to the top.
 	if msg.String() == "g" {
 		if m.pendingG {
 			m.pendingG = false
@@ -664,7 +714,7 @@ func updateDetailKey(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.pendingG = true
 		return *m, nil
 	}
-	if msg.String() == "G" {
+	if key.Matches(msg, m.keys.Bottom) {
 		m.pendingG = false
 		m.detailViewport.GotoBottom()
 		return *m, nil
@@ -791,6 +841,25 @@ func retryOutcome(m *model, outcome validator.BranchOutcome) (tea.Model, tea.Cmd
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		return resetStackMsg(ctx, repo, hash, stack, hasStack)
+	}
+}
+
+func skipOutcome(m *model, hash string) (tea.Model, tea.Cmd) {
+	if m.repo == "" {
+		return *m, nil
+	}
+	stack, ok := stackForHash(m.branch.Snapshot.Stacks, hash)
+	if !ok {
+		return *m, nil
+	}
+	repo := m.repo
+	return *m, func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := validator.SkipStackValidation(ctx, repo, stack); err != nil {
+			return skipMsg{hash: hash, err: err}
+		}
+		return skipMsg{hash: hash, status: fetchStatusMsg(ctx, repo)}
 	}
 }
 

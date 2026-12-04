@@ -54,16 +54,20 @@ func lookupStackValidation(ctx context.Context, store validationStore, repo repo
 		validation.outcome.State, validation.outcome.Error = StateError{}, validation.configErr.Error()
 		return validation, nil
 	}
-	if len(validation.config.Command) == 0 {
-		validation.outcome.State, validation.outcome.Error = StateError{}, ErrCommandNotConfigured.Error()
-		return validation, nil
-	}
 	validation.commandKey, err = branchConfigKey(validation.config)
 	if err != nil {
 		return validation, err
 	}
-	err = validation.readOutcome(ctx, store, stack, isBase)
-	return validation, err
+	if err := validation.readOutcome(ctx, store, stack, isBase); err != nil {
+		return validation, err
+	}
+	if _, skipped := validation.outcome.State.(StateSkipped); skipped {
+		return validation, nil
+	}
+	if len(validation.config.Command) == 0 {
+		validation.outcome.State, validation.outcome.Error = StateError{}, ErrCommandNotConfigured.Error()
+	}
+	return validation, nil
 }
 
 func applyValidationRun(outcome *BranchOutcome, run validationRun) error {
@@ -74,8 +78,10 @@ func applyValidationRun(outcome *BranchOutcome, run validationRun) error {
 		return nil
 	}
 	outcome.State, outcome.Error = run.state, run.failure
-	if run.state.Cached() {
+	switch run.state.(type) {
+	case StatePassed, StateFailed:
 		outcome.TestedTip = run.tip
+	case StateError, StatePending, StateRetry, StateRunning, StateSkipped:
 	}
 	if run.evidence != "" {
 		if err := json.Unmarshal([]byte(run.evidence), &outcome.Evidence); err != nil {

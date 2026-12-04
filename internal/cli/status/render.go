@@ -159,10 +159,8 @@ func fixupNotice(branch validator.BranchResult) string {
 }
 
 func plainSummary(branch validator.BranchResult, verification verifier.BranchResult) string {
-	passed, failed, pending, running, errCount := countValidation(branch.Outcomes)
-	verified, rejected, bypassed, vpending, verr := countVerification(verification.Outcomes)
-	return fmt.Sprintf("summary: %d commits — validation: %d passed, %d failed, %d pending, %d running, %d error  •  verification: %d verified, %d rejected, %d bypassed, %d pending, %d error",
-		len(branch.Outcomes), passed, failed, pending, running, errCount, verified, rejected, bypassed, vpending, verr)
+	return fmt.Sprintf("summary: %d commits — validation: %s  •  verification: %s",
+		len(branch.Outcomes), plainValidationCounts(countValidation(branch.Outcomes)), plainVerificationCounts(countVerification(verification.Outcomes)))
 }
 
 func plainVerification(out verifier.BranchOutcome) string {
@@ -256,8 +254,8 @@ type statusVerification struct {
 }
 
 func renderJSON(w io.Writer, branch validator.BranchResult, verification verifier.BranchResult, daemonState daemon.State) error {
-	passed, failed, pending, running, errCount := countValidation(branch.Outcomes)
-	verified, rejected, bypassed, vpending, verr := countVerification(verification.Outcomes)
+	validCounts := countValidation(branch.Outcomes)
+	verifyCounts := countVerification(verification.Outcomes)
 
 	byHash := make(map[string]verifier.BranchOutcome, len(verification.Outcomes))
 	for _, out := range verification.Outcomes {
@@ -291,18 +289,20 @@ func renderJSON(w io.Writer, branch validator.BranchResult, verification verifie
 		Boundary:           branch.Snapshot.Base,
 		Summary: statusSummary{
 			Validation: map[string]int{
-				"passed":  passed,
-				"failed":  failed,
-				"pending": pending,
-				"running": running,
-				"error":   errCount,
+				"passed":  validCounts.passed,
+				"failed":  validCounts.failed,
+				"pending": validCounts.pending,
+				"running": validCounts.running,
+				"error":   validCounts.errors,
+				"skipped": validCounts.skipped,
 			},
 			Verification: map[string]int{
-				"verified": verified,
-				"rejected": rejected,
-				"bypassed": bypassed,
-				"pending":  vpending,
-				"error":    verr,
+				"verified": verifyCounts.verified,
+				"rejected": verifyCounts.rejected,
+				"bypassed": verifyCounts.bypassed,
+				"pending":  verifyCounts.pending,
+				"error":    verifyCounts.errors,
+				"skipped":  verifyCounts.skipped,
 			},
 		},
 		Commits: commits,

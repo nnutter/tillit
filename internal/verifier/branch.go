@@ -13,6 +13,7 @@ import (
 
 	"github.com/nnutter/tillit/internal/repository"
 	"github.com/nnutter/tillit/internal/statedb"
+	"github.com/nnutter/tillit/internal/validator"
 )
 
 // BranchOutcome is one independent static verification result. A nil Result
@@ -42,10 +43,9 @@ func ReportBranch(ctx context.Context, repoPath string) (BranchResult, error) {
 }
 
 // ReportSnapshot checks eligibility and reports cached results for an
-// already-captured branch snapshot without re-opening the repository or
-// re-snapshotting commit stacks.
-func ReportSnapshot(ctx context.Context, repoPath, gitDir string, snapshot commitstack.Snapshot) (BranchResult, error) {
-	return branchSnapshot(ctx, repoPath, gitDir, snapshot, false)
+// already-captured validation report, which also supplies skip decisions.
+func ReportSnapshot(ctx context.Context, repoPath, gitDir string, validation validator.BranchResult) (BranchResult, error) {
+	return branchSnapshot(ctx, repoPath, gitDir, validation, false)
 }
 
 // ResetVerification clears the cached verification result for the selected
@@ -98,7 +98,7 @@ func resetStackVerification(ctx context.Context, repoPath string, stack commitst
 }
 
 func branch(ctx context.Context, repoPath string, verify bool) (BranchResult, error) {
-	snapshot, err := repository.SnapshotStacks(ctx, repoPath)
+	validation, err := validator.ReportBranch(ctx, repoPath)
 	if err != nil {
 		return BranchResult{}, err
 	}
@@ -107,10 +107,10 @@ func branch(ctx context.Context, repoPath string, verify bool) (BranchResult, er
 		return BranchResult{}, err
 	}
 	_ = repo.Close()
-	return branchSnapshot(ctx, repoPath, gitDir, snapshot, verify)
+	return branchSnapshot(ctx, repoPath, gitDir, validation, verify)
 }
 
-func branchSnapshot(ctx context.Context, repoPath, gitDir string, snapshot commitstack.Snapshot, verify bool) (BranchResult, error) {
+func branchSnapshot(ctx context.Context, repoPath, gitDir string, validation validator.BranchResult, verify bool) (BranchResult, error) {
 	db, err := openVerificationState(ctx, gitDir, verify)
 	if err != nil {
 		return BranchResult{}, err
@@ -118,10 +118,14 @@ func branchSnapshot(ctx context.Context, repoPath, gitDir string, snapshot commi
 	if db != nil {
 		defer func() { _ = db.Close() }()
 	}
-	result := BranchResult{Snapshot: snapshot}
-	for _, stack := range snapshot.Stacks {
+	result := BranchResult{Snapshot: validation.Snapshot}
+	for i, stack := range validation.Snapshot.Stacks {
 		if err := ctx.Err(); err != nil {
 			return result, err
+		}
+		if _, skipped := validation.Outcomes[i].State.(validator.StateSkipped); skipped {
+			result.Outcomes = append(result.Outcomes, BranchOutcome{Hash: stack.Tip, Result: new(Result{Status: Skipped})})
+			continue
 		}
 		outcome, err := branchStack(ctx, db, repoPath, stack, verify)
 		if err != nil {

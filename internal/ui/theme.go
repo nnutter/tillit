@@ -365,6 +365,8 @@ func (t Theme) ValidationIcon(state string) string {
 		return t.SymError
 	case "running":
 		return t.SymRunningValidation
+	case "skipped":
+		return "↷"
 	case "pending":
 		fallthrough
 	default:
@@ -383,6 +385,8 @@ func (t Theme) ValidationStyle(state string) lipgloss.Style {
 		return t.ValidationError
 	case "running":
 		return t.ValidationRunning
+	case "skipped":
+		return t.VerificationBypassed
 	case "pending":
 		fallthrough
 	default:
@@ -413,6 +417,8 @@ func (t Theme) VerificationIcon(status string) string {
 		return t.SymRejected
 	case "bypassed":
 		return t.SymBypassed
+	case "skipped":
+		return "↷"
 	case "error":
 		return t.SymError
 	case "pending":
@@ -429,7 +435,7 @@ func (t Theme) VerificationStyle(status string) lipgloss.Style {
 		return t.VerificationVerified
 	case "rejected":
 		return t.VerificationRejected
-	case "bypassed":
+	case "bypassed", "skipped":
 		return t.VerificationBypassed
 	case "error":
 		return t.VerificationError

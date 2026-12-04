@@ -27,6 +27,8 @@ func ParseState(raw string) (State, error) {
 		return StateRunning{}, nil
 	case "passed":
 		return StatePassed{}, nil
+	case "skipped":
+		return StateSkipped{}, nil
 	case "failed":
 		return StateFailed{}, nil
 	case "error":
@@ -64,6 +66,15 @@ func (StatePassed) MarshalText() ([]byte, error) { return []byte("passed"), nil 
 func (StatePassed) Resettable() bool             { return true }
 func (StatePassed) String() string               { return "passed" }
 func (StatePassed) sealedState()                 {}
+
+// StateSkipped indicates the user chose to skip checks for the commit stack.
+type StateSkipped struct{}
+
+func (StateSkipped) Cached() bool                 { return true }
+func (StateSkipped) MarshalText() ([]byte, error) { return []byte("skipped"), nil }
+func (StateSkipped) Resettable() bool             { return true }
+func (StateSkipped) String() string               { return "skipped" }
+func (StateSkipped) sealedState()                 {}
 
 // StateFailed indicates the validation command exited with a failure.
 type StateFailed struct{}

@@ -40,7 +40,7 @@ func Collect(ctx context.Context, repo string) (Snapshot, error) {
 		return Snapshot{Daemon: daemonState}, err
 	}
 	NormalizeValidationRunning(&branch, daemonState.Running)
-	verification, err := verifier.ReportSnapshot(ctx, repo, gitDir, branch.Snapshot)
+	verification, err := verifier.ReportSnapshot(ctx, repo, gitDir, branch)
 	if err != nil {
 		return Snapshot{Daemon: daemonState, Branch: branch}, fmt.Errorf("report verification: %w", err)
 	}
