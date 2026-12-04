@@ -1,12 +1,13 @@
 ---
 name: tillit-feedback
-description: Wait for Tillit branch validation, retrieve recorded failure evidence, and resolve fixable failures with commit-stack fixup commits.
+description: Use Tillit during feature-branch development to check current feedback, await validation, and repair in-scope failures with commit-stack fixups.
 ---
 
-# Address Tillit validation failures
+# Use Tillit during development
 
-Use this skill when waiting for Tillit to validate a feature branch or when inspecting and fixing validation failures.
-Run commands from the feature worktree.
+When this skill is loaded, run `tillit feedback --json` from the feature worktree to check the current recorded validation state.
+Review the report and continue with the user's task, using the guidance below as context during development.
+Follow the failure-repair workflow when addressing a reported failure is within the scope of the task.
 
 ## Commit as you go and delegate full validation
 
@@ -18,16 +19,10 @@ If Tillit is unavailable, report that full validation is pending.
 
 ## Retrieve validation status and feedback
 
-Inspect branch status (daemon state, validation, and verification per commit stack) with:
+For daemon state or verification details, run:
 
 ```sh
 tillit status --json
-```
-
-Pull recorded validation failures, command output, and reproduction commands with:
-
-```sh
-tillit feedback --json
 ```
 
 After committing, wait for the daemon to validate the current branch snapshot with:
