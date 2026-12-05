@@ -363,6 +363,13 @@ func (m *model) resizeTableHeight() {
 	m.table.SetHeight(max(2, m.height-headerAndFooter-extraHelpRows))
 }
 
+func (m *model) setCompact(compact bool) {
+	if m.compact != compact {
+		m.compact = compact
+		m.table.SetStyles(tableStyles(m.theme, compact))
+	}
+}
+
 func (m *model) setController(ctrl daemonController) {
 	m.controller = ctrl
 	if ctrl == nil {
@@ -415,7 +422,7 @@ func (m model) tableWidth() int {
 	if m.width <= 0 {
 		return defaultTableWidth
 	}
-	return max(40, m.width-4)
+	return max(40, m.width-fullViewPadding)
 }
 
 func (m model) writeStatus(b *strings.Builder) {
@@ -701,7 +708,13 @@ func clearVerificationOutcome(m *model, hash string) {
 }
 
 func updateWindowSizeMsg(m *model, msg tea.WindowSizeMsg) (tea.Model, tea.Cmd) {
-	m.width = msg.Width
+	if msg.Width > 0 {
+		compact := prefersCompact(msg.Width)
+		if compact != prefersCompact(m.width) {
+			m.setCompact(compact)
+		}
+		m.width = msg.Width
+	}
 	m.height = msg.Height
 	h := max(8, msg.Height-12)
 	m.resizeStatusTable()
@@ -715,6 +728,13 @@ func updateWindowSizeMsg(m *model, msg tea.WindowSizeMsg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	m.table, cmd = m.table.Update(msg)
 	return *m, cmd
+}
+
+func prefersCompact(width int) bool {
+	if width <= 0 {
+		return false
+	}
+	return width < defaultTableWidth+fullViewPadding
 }
 
 func updateBackgroundMsg(m *model, msg tea.BackgroundColorMsg) (tea.Model, tea.Cmd) {
@@ -786,8 +806,7 @@ func updateKeyMsg(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return *m, nil
 	}
 	if key.Matches(msg, m.keys.ToggleView) {
-		m.compact = !m.compact
-		m.table.SetStyles(tableStyles(m.theme, m.compact))
+		m.setCompact(!m.compact)
 		m.resizeStatusTable()
 		return *m, nil
 	}

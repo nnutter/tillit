@@ -215,6 +215,35 @@ func TestSwitchStatusViewPreservesSelectionAndRefreshes(t *testing.T) {
 	assert.Regexp(t, `ccccccc +> running[^\n]+Active change`, full)
 }
 
+func TestStatusLayoutFollowsTerminalWidth(t *testing.T) {
+	branch, verification := sampleStatusData()
+	m := NewModel(branch, verification, daemon.State{}, ui.New(true, true))
+	view, _ := m.Update(tea.WindowSizeMsg{Width: 83, Height: 24})
+	assert.Regexp(t, `ID +Va +Ve +CCC +Subject`, stripANSI(view.View().Content))
+
+	view, _ = view.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	view, _ = view.Update(tea.WindowSizeMsg{Width: 84, Height: 24})
+	full := stripANSI(view.View().Content)
+	assert.Regexp(t, `Change +Code +Commits +Subject`, full)
+	assert.Regexp(t, `▸ +bbbbbbb +⚠`, full)
+
+	view, _ = view.Update(tea.WindowSizeMsg{Width: 42, Height: 80})
+	compact := stripANSI(view.View().Content)
+	assert.Regexp(t, `ID +Va +Ve +CCC +Subject`, compact)
+	assert.Regexp(t, `▸ +b +⚠`, compact)
+	assert.LessOrEqual(t, lipgloss.Width(compact), 42)
+
+	view, _ = view.Update(tea.KeyPressMsg{Code: 'v', Text: "v"})
+	view, _ = view.Update(tea.WindowSizeMsg{Width: 42, Height: 72})
+	assert.Contains(t, stripANSI(view.View().Content), "Triggers:")
+	view, _ = view.Update(tea.WindowSizeMsg{Width: 56, Height: 72})
+	assert.Contains(t, stripANSI(view.View().Content), "Triggers:")
+
+	view, _ = view.Update(tea.WindowSizeMsg{Width: 84, Height: 24})
+	view, _ = view.Update(tea.WindowSizeMsg{Width: 56, Height: 72})
+	assert.Regexp(t, `ID +Va +Ve +CCC +Subject`, stripANSI(view.View().Content))
+}
+
 func TestHoldHashKeyTemporarilyReplacesChangeIDs(t *testing.T) {
 	for _, layout := range []struct {
 		name   string

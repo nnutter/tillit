@@ -12,6 +12,7 @@ import (
 
 const (
 	defaultTableWidth = 80
+	fullViewPadding   = 4
 	minSubjectWidth   = 14
 	shortHashWidth    = 7
 	validationWidth   = 10
