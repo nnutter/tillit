@@ -148,6 +148,151 @@ func TestSelectedRowShowsIndicatorWithoutIndenting(t *testing.T) {
 	assert.Equal(t, colOf(row0, "aaaaaaa"), colOf(row1, "bbbbbbb"), "alignment should hold after moving selection")
 }
 
+func TestSwitchStatusViewPreservesSelectionAndRefreshes(t *testing.T) {
+	branch, verification := sampleStatusData()
+	branch.Outcomes[1].Hash = "aabbbbb2222222"
+	branch.Outcomes[1].Subject = "Refactor: Second commit"
+	verification.Outcomes[1].Hash = branch.Outcomes[1].Hash
+	branch.Outcomes = append(branch.Outcomes, validator.BranchOutcome{
+		Hash: "bbbbbbb3333333", Subject: "Upstream", Base: true, State: validator.StateSkipped{},
+	}, validator.BranchOutcome{
+		Hash: "ccccccc4444444", Subject: "Active change", State: validator.StateRunning{},
+	})
+	m := NewModelWithRepo(branch, verification, daemon.State{Running: true}, ui.New(true, true), "/tmp/repo", defaultRefreshInterval)
+	m.triggers = "commit"
+	view, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	initial := stripANSI(view.View().Content)
+	assert.Contains(t, initial, "Commits")
+	assert.Contains(t, initial, "Triggers: commit")
+	assert.Contains(t, initial, "RF: Second commit")
+	assert.Contains(t, initial, "v view")
+
+	toggle := tea.KeyPressMsg{Code: 'v', Text: "v"}
+	view, _ = view.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	view, _ = view.Update(toggle)
+	assert.Equal(t, 56, lipgloss.Width(view.View().Content))
+	view, _ = view.Update(tea.WindowSizeMsg{Width: 42, Height: 80})
+	compact := stripANSI(view.View().Content)
+	assert.Contains(t, compact, "feature")
+	assert.NotContains(t, compact, "Triggers:")
+	assert.NotContains(t, compact, "Head:")
+	assert.NotContains(t, compact, "Base:")
+	assert.NotContains(t, compact, "Commits")
+	assert.Regexp(t, `ID +Va +Ve +CCC +Subject`, compact)
+	assert.Contains(t, compact, "Va ✓ 1 > 1 ⚠ 1 ↷ 1")
+	assert.Contains(t, compact, "Ve ✓ 1 – 1")
+	assert.Regexp(t, `(?m)^  aaa  ✓  ✓ ✓ ~ ~ First commit`, compact)
+	assert.Regexp(t, `▸ aab  ⚠  – — \+ \+ RF: Second commit`, compact)
+	assert.Regexp(t, `(?m)^  b    ↷  ○ ═ ═ ═ Upstream`, compact)
+	assert.Regexp(t, `(?m)^  c    >  ○ — — — Active change`, compact)
+	assert.LessOrEqual(t, lipgloss.Width(compact), 42)
+	assert.LessOrEqual(t, lipgloss.Height(compact), 80)
+
+	help := tea.KeyPressMsg{Code: '?', Text: "?"}
+	view, _ = view.Update(help)
+	expanded := stripANSI(view.View().Content)
+	assert.Contains(t, expanded, "quit and stop daemon")
+	assert.LessOrEqual(t, lipgloss.Width(expanded), 42)
+	assert.LessOrEqual(t, lipgloss.Height(expanded), 80)
+	view, _ = view.Update(help)
+
+	branch.Outcomes[1].State = validator.StatePassed{}
+	view, _ = view.Update(refreshMsg{branch: branch, verification: verification, daemon: daemon.State{Running: true}})
+	assert.Regexp(t, `▸ aab  ✓  – — \+ \+ RF: Second commit`, stripANSI(view.View().Content))
+
+	view, _ = view.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	detail := stripANSI(view.View().Content)
+	assert.Contains(t, detail, "Feedback")
+	assert.Contains(t, detail, "esc close")
+	assert.LessOrEqual(t, lipgloss.Width(detail), 42)
+	view, _ = view.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+
+	view, _ = view.Update(toggle)
+	view, _ = view.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	full := stripANSI(view.View().Content)
+	assert.Contains(t, full, "Commits")
+	assert.Regexp(t, `▸[^\n]+aabbbbb[^\n]+passed[^\n]+RF: Second commit`, full)
+	assert.Regexp(t, `ccccccc +> running[^\n]+Active change`, full)
+}
+
+func TestStatusLayoutFollowsTerminalWidth(t *testing.T) {
+	branch, verification := sampleStatusData()
+	m := NewModel(branch, verification, daemon.State{}, ui.New(true, true))
+	view, _ := m.Update(tea.WindowSizeMsg{Width: 83, Height: 24})
+	assert.Regexp(t, `ID +Va +Ve +CCC +Subject`, stripANSI(view.View().Content))
+
+	view, _ = view.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	view, _ = view.Update(tea.WindowSizeMsg{Width: 84, Height: 24})
+	full := stripANSI(view.View().Content)
+	assert.Regexp(t, `Change +Code +Commits +Subject`, full)
+	assert.Regexp(t, `▸ +bbbbbbb +⚠`, full)
+
+	view, _ = view.Update(tea.WindowSizeMsg{Width: 42, Height: 80})
+	compact := stripANSI(view.View().Content)
+	assert.Regexp(t, `ID +Va +Ve +CCC +Subject`, compact)
+	assert.Regexp(t, `▸ +b +⚠`, compact)
+	assert.LessOrEqual(t, lipgloss.Width(compact), 42)
+
+	view, _ = view.Update(tea.KeyPressMsg{Code: 'v', Text: "v"})
+	view, _ = view.Update(tea.WindowSizeMsg{Width: 42, Height: 72})
+	assert.Contains(t, stripANSI(view.View().Content), "Triggers:")
+	view, _ = view.Update(tea.WindowSizeMsg{Width: 56, Height: 72})
+	assert.Contains(t, stripANSI(view.View().Content), "Triggers:")
+
+	view, _ = view.Update(tea.WindowSizeMsg{Width: 84, Height: 24})
+	view, _ = view.Update(tea.WindowSizeMsg{Width: 56, Height: 72})
+	assert.Regexp(t, `ID +Va +Ve +CCC +Subject`, stripANSI(view.View().Content))
+}
+
+func TestHoldHashKeyTemporarilyReplacesChangeIDs(t *testing.T) {
+	for _, layout := range []struct {
+		name   string
+		change string
+		hash   string
+	}{
+		{name: "full", change: "I0123456", hash: "aaaaaaa"},
+		{name: "compact", change: "I0", hash: "aa"},
+	} {
+		t.Run(layout.name, func(t *testing.T) {
+			branch, verification := sampleStatusData()
+			branch.Snapshot.Stacks = []commitstack.Stack{
+				{Tip: branch.Outcomes[0].Hash, ChangeID: "I0123456789"},
+			}
+			m := NewModel(branch, verification, daemon.State{}, ui.New(true, true))
+			view, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+			if layout.name == "compact" {
+				view, _ = view.Update(tea.KeyPressMsg{Code: 'v', Text: "v"})
+			}
+			initial := stripANSI(view.View().Content)
+			assert.Regexp(t, `▸ +`+layout.change+` +✓`, initial)
+			subjectHeader := regexp.MustCompile(`(?m)^.*Subject`)
+			initialHeader := subjectHeader.FindString(initial)
+			require.NotEmpty(t, initialHeader)
+
+			press := tea.KeyPressMsg{Code: 'h', Text: "h"}
+			view, _ = view.Update(press)
+			assert.Regexp(t, `▸ +`+layout.hash+` +✓`, stripANSI(view.View().Content))
+			view, _ = view.Update(press)
+			assert.Regexp(t, `▸ +`+layout.change+` +✓`, stripANSI(view.View().Content))
+
+			// Kitty reports disambiguation, event types, and all keys as escapes.
+			view, _ = view.Update(tea.KeyboardEnhancementsMsg{Flags: 0b1011})
+			view, _ = view.Update(press)
+			held := stripANSI(view.View().Content)
+			assert.Equal(t, lipgloss.Width(initialHeader), lipgloss.Width(subjectHeader.FindString(held)))
+			assert.Regexp(t, `▸ +`+layout.hash+` +✓`, held)
+			view, _ = view.Update(tea.KeyReleaseMsg{Code: 'j'})
+			assert.Regexp(t, `▸ +`+layout.hash+` +✓`, stripANSI(view.View().Content))
+			view, _ = view.Update(tea.KeyReleaseMsg{Code: 'h', Mod: tea.ModShift, Text: "H"})
+			assert.Regexp(t, `▸ +`+layout.change+` +✓`, stripANSI(view.View().Content))
+
+			view, _ = view.Update(press)
+			view, _ = view.Update(tea.BlurMsg{})
+			assert.Regexp(t, `▸ +`+layout.change+` +✓`, stripANSI(view.View().Content))
+		})
+	}
+}
+
 func TestViewOmitsAutoRefreshFooter(t *testing.T) {
 	branch, verification := sampleStatusData()
 	m := NewModelWithRepo(branch, verification, daemon.State{Running: true}, ui.New(true, true), "/tmp/repo", 250*time.Millisecond)

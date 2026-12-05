@@ -38,6 +38,9 @@ Status runs the daemon in-process when attached to a terminal and no daemon
 is already running, so quitting status also stops the daemon; use --no-start
 to disable auto-start (--simple and --json imply --no-start).
 The daemon pauses scheduling during a Git rebase and resumes when it ends.
+The status view switches between full and compact as the terminal resizes.
+Press v to switch manually until the terminal crosses the layout width again.
+Hold h to show commit hashes. In terminals without key releases, h toggles them.
 Press G or End to go to the end of the table or the feedback view.
 In the TUI, select a commit and press <enter> to see its feedback in a pop-over
 (scroll with ↑/↓, esc/enter to close). Press s to skip validation and verification

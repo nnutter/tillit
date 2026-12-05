@@ -104,7 +104,7 @@ func New(colorEnabled, hasDark bool) Theme {
 		SymPassed:            "✓",
 		SymFailed:            "✗",
 		SymPending:           "○",
-		SymRunningValidation: "◐",
+		SymRunningValidation: ">",
 		SymError:             "⚠",
 		SymVerified:          "✓",
 		SymRejected:          "✗",
