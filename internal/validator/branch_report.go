@@ -2,6 +2,9 @@ package validator
 
 import (
 	"context"
+	"database/sql"
+
+	"github.com/nnutter/commitstack"
 
 	"github.com/nnutter/tillit/internal/repository"
 	"github.com/nnutter/tillit/internal/statedb"
@@ -23,7 +26,11 @@ func reportBranch(ctx context.Context, repoPath string, includeEvidence bool) (B
 	if err != nil {
 		return BranchResult{}, err
 	}
-	repo, gitDir, err := repository.Open(repoPath)
+	return reportSnapshot(ctx, snapshot, includeEvidence, false)
+}
+
+func reportSnapshot(ctx context.Context, snapshot commitstack.Snapshot, includeEvidence, wait bool) (BranchResult, error) {
+	repo, gitDir, err := repository.Open(snapshot.Repo)
 	if err != nil {
 		return BranchResult{}, err
 	}
@@ -32,13 +39,36 @@ func reportBranch(ctx context.Context, repoPath string, includeEvidence bool) (B
 	if err != nil {
 		return BranchResult{}, err
 	}
-	if db != nil {
-		defer func() { _ = db.Close() }()
+	if db == nil {
+		return readSnapshot(ctx, snapshot, repo, gitDir, validationStore{})
 	}
-	store, err := readValidationStore(ctx, db, includeEvidence)
+	defer func() { _ = db.Close() }()
+	tx, err := db.BeginTx(ctx, new(sql.TxOptions{ReadOnly: true}))
 	if err != nil {
 		return BranchResult{}, err
 	}
+	defer func() { _ = tx.Rollback() }()
+	if wait {
+		result, err := readSnapshotFrom(ctx, snapshot, repo, gitDir, tx, false)
+		if err != nil {
+			return result, err
+		}
+		if !validationComplete(result) {
+			return result, nil
+		}
+	}
+	return readSnapshotFrom(ctx, snapshot, repo, gitDir, tx, includeEvidence)
+}
+
+func readSnapshotFrom(ctx context.Context, snapshot commitstack.Snapshot, repo repoType, gitDir string, tx *sql.Tx, includeEvidence bool) (BranchResult, error) {
+	store, err := readValidationStore(ctx, tx, includeEvidence)
+	if err != nil {
+		return BranchResult{}, err
+	}
+	return readSnapshot(ctx, snapshot, repo, gitDir, store)
+}
+
+func readSnapshot(ctx context.Context, snapshot commitstack.Snapshot, repo repoType, gitDir string, store validationStore) (BranchResult, error) {
 	result := BranchResult{Snapshot: snapshot}
 	for _, stack := range snapshot.Stacks {
 		if err := ctx.Err(); err != nil {

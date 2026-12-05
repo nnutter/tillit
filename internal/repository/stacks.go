@@ -29,6 +29,37 @@ func SnapshotStacks(ctx context.Context, start string) (commitstack.Snapshot, er
 	return snapshot, nil
 }
 
+// CheckSnapshot checks the branch, tip, and upstream boundary without loading
+// the commit stacks again.
+func CheckSnapshot(ctx context.Context, snapshot commitstack.Snapshot) error {
+	r := commitstack.New(snapshot.Repo, nil)
+	view, _, err := r.BranchView(ctx)
+	if err != nil {
+		return fmt.Errorf("recheck branch snapshot: %w", err)
+	}
+	head, err := r.Resolve(ctx, "HEAD")
+	if err != nil {
+		return fmt.Errorf("recheck branch tip: %w", err)
+	}
+	if view.Branch != snapshot.Branch {
+		return fmt.Errorf("branch changed from %s to %s while waiting for validation", snapshot.Branch, view.Branch)
+	}
+	if view.Target != snapshot.Target {
+		return fmt.Errorf("upstream changed from %s to %s while waiting for validation", snapshot.Target, view.Target)
+	}
+	if head != snapshot.Head {
+		return fmt.Errorf("branch tip changed from %s to %s while waiting for validation", snapshot.Head, head)
+	}
+	base, err := r.Git(ctx, "merge-base", "--all", head, view.Target)
+	if err != nil {
+		return fmt.Errorf("recheck upstream boundary: %w", err)
+	}
+	if base != snapshot.Base {
+		return fmt.Errorf("upstream boundary changed from %s to %s while waiting for validation", snapshot.Base, base)
+	}
+	return nil
+}
+
 func baseStack(ctx context.Context, r commitstack.Repository, snapshot commitstack.Snapshot) (commitstack.Stack, error) {
 	out, err := r.GitOutput(ctx, "log", "-1", "--format=%P%x00%s%x00%(trailers:key=Change-Id,valueonly)", snapshot.Base)
 	if err != nil {

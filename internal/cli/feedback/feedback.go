@@ -2,10 +2,12 @@
 package feedback
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/spf13/cobra"
 
+	"github.com/nnutter/tillit/internal/daemon"
 	feedbackreport "github.com/nnutter/tillit/internal/feedback"
 	"github.com/nnutter/tillit/internal/validator"
 )
@@ -20,6 +22,7 @@ func New() *cobra.Command {
 		RunE:  opts.RunE,
 	}
 	cmd.Flags().Bool("json", false, "Print the report as JSON")
+	cmd.Flags().Bool("wait", false, "Wait for all stacks to pass or be skipped, or for a failure or error")
 	return cmd
 }
 
@@ -33,7 +36,11 @@ func (o *options) RunE(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	o.asJSON = asJSON
-	result, err := validator.ReportEvidence(cmd.Context(), ".")
+	wait, err := cmd.Flags().GetBool("wait")
+	if err != nil {
+		return err
+	}
+	result, err := reportEvidence(cmd.Context(), wait)
 	if err != nil {
 		return fmt.Errorf("report validation: %w", err)
 	}
@@ -42,4 +49,11 @@ func (o *options) RunE(cmd *cobra.Command, _ []string) error {
 		return feedbackreport.WriteJSON(cmd.OutOrStdout(), report)
 	}
 	return feedbackreport.WriteText(cmd.OutOrStdout(), report)
+}
+
+func reportEvidence(ctx context.Context, wait bool) (validator.BranchResult, error) {
+	if wait {
+		return validator.WaitEvidence(ctx, ".", daemon.Running)
+	}
+	return validator.ReportEvidence(ctx, ".")
 }

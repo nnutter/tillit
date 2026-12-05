@@ -1,26 +1,41 @@
 ---
 name: tillit-feedback
-description: Retrieve Tillit validation feedback for failed branch commits and resolve fixable failures with commit-stack fixup commits.
+description: Use Tillit during feature-branch development to check current feedback, await validation, and repair in-scope failures with commit-stack fixups.
 ---
 
-# Address Tillit validation failures
+# Use Tillit during development
 
-Use this skill when Tillit reports failed validation on a feature branch or when asked to inspect and fix Tillit validation feedback.
-Run commands from the feature worktree.
+When this skill is loaded, run `tillit feedback --json` from the feature worktree to check the current recorded validation state.
+Review the report and continue with the user's task, using the guidance below as context during development.
+Follow the failure-repair workflow when addressing a reported failure is within the scope of the task.
+
+## Commit as you go and delegate full validation
+
+Run targeted tests or reproductions as needed while developing or debugging.
+Commit each completed, coherent change as you go so Tillit can validate it.
+Before handing off, commit any remaining completed work.
+Leave full validation to Tillit and use `tillit feedback --wait --json` to get the result after committing.
+If Tillit is unavailable, report that full validation is pending.
 
 ## Retrieve validation status and feedback
 
-Inspect branch status (daemon state, validation, and verification per commit stack) with:
+For daemon state or verification details, run:
 
 ```sh
 tillit status --json
 ```
 
-Pull recorded validation failures, command output, and reproduction commands with:
+After committing, wait for the daemon to validate the current branch snapshot with:
 
 ```sh
-tillit feedback --json
+tillit feedback --wait --json
 ```
+
+The wait returns one report when all stacks, including the upstream base, have passed or been explicitly skipped, or as soon as any stack has a recorded failure or error.
+Check `summary.failed`, `summary.error`, and `summary.skipped` even when the command exits successfully.
+An early failure report can still show pending stacks, and isolated reproduction results can appear in later feedback reports.
+If the branch snapshot changes, rerun from the intended checkout.
+If validation is unfinished and the daemon is stopped, the wait exits with an error.
 
 Use `tillit feedback` without `--json` for a human-readable failure summary, or `tillit status --simple` for plain-text status.
 Both `tillit status --json` and `tillit status --simple` imply `--no-start` and do not start the daemon.
@@ -29,12 +44,12 @@ Both `tillit status --json` and `tillit status --simple` imply `--no-start` and 
 
 - `version`: report schema version (`1`).
 - `branch`, `tip`, `boundary`: feature branch name, `HEAD` commit ID, and base commit ID.
-- `summary`: counts by state (`passed`, `failed`, `pending`, `running`, `error`).
+- `summary`: counts by state (`passed`, `skipped`, `failed`, `pending`, `running`, `error`).
 - `commits`: ordered commits from oldest to newest starting with the upstream base commit, each containing:
   - `commit`: full hash of the stack tip (the original commit plus any attached fixups), or the upstream base commit hash.
   - `base`: `true` when the entry is the upstream base commit (omitted for branch commits).
   - `subject`: subject of the stack's original commit.
-  - `validation`: current state (`passed`, `failed`, `pending`, `running`, `error`).
+  - `validation`: current state (`passed`, `skipped`, `failed`, `pending`, `running`, `error`).
   - `error`: failure or configuration error message when present.
   - `note`: remediation guidance when present (for example, when the upstream base commit failed and cannot be amended).
   - `evidence`: recorded `command`, `output`, `output_truncated`, and `failures` (`kind`, `package`, `test`, `output`, `reproductions`).
@@ -71,12 +86,6 @@ Before rewriting history, check that the working tree is clean and record a back
 git update-ref refs/agents/tillit-fixup/backup HEAD
 ```
 
-### Defer validation to a running daemon
-
-When `tillit status --json` reports `"daemon": "running"`, Tillit automatically runs the configured validation command against each updated commit stack.
-You may defer running the full validation command to Tillit instead of running it a second time yourself: commit your change, then poll `tillit status --json` or `tillit feedback --json` for the daemon's result.
-Run the validation command directly only if the daemon is stopped, or run a targeted reproduction command when debugging a failure before committing.
-
 ### Upstream base commit failed
 
 When `base` is `true`, the failing commit is upstream history and cannot be amended or targeted with `git commit --fixup`.
@@ -85,7 +94,7 @@ Instead, create a new fix commit first in Git history (directly on top of `<boun
 ### Target stack is at HEAD
 
 1. Make the minimal fix needed for the failing validation check.
-1. If the daemon is not running (or to quickly check a narrow reproduction from `evidence.failures[].reproductions`), run the check locally to confirm the failure is resolved.
+1. Run a targeted check if it helps confirm the fix, using `evidence.failures[].reproductions` when available.
 1. Stage the changes and create a fixup commit targeting the stack tip:
 
 ```sh
@@ -101,7 +110,7 @@ feature_branch=$(git branch --show-current)
 git switch --detach "$target_tip"
 ```
 
-1. Implement the fix, running the failing validation command locally if the daemon is not running.
+1. Implement the fix and run targeted checks as needed.
 1. Stage the changes and create the fixup commit:
 
 ```sh
@@ -123,5 +132,5 @@ Keep original and `fixup!` commits separate unless the user explicitly requests 
 ## Verify and report
 
 1. Confirm the checkout is back on the feature branch with a clean working tree.
-1. If the daemon is running, defer full validation to Tillit and check `tillit status --json` or `tillit feedback --json` after it re-validates the updated stacks; otherwise run the repository's validation checks on the final branch tip.
+1. Follow the validation workflow above for the updated stacks.
 1. Report each failing stack tip: either the fixup commit created and its verification result, or why the failure was left unaddressed because it cannot be resolved at that commit alone.
