@@ -31,6 +31,7 @@ type KeyMap struct {
 	Top         key.Binding
 	Bottom      key.Binding
 	ToggleView  key.Binding
+	ShowHashes  key.Binding
 	Detail      key.Binding
 	Retry       key.Binding
 	RetryFailed key.Binding
@@ -46,7 +47,7 @@ type KeyMap struct {
 func (k KeyMap) FullHelp() [][]key.Binding {
 	return [][]key.Binding{
 		{k.Up, k.Down, k.PageUp, k.PageDown, k.Top, k.Bottom},
-		{k.ToggleView, k.Detail, k.Retry, k.RetryFailed, k.Skip, k.Pause, k.Stop, k.Help},
+		{k.ToggleView, k.ShowHashes, k.Detail, k.Retry, k.RetryFailed, k.Skip, k.Pause, k.Stop, k.Help},
 		{k.Quit, k.QuitAndStop, k.ForceQuit},
 	}
 }
@@ -84,6 +85,10 @@ func defaultKeyMap() KeyMap {
 		ToggleView: key.NewBinding(
 			key.WithKeys("v"),
 			key.WithHelp("v", "view"),
+		),
+		ShowHashes: key.NewBinding(
+			key.WithKeys("h"),
+			key.WithHelp("h", "hashes"),
 		),
 		Detail: key.NewBinding(
 			key.WithKeys("enter"),
@@ -162,6 +167,9 @@ type model struct {
 	keys    KeyMap
 	compact bool
 
+	showHashes  bool
+	keyReleases bool
+
 	// Pop-over feedback detail.
 	showDetail     bool
 	detailHash     string
@@ -194,8 +202,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return updateWindowSizeMsg(&m, msg)
 	case tea.BackgroundColorMsg:
 		return updateBackgroundMsg(&m, msg)
-	case tea.KeyPressMsg:
-		return updateKeyMsg(&m, msg)
+	case tea.KeyPressMsg, tea.KeyReleaseMsg, tea.KeyboardEnhancementsMsg, tea.BlurMsg:
+		return updateInputMsg(&m, msg)
 	default:
 		return updateOtherMsg(&m, msg)
 	}
@@ -235,6 +243,13 @@ func (m model) View() tea.View {
 
 	v := tea.NewView(content)
 	v.AltScreen = true
+	v.ReportFocus = true
+	v.KeyboardEnhancements = tea.KeyboardEnhancements{
+		ReportEventTypes:           true,
+		ReportAlternateKeys:        true,
+		ReportAllKeysAsEscapeCodes: true,
+		ReportAssociatedText:       true,
+	}
 	v.WindowTitle = "Tillit"
 	v.ProgramStatus = statusProgramStatus(m.branch.Outcomes, m.daemon.Rebasing, m.quitting)
 	if !m.quitting {
@@ -252,12 +267,12 @@ func (m model) detailWidth() int {
 
 func (m *model) rebuildTableLocked() {
 	if m.compact {
-		cols, rows := compactTableData(m.branch, m.verification, m.theme, m.table.Cursor(), m.tableWidth())
+		cols, rows := compactTableData(m.branch, m.verification, m.theme, m.table.Cursor(), m.tableWidth(), m.showHashes)
 		m.table.SetColumns(cols)
 		m.table.SetRows(rows)
 		return
 	}
-	cols, rows := buildTableData(m.branch, m.verification, m.theme, m.table.Cursor(), m.tableWidth())
+	cols, rows := buildTableData(m.branch, m.verification, m.theme, m.table.Cursor(), m.tableWidth(), m.showHashes)
 	m.table.SetColumns(cols)
 	m.table.SetRows(rows)
 }
@@ -325,7 +340,7 @@ func (m model) renderHelp() string {
 	if m.help.ShowAll {
 		return m.help.FullHelpView([][]key.Binding{slices.Concat(m.keys.FullHelp()...)})
 	}
-	return m.help.ShortHelpView([]key.Binding{m.keys.ToggleView, m.keys.Help, m.keys.Detail, m.keys.Quit})
+	return m.help.ShortHelpView([]key.Binding{m.keys.ToggleView, m.keys.Help, m.keys.ShowHashes, m.keys.Detail, m.keys.Quit})
 }
 
 func (m *model) resizeStatusTable() {
@@ -355,6 +370,13 @@ func (m *model) setController(ctrl daemonController) {
 	}
 	m.paused = ctrl.Paused()
 	m.keys.QuitAndStop.SetEnabled(false)
+}
+
+func (m *model) setShowHashes(show bool) {
+	if m.showHashes != show {
+		m.showHashes = show
+		m.rebuildTableLocked()
+	}
 }
 
 func (m *model) syncSelectionIndicator() {
@@ -483,7 +505,7 @@ func NewModelWithRepo(branch validator.BranchResult, verification verifier.Branc
 	}
 
 	// Build table columns/rows.
-	cols, rows := buildTableData(branch, verification, theme, 0, defaultTableWidth)
+	cols, rows := buildTableData(branch, verification, theme, 0, defaultTableWidth, false)
 	tableKeys := table.DefaultKeyMap()
 	tableKeys.GotoBottom = m.keys.Bottom
 	m.table = table.New(
@@ -720,6 +742,30 @@ func updateOtherMsg(m *model, msg tea.Msg) (tea.Model, tea.Cmd) {
 	return *m, cmd
 }
 
+func updateInputMsg(m *model, msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.KeyPressMsg:
+		return updateKeyMsg(m, msg)
+	case tea.KeyReleaseMsg:
+		// A modifier can be pressed after h and still be down when h comes up.
+		released := tea.KeyReleaseMsg{Code: msg.Code}
+		if key.Matches(released, m.keys.ShowHashes) {
+			m.setShowHashes(false)
+		}
+	case tea.BlurMsg:
+		m.setShowHashes(false)
+	case tea.KeyboardEnhancementsMsg:
+		m.keyReleases = msg.SupportsEventTypes() && msg.SupportsAllKeysAsEscapeCodes()
+		label := "h"
+		if m.keyReleases {
+			label = "hold h"
+		}
+		m.keys.ShowHashes.SetHelp(label, "hashes")
+		m.resizeTableHeight()
+	}
+	return *m, nil
+}
+
 func updateKeyMsg(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if key.Matches(msg, m.keys.QuitAndStop) {
 		m.stopDaemon = true
@@ -728,6 +774,16 @@ func updateKeyMsg(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	if m.showDetail {
 		return updateDetailKey(m, msg)
+	}
+	if key.Matches(msg, m.keys.ShowHashes) {
+		if !msg.IsRepeat {
+			show := !m.showHashes
+			if m.keyReleases {
+				show = true
+			}
+			m.setShowHashes(show)
+		}
+		return *m, nil
 	}
 	if key.Matches(msg, m.keys.ToggleView) {
 		m.compact = !m.compact

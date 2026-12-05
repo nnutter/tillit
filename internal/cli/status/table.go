@@ -13,6 +13,7 @@ import (
 const (
 	defaultTableWidth = 80
 	minSubjectWidth   = 14
+	shortHashWidth    = 7
 	validationWidth   = 10
 	verificationWidth = 12
 	fixedColumnsWidth = 57 // Include two padding cells per column, including Subject.
@@ -34,17 +35,17 @@ func tableStyles(theme ui.Theme, compact bool) table.Styles {
 	return styles
 }
 
-func buildTableData(branch validator.BranchResult, verification verifier.BranchResult, theme ui.Theme, cursor, tableWidth int) ([]table.Column, []table.Row) {
+func buildTableData(branch validator.BranchResult, verification verifier.BranchResult, theme ui.Theme, cursor, tableWidth int, showHashes bool) ([]table.Column, []table.Row) {
 	ids := stackIDs(branch.Snapshot.Stacks)
 	fixups := stackFixups(branch.Snapshot.Stacks)
-	idWidth := 7
+	idWidth := shortHashWidth
 	for tip, id := range ids {
 		idWidth = max(idWidth, tableIDWidth(id, fixups[tip]))
 	}
 	subjectWidth := max(minSubjectWidth, tableWidth-fixedColumnsWidth-idWidth)
 	cols := []table.Column{
 		{Title: "", Width: 1},
-		{Title: "ID", Width: idWidth},
+		{Title: tableIDTitle(showHashes), Width: idWidth},
 		{Title: "Validation", Width: validationWidth},
 		{Title: "Verification", Width: verificationWidth},
 		{Title: "Change", Width: 6},
@@ -53,7 +54,17 @@ func buildTableData(branch validator.BranchResult, verification verifier.BranchR
 		{Title: "Subject", Width: subjectWidth},
 	}
 
+	if showHashes {
+		ids = nil // The row builder falls back to commit hashes.
+	}
 	return cols, buildTableRows(branch, verification, theme, cursor, subjectWidth, ids, fixups)
+}
+
+func tableIDTitle(showHashes bool) string {
+	if showHashes {
+		return "Hash"
+	}
+	return "ID"
 }
 
 func buildTableRows(branch validator.BranchResult, verification verifier.BranchResult, theme ui.Theme, cursor, subjectWidth int, ids map[string]string, fixups map[string]int) []table.Row {

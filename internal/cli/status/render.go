@@ -192,7 +192,7 @@ func renderColor(w io.Writer, branch validator.BranchResult, verification verifi
 	b.WriteString("\n\n")
 
 	// Table for commits - bubbles/table.
-	cols, rows := buildTableData(branch, verification, theme, -1, defaultTableWidth)
+	cols, rows := buildTableData(branch, verification, theme, -1, defaultTableWidth, false)
 	t := table.New(
 		table.WithColumns(cols),
 		table.WithRows(rows),

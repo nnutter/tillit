@@ -215,6 +215,55 @@ func TestSwitchStatusViewPreservesSelectionAndRefreshes(t *testing.T) {
 	assert.Regexp(t, `ccccccc +> running[^\n]+Active change`, full)
 }
 
+func TestHoldHashKeyTemporarilyReplacesChangeIDs(t *testing.T) {
+	for _, layout := range []struct {
+		name   string
+		change string
+		hash   string
+	}{
+		{name: "full", change: "I0123456", hash: "aaaaaaa"},
+		{name: "compact", change: "I0", hash: "aa"},
+	} {
+		t.Run(layout.name, func(t *testing.T) {
+			branch, verification := sampleStatusData()
+			branch.Snapshot.Stacks = []commitstack.Stack{
+				{Tip: branch.Outcomes[0].Hash, ChangeID: "I0123456789"},
+			}
+			m := NewModel(branch, verification, daemon.State{}, ui.New(true, true))
+			view, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+			if layout.name == "compact" {
+				view, _ = view.Update(tea.KeyPressMsg{Code: 'v', Text: "v"})
+			}
+			initial := stripANSI(view.View().Content)
+			assert.Regexp(t, `▸ +`+layout.change+` +✓`, initial)
+			subjectHeader := regexp.MustCompile(`(?m)^.*Subject`)
+			initialHeader := subjectHeader.FindString(initial)
+			require.NotEmpty(t, initialHeader)
+
+			press := tea.KeyPressMsg{Code: 'h', Text: "h"}
+			view, _ = view.Update(press)
+			assert.Regexp(t, `▸ +`+layout.hash+` +✓`, stripANSI(view.View().Content))
+			view, _ = view.Update(press)
+			assert.Regexp(t, `▸ +`+layout.change+` +✓`, stripANSI(view.View().Content))
+
+			// Kitty reports disambiguation, event types, and all keys as escapes.
+			view, _ = view.Update(tea.KeyboardEnhancementsMsg{Flags: 0b1011})
+			view, _ = view.Update(press)
+			held := stripANSI(view.View().Content)
+			assert.Equal(t, lipgloss.Width(initialHeader), lipgloss.Width(subjectHeader.FindString(held)))
+			assert.Regexp(t, `▸ +`+layout.hash+` +✓`, held)
+			view, _ = view.Update(tea.KeyReleaseMsg{Code: 'j'})
+			assert.Regexp(t, `▸ +`+layout.hash+` +✓`, stripANSI(view.View().Content))
+			view, _ = view.Update(tea.KeyReleaseMsg{Code: 'h', Mod: tea.ModShift, Text: "H"})
+			assert.Regexp(t, `▸ +`+layout.change+` +✓`, stripANSI(view.View().Content))
+
+			view, _ = view.Update(press)
+			view, _ = view.Update(tea.BlurMsg{})
+			assert.Regexp(t, `▸ +`+layout.change+` +✓`, stripANSI(view.View().Content))
+		})
+	}
+}
+
 func TestViewOmitsAutoRefreshFooter(t *testing.T) {
 	branch, verification := sampleStatusData()
 	m := NewModelWithRepo(branch, verification, daemon.State{Running: true}, ui.New(true, true), "/tmp/repo", 250*time.Millisecond)

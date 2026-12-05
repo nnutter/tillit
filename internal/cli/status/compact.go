@@ -1,6 +1,7 @@
 package status
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 
@@ -13,11 +14,11 @@ import (
 
 const compactMaxWidth = 56
 
-func compactTableData(branch validator.BranchResult, verification verifier.BranchResult, theme ui.Theme, cursor, width int) ([]table.Column, []table.Row) {
+func compactTableData(branch validator.BranchResult, verification verifier.BranchResult, theme ui.Theme, cursor, width int, showHashes bool) ([]table.Column, []table.Row) {
 	const checkWidth = 2
 	const identityWidth = 5
 	const fixedWidth = 1 + 2*checkWidth + identityWidth + 6 // Selection, checks, identities, and padding.
-	ids, idWidth := compactCommitIDs(branch.Outcomes)
+	ids, idWidth := compactIdentifiers(branch, showHashes)
 	cols := []table.Column{
 		{Width: 1},
 		{Title: "ID", Width: idWidth},
@@ -46,31 +47,61 @@ func compactTableData(branch validator.BranchResult, verification verifier.Branc
 	return cols, rows
 }
 
-func compactCommitIDs(outcomes []validator.BranchOutcome) ([]string, int) {
+func compactIdentifiers(branch validator.BranchResult, showHashes bool) ([]string, int) {
+	identifiers := make([]string, len(branch.Outcomes))
+	for i, outcome := range branch.Outcomes {
+		identifiers[i] = outcome.Hash
+	}
+	useCompactChangeIDs(branch, identifiers)
+
 	prefixCounts := make(map[string]int)
-	for _, outcome := range outcomes {
-		for i := range len(outcome.Hash) {
-			prefixCounts[outcome.Hash[:i+1]]++
+	for _, id := range identifiers {
+		for i := range len(id) {
+			prefixCounts[id[:i+1]]++
 		}
 	}
-	ids := make([]string, len(outcomes))
 	width := len("ID")
-	for i, outcome := range outcomes {
-		id := shortestCommitPrefix(outcome.Hash, prefixCounts)
-		ids[i] = id
-		width = max(width, len(id))
+	for i, id := range identifiers {
+		identifiers[i] = compactIdentifierPrefix(id, prefixCounts)
+		width = max(width, len(identifiers[i]))
 	}
-	return ids, width
+	if showHashes {
+		for i, outcome := range branch.Outcomes {
+			identifiers[i] = outcome.Hash[:min(width, len(outcome.Hash))]
+		}
+	}
+	return identifiers, width
 }
 
-func shortestCommitPrefix(hash string, prefixCounts map[string]int) string {
-	for i := range len(hash) {
-		prefix := hash[:i+1]
+func useCompactChangeIDs(branch validator.BranchResult, identifiers []string) {
+	changeIDs := make(map[string]string, len(branch.Snapshot.Stacks))
+	for _, stack := range branch.Snapshot.Stacks {
+		changeIDs[stack.Tip] = stack.ChangeID
+	}
+	counts := make(map[string]int)
+	for _, outcome := range branch.Outcomes {
+		counts[changeIDs[outcome.Hash]]++
+	}
+	for i, outcome := range branch.Outcomes {
+		id := changeIDs[outcome.Hash]
+		if counts[id] == 1 {
+			identifiers[i] = cmp.Or(id, outcome.Hash)
+		}
+	}
+}
+
+func compactIdentifierPrefix(id string, prefixCounts map[string]int) string {
+	start := 1
+	if strings.HasPrefix(id, "I") {
+		start = 2 // Keep at least one digit after the Change-Id prefix.
+	}
+	for length := start; length <= len(id); length++ {
+		prefix := id[:length]
 		if prefixCounts[prefix] == 1 {
 			return prefix
 		}
 	}
-	return hash
+	return id
 }
 
 func compactIdentities(item validator.BranchOutcome, theme ui.Theme) string {
