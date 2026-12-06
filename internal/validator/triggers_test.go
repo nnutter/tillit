@@ -20,6 +20,7 @@ func TestSkippedChecksFollowValidationTriggers(t *testing.T) {
 		reuse   bool
 	}{
 		{name: "change matches after a message rewrite", trigger: "change", reuse: true},
+		{name: "code reruns after a message rewrite", trigger: "code"},
 		{name: "commits require the same stack", trigger: "commits"},
 	}
 	for _, tc := range cases {
@@ -68,16 +69,23 @@ func TestValidationTriggersSelectCompletedRuns(t *testing.T) {
 		triggers      []string
 		changeID      bool
 		editPatch     bool
+		editMessage   bool
+		reword        bool
 		changeCommand bool
 		reuse         bool
 	}{
-		{name: "default matches across a message rewrite", changeID: true, reuse: true},
+		{name: "default matches across a metadata rewrite", changeID: true, reuse: true},
+		{name: "default runs for a message rewrite", changeID: true, editMessage: true},
+		{name: "default runs for a reword commit", changeID: true, editMessage: true, reword: true},
 		{name: "default runs for a patch edit", changeID: true, editPatch: true},
-		{name: "commits runs for a message rewrite", triggers: []string{"commits"}, changeID: true},
+		{name: "commits runs for a metadata rewrite", triggers: []string{"commits"}, changeID: true},
+		{name: "change ignores a message rewrite", triggers: []string{"change"}, changeID: true, editMessage: true, reuse: true},
 		{name: "change ignores a patch edit", triggers: []string{"change"}, changeID: true, editPatch: true, reuse: true},
-		{name: "code matches across a message rewrite", triggers: []string{"code"}, reuse: true},
+		{name: "code matches across a metadata rewrite", triggers: []string{"code"}, reuse: true},
+		{name: "code runs for a message rewrite", triggers: []string{"code"}, editMessage: true},
 		{name: "code runs for a patch edit", triggers: []string{"code"}, editPatch: true},
-		{name: "change and code match across a message rewrite", triggers: []string{"change", "code"}, changeID: true, reuse: true},
+		{name: "change and code match across a metadata rewrite", triggers: []string{"change", "code"}, changeID: true, reuse: true},
+		{name: "change and code run for a message rewrite", triggers: []string{"change", "code"}, changeID: true, editMessage: true},
 		{name: "change and code both need to match", triggers: []string{"change", "code"}, changeID: true, editPatch: true},
 		{name: "missing change falls back to commits", triggers: []string{"change"}},
 		{name: "code still matches with no change ID", triggers: []string{"change", "code"}, reuse: true},
@@ -91,7 +99,7 @@ func TestValidationTriggersSelectCompletedRuns(t *testing.T) {
 			path := filepath.Join(dir, "file.txt")
 			writeFile(t, path, "first\n")
 			runGit(t, dir, "add", "file.txt")
-			runGit(t, dir, "commit", "-m", stackMessage("first", tc.changeID))
+			runGit(t, dir, "commit", "--date=2026-01-01T00:00:00Z", "-m", stackMessage("first", tc.changeID))
 			first := validateOne(t, dir)
 			if tc.editPatch {
 				writeFile(t, path, "edited\n")
@@ -100,7 +108,14 @@ func TestValidationTriggersSelectCompletedRuns(t *testing.T) {
 			if tc.changeCommand {
 				writeTriggerConfig(t, dir, log, "changed", tc.triggers)
 			}
-			runGit(t, dir, "commit", "--amend", "-m", stackMessage("rewritten", tc.changeID))
+			switch {
+			case tc.reword:
+				runGit(t, dir, "commit", "--allow-empty", "-m", "reword! first\n\n"+stackMessage("rewritten", tc.changeID))
+			case tc.editMessage:
+				runGit(t, dir, "commit", "--amend", "-m", stackMessage("rewritten", tc.changeID))
+			default:
+				runGit(t, dir, "commit", "--amend", "--no-edit", "--date=2026-01-02T00:00:00Z")
+			}
 			current := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
 
 			base := strings.TrimSpace(runGit(t, dir, "rev-parse", "refs/remotes/origin/main"))
@@ -111,7 +126,7 @@ func TestValidationTriggersSelectCompletedRuns(t *testing.T) {
 			require.Equal(t, current, report.Outcomes[1].Hash)
 			wantRuns := []string{base, first.Hash}
 			wantTip := first.Hash
-			checkRewriteIdentities(t, tc.changeID, tc.editPatch, tc.changeCommand, report.Outcomes[1].Identities)
+			checkRewriteIdentities(t, tc.changeID, tc.editPatch, tc.editMessage, tc.changeCommand, report.Outcomes[1].Identities)
 			if tc.reuse {
 				require.Equal(t, validator.StatePassed{}, report.Outcomes[1].State)
 				require.Equal(t, first.Hash, report.Outcomes[1].TestedTip)
@@ -129,13 +144,15 @@ func TestValidationTriggersSelectCompletedRuns(t *testing.T) {
 	}
 }
 
-func checkRewriteIdentities(t *testing.T, hasChange, editPatch, changedCommand bool, got validator.IdentityStatus) {
+func checkRewriteIdentities(t *testing.T, hasChange, editPatch, editMessage, changedCommand bool, got validator.IdentityStatus) {
 	t.Helper()
 	want := validator.IdentityStatus{Change: "ok", Code: "ok", Commits: "stale"}
 	switch {
 	case changedCommand:
 		want = validator.IdentityStatus{Change: "new", Code: "new", Commits: "new"}
 	case editPatch:
+		want.Code = "stale"
+	case editMessage:
 		want.Code = "stale"
 	}
 	if !hasChange {
@@ -193,6 +210,48 @@ func TestValidationReadsLegacyExactTip(t *testing.T) {
 	require.Equal(t, report.Outcomes[1], migrated.Outcomes[1])
 	runGit(t, dir, "commit", "--amend", "--allow-empty", "-m", stackMessage("rewrite", true))
 	require.Equal(t, validator.StatePassed{}, validateOne(t, dir).State)
+}
+
+func TestValidationMigratesPreMessageHashTable(t *testing.T) {
+	dir := validationRepo(t)
+	gitDir := filepath.Join(dir, ".git")
+	writeFile(t, filepath.Join(gitDir, "tillit", "config.json"), `{"validate":{"command":["true"],"triggers":["code"]}}`)
+	writeFile(t, filepath.Join(dir, "file.txt"), "first\n")
+	runGit(t, dir, "add", "file.txt")
+	runGit(t, dir, "commit", "--date=2026-01-01T00:00:00Z", "-m", stackMessage("first", true))
+
+	before, err := validator.ReportBranch(t.Context(), dir)
+	require.NoError(t, err)
+	require.Len(t, before.Snapshot.Stacks, 2)
+	stack := before.Snapshot.Stacks[1]
+
+	db, err := sql.Open("sqlite", filepath.Join(gitDir, "tillit", "state.db"))
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	_, err = db.ExecContext(t.Context(), `CREATE TABLE branch_validation (
+		commit_hash TEXT NOT NULL, input TEXT NOT NULL, state TEXT NOT NULL, error TEXT NOT NULL,
+		evidence TEXT NOT NULL DEFAULT '', change_id TEXT NOT NULL DEFAULT '', patch_hash TEXT NOT NULL DEFAULT '',
+		stack_key TEXT NOT NULL DEFAULT '', completed_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (commit_hash, input)
+	)`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO branch_validation VALUES (?, ?, 'passed', '', '', ?, ?, ?, 1)`,
+		stack.Tip, "9425fd86620576ee4c2786262d88a7c6066749f56b9c020f0a6850ff4b53b5f6", stack.ChangeID, stack.PatchHash, stack.Key)
+	require.NoError(t, err)
+
+	report, err := validator.ReportBranch(t.Context(), dir)
+	require.NoError(t, err)
+	require.Equal(t, validator.StatePending{}, report.Outcomes[1].State)
+	require.Equal(t, validator.IdentityStatus{Change: "ok", Code: "stale", Commits: "ok"}, report.Outcomes[1].Identities)
+
+	validated := validateOne(t, dir)
+	require.Equal(t, validator.StatePassed{}, validated.State)
+	require.Equal(t, validator.IdentityStatus{Change: "ok", Code: "ok", Commits: "ok"}, validated.Identities)
+
+	runGit(t, dir, "commit", "--amend", "--no-edit", "--date=2026-01-02T00:00:00Z")
+	reused, err := validator.ReportBranch(t.Context(), dir)
+	require.NoError(t, err)
+	require.Equal(t, validator.StatePassed{}, reused.Outcomes[1].State)
+	require.Equal(t, stack.Tip, reused.Outcomes[1].TestedTip)
 }
 
 func validateOne(t *testing.T, dir string) validator.BranchOutcome {

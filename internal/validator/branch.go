@@ -131,7 +131,7 @@ func resetStackValidation(ctx context.Context, repo repoType, gitDir string, sta
 	if !validation.outcome.State.Resettable() {
 		return false, nil
 	}
-	if !store.hasIdentities {
+	if store.needsMigration() {
 		if err := ensureBranchValidation(ctx, db.DB); err != nil {
 			return false, err
 		}
@@ -203,7 +203,7 @@ func fillRemainingPending(snapshot commitstack.Snapshot, index int, result *Bran
 }
 
 func validateStack(ctx context.Context, db stateDB, repo repoType, gitDir, dest, baseRef string, stack commitstack.Stack, isBase bool) (BranchOutcome, bool, error) {
-	validation, err := lookupStackValidation(ctx, validationStore{db: db.DB, hasIdentities: true}, repo, gitDir, stack, isBase)
+	validation, err := lookupStackValidation(ctx, validationStore{db: db.DB, hasIdentities: true, hasMessageHash: true}, repo, gitDir, stack, isBase)
 	outcome := validation.outcome
 	if err != nil {
 		return outcome, false, err
@@ -259,7 +259,7 @@ func finishBranchValidation(ctx context.Context, db stateDB, gitDir, dest, key, 
 	outcome.Evidence = nil
 	if outcome.State.Cached() {
 		outcome.TestedTip = stack.Tip
-		outcome.Identities = compareValidationIdentities(stack, validationRun{changeID: stack.ChangeID, patchHash: stack.PatchHash, stackKey: stack.Key}, outcome.Base)
+		outcome.Identities = compareValidationIdentities(stack, validationRun{changeID: stack.ChangeID, patchHash: stack.PatchHash, messageHash: stack.MessageHash, stackKey: stack.Key}, outcome.Base)
 	}
 	return outcome, nil
 }
@@ -267,7 +267,7 @@ func finishBranchValidation(ctx context.Context, db stateDB, gitDir, dest, key, 
 func skippedOutcome(stack commitstack.Stack, isBase bool) BranchOutcome {
 	outcome := pendingStackOutcome(stack, isBase)
 	outcome.State = StateSkipped{}
-	outcome.Identities = compareValidationIdentities(stack, validationRun{changeID: stack.ChangeID, patchHash: stack.PatchHash, stackKey: stack.Key}, isBase)
+	outcome.Identities = compareValidationIdentities(stack, validationRun{changeID: stack.ChangeID, patchHash: stack.PatchHash, messageHash: stack.MessageHash, stackKey: stack.Key}, isBase)
 	return outcome
 }
 
