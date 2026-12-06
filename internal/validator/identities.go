@@ -13,7 +13,7 @@ type IdentityStatus struct {
 func compareValidationIdentities(stack commitstack.Stack, run validationRun, isBase bool) IdentityStatus {
 	status := IdentityStatus{
 		Change:  compareIdentity(stack.ChangeID, run.changeID),
-		Code:    compareIdentity(stack.PatchHash, run.patchHash),
+		Code:    compareCodeIdentity(stack, run),
 		Commits: compareIdentity(stack.Key, run.stackKey),
 	}
 	if !isBase {
@@ -22,6 +22,28 @@ func compareValidationIdentities(stack commitstack.Stack, run validationRun, isB
 		}
 	}
 	return status
+}
+
+func compareCodeIdentity(stack commitstack.Stack, run validationRun) string {
+	switch {
+	case stack.PatchHash == "":
+		return "—"
+	case run.patchHash == "":
+		return "new"
+	case stack.PatchHash != run.patchHash:
+		return "stale"
+	case messageHashChanged(stack.MessageHash, run.messageHash):
+		return "stale"
+	default:
+		return "ok"
+	}
+}
+
+func messageHashChanged(current, recorded string) bool {
+	if current == "" {
+		return false
+	}
+	return current != recorded
 }
 
 func compareIdentity(current, recorded string) string {
