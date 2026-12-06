@@ -39,6 +39,29 @@ func formatFeedback(outcome validator.BranchOutcome, theme ui.Theme) string {
 	return b.String()
 }
 
+func formatLiveLog(outcome validator.BranchOutcome, live validator.LiveLog, theme ui.Theme) string {
+	var b strings.Builder
+	b.WriteString(formatFeedbackHeader(outcome, theme))
+	b.WriteString("\n")
+	if live.Output == "" {
+		b.WriteString("Waiting for validation output…\n")
+		return b.String()
+	}
+	b.WriteString(live.Output)
+	if !strings.HasSuffix(live.Output, "\n") {
+		b.WriteString("\n")
+	}
+	if live.Truncated {
+		b.WriteString("\n(output truncated)\n")
+	}
+	return b.String()
+}
+
+func isRunningOutcome(outcome validator.BranchOutcome) bool {
+	_, ok := outcome.State.(validator.StateRunning)
+	return ok
+}
+
 func formatFeedbackHeader(outcome validator.BranchOutcome, theme ui.Theme) string {
 	var b strings.Builder
 	header := fmt.Sprintf("Commit %s  %s", ui.ShortHash(outcome.Hash), outcome.Subject)

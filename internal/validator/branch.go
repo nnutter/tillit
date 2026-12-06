@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	json "encoding/json/v2"
 	"fmt"
+	"io"
 
 	"github.com/go-git/go-git/v6"
 	"github.com/nnutter/commitstack"
@@ -230,11 +231,14 @@ func validateStack(ctx context.Context, db stateDB, repo repoType, gitDir, dest,
 	if !started {
 		return skippedOutcome(stack, isBase), true, nil
 	}
+	live := openLiveLog(gitDir, outcome.Hash)
+	defer live.Remove()
 	if err := prepareBranchCheckout(ctx, gitDir, dest, outcome.Hash); err != nil {
 		outcome.State, outcome.Error = StateError{}, err.Error()
 	} else {
-		outcome = runBranchCommand(ctx, gitDir, validation.config.Command, outcome, baseRef)
+		outcome = runBranchCommand(ctx, gitDir, validation.config.Command, outcome, baseRef, live)
 	}
+	live.Close()
 	if ctx.Err() != nil {
 		_ = clearRunningOutcome(context.WithoutCancel(ctx), db.DB, validation.commandKey, outcome.Hash)
 		return outcome, false, ctx.Err()
@@ -296,7 +300,10 @@ func branchConfigKey(cfg config.Config) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-func runBranchCommand(ctx context.Context, gitDir string, command []string, outcome BranchOutcome, baseRef string) BranchOutcome {
+func runBranchCommand(ctx context.Context, gitDir string, command []string, outcome BranchOutcome, baseRef string, live *liveLogWriter) BranchOutcome {
+	if live != nil {
+		ctx = WithOutput(ctx, io.MultiWriter(outputWriter(ctx), live))
+	}
 	args, goJSON := evidenceCommand(command)
 	passed, output, err := runCommand(ctx, gitDir, args, goJSON, githubEnv{baseRef: baseRef, ref: outcome.Hash})
 	outcome.Evidence = new(Evidence{
