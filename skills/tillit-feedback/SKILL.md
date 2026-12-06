@@ -3,21 +3,23 @@ name: tillit-feedback
 description: Use Tillit during feature-branch development to check current feedback, await validation, and repair in-scope failures with commit-stack fixups.
 ---
 
-# Use Tillit during development
+# Tillit-supported development
 
-When this skill is loaded, run `tillit feedback --json` from the feature worktree to check the current recorded validation state.
-Review the report and continue with the user's task, using the guidance below as context during development.
-Follow the failure-repair workflow when addressing a reported failure is within the scope of the task.
+## Refine the feature branch
 
-## Commit as you go and delegate full validation
-
-Run targeted tests or reproductions as needed while developing or debugging.
-Commit each completed, coherent change as you go so Tillit can validate it.
+When developing on a feature branch you should refine the branch history to ensure it represents a coherent sequence of changes.
+If a commit is incomplete or broken, you should create a commit stack fixup commit.
+You should commit as you complete each coherent change, and avoid leaving broken commits in the branch history.
 Before handing off, commit any remaining completed work.
-Leave full validation to Tillit and use `tillit feedback --wait --json` to get the result after committing.
-If Tillit is unavailable, report that full validation is pending.
 
-## Retrieve validation status and feedback
+## Delegate to Tillit for validation
+
+Tillit will run validation of commits in order to give the user confidence that every commit passes validation.
+Leave full validation to Tillit but run `tillit feedback --json` from the feature worktree to check the current recorded validation state.
+Run targeted tests or reproductions as needed while developing or debugging.
+If you want to wait for validation status, you can run `tillit feedback --wait --json` to wait for Tillit to report the first failure or to finish validating all commits.
+
+## Retrieve verification status and validation feedback
 
 For daemon state or verification details, run:
 
@@ -25,7 +27,7 @@ For daemon state or verification details, run:
 tillit --json
 ```
 
-After committing, wait for the daemon to validate the current branch snapshot with:
+To wait for validation feedback from Tillit run:
 
 ```sh
 tillit feedback --wait --json
@@ -129,8 +131,8 @@ Resolve any rebase conflicts without discarding unrelated descendant changes.
 If conflict resolution is unsafe or unclear, abort the rebase (`git rebase --abort`), restore the branch from the backup ref if needed, and ask the user.
 Keep original and `fixup!` commits separate unless the user explicitly requests squashing.
 
-## Verify and report
+## Validate and report
 
 1. Confirm the checkout is back on the feature branch with a clean working tree.
 1. Follow the validation workflow above for the updated stacks.
-1. Report each failing stack tip: either the fixup commit created and its verification result, or why the failure was left unaddressed because it cannot be resolved at that commit alone.
+1. Report each failing stack tip: either the fixup commit created and its validation result, or why the failure was left unaddressed because it cannot be resolved at that commit alone.
