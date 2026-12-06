@@ -10,7 +10,7 @@ From a feature branch with commits ahead of its base:
 go install ./cmd/tillit
 tillit config set validate.command '["go","test","./..."]'
 tillit start
-tillit status
+tillit
 tillit feedback --json
 ```
 
