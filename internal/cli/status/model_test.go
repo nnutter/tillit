@@ -745,7 +745,7 @@ func TestDetailStreamsLiveLogAndTransitionsToFinalFeedback(t *testing.T) {
 	require.NotNil(t, cmd)
 	m = next.(model)
 	view := m.View().Content
-	assert.Contains(t, view, "(live)")
+	assert.Contains(t, view, "(live · following)")
 	assert.Contains(t, view, "streaming line 1")
 
 	require.NoError(t, os.WriteFile(livePath, []byte("streaming line 1\nstreaming line 2\n"), 0o600))
@@ -768,6 +768,85 @@ func TestDetailStreamsLiveLogAndTransitionsToFinalFeedback(t *testing.T) {
 	m = next.(model)
 	view = m.View().Content
 	assert.False(t, m.detailLoading)
-	assert.NotContains(t, view, "(live)")
+	assert.NotContains(t, view, "(live")
 	assert.Contains(t, view, "validation: passed")
+}
+
+func TestDetailLiveLogFollowPausesOnScrollAndResumesAtBottom(t *testing.T) {
+	branch, verification := sampleStatusData()
+	branch.Outcomes[0].State = validator.StateRunning{}
+	hash := branch.Outcomes[0].Hash
+
+	m := NewModelWithRepo(branch, verification, daemon.State{Running: true}, ui.New(false, true), "/tmp/repo", 250*time.Millisecond)
+	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(model)
+	require.True(t, m.detailLive)
+	require.True(t, m.detailFollow)
+
+	// Stream enough lines to overflow the viewport; follow mode keeps the bottom visible.
+	initial := strings.Repeat("output line\n", 30) + "latest-before-scroll\n"
+	next, _ = m.Update(liveLogMsg{
+		gen:  m.detailGen,
+		hash: hash,
+		log:  validator.LiveLog{Output: initial, Active: true},
+	})
+	m = next.(model)
+	view := m.View().Content
+	assert.Contains(t, view, "(live · following)")
+	assert.Contains(t, view, "latest-before-scroll")
+
+	// Scrolling up pauses follow mode so new lines do not jump the viewport.
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+	m = next.(model)
+	assert.False(t, m.detailFollow)
+	assert.Contains(t, m.View().Content, "(live · paused)")
+
+	more := initial + strings.Repeat("more output\n", 10) + "latest-while-paused\n"
+	next, _ = m.Update(liveLogMsg{
+		gen:  m.detailGen,
+		hash: hash,
+		log:  validator.LiveLog{Output: more, Active: true},
+	})
+	m = next.(model)
+	assert.NotContains(t, m.View().Content, "latest-while-paused")
+
+	// Pressing G jumps to the bottom and resumes follow mode.
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'G', Text: "G"})
+	m = next.(model)
+	assert.True(t, m.detailFollow)
+	view = m.View().Content
+	assert.Contains(t, view, "(live · following)")
+	assert.Contains(t, view, "latest-while-paused")
+
+	final := more + "latest-after-resume\n"
+	next, _ = m.Update(liveLogMsg{
+		gen:  m.detailGen,
+		hash: hash,
+		log:  validator.LiveLog{Output: final, Active: true},
+	})
+	m = next.(model)
+	assert.Contains(t, m.View().Content, "latest-after-resume")
+
+	// When validation finishes while following, final feedback stays at the bottom.
+	finishedBranch := branch
+	finishedBranch.Outcomes = slices.Clone(branch.Outcomes)
+	finishedBranch.Outcomes[0].State = validator.StatePassed{}
+	next, _ = m.Update(refreshMsg{
+		gen:          m.refreshGen,
+		branch:       finishedBranch,
+		verification: verification,
+		daemon:       daemon.State{Running: true},
+	})
+	m = next.(model)
+	assert.False(t, m.detailLive)
+
+	finishedOutcome := finishedBranch.Outcomes[0]
+	finishedOutcome.Evidence = new(validator.Evidence{
+		Command: []string{"go", "test", "./..."},
+		Output:  strings.Repeat("output line\n", 30) + "final-bottom-line\n",
+	})
+	next, _ = m.Update(feedbackMsg{hash: hash, outcome: finishedOutcome})
+	m = next.(model)
+	assert.False(t, m.detailFollow)
+	assert.Contains(t, m.View().Content, "final-bottom-line")
 }

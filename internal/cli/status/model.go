@@ -177,6 +177,7 @@ type model struct {
 	detailViewport viewport.Model
 	detailLoading  bool
 	detailLive     bool
+	detailFollow   bool
 	detailLiveLog  validator.LiveLog
 	detailGen      uint64
 	pendingG       bool // for vim-style gg
@@ -310,7 +311,7 @@ func (m model) renderDetail() string {
 	}
 	title := fmt.Sprintf("Feedback — %s  %s", ui.ShortHash(outcome.Hash), outcome.Subject)
 	if m.detailLive {
-		title += "  (live)"
+		title += liveDetailBadge(m.detailFollow)
 	} else if m.detailLoading {
 		title += "  (loading…)"
 	}
@@ -655,11 +656,13 @@ func syncDetailOnRefresh(m *model) tea.Cmd {
 	}
 	if running {
 		m.detailLive = true
+		m.detailFollow = true
 		m.detailGen++
 		m.detailLoading = false
 		m.detailOutcome = outcome
 		m.detailLiveLog = validator.LiveLog{}
 		m.detailViewport.SetContent(formatLiveLog(outcome, validator.LiveLog{}, m.theme))
+		m.detailViewport.GotoBottom()
 		return fetchLiveLogCmd(m.repo, m.detailHash, m.detailGen)
 	}
 	return nil
@@ -695,6 +698,9 @@ func updateLiveLogMsg(m *model, msg liveLogMsg) (tea.Model, tea.Cmd) {
 	}
 	m.detailLiveLog = msg.log
 	m.detailViewport.SetContent(formatLiveLog(m.detailOutcome, msg.log, m.theme))
+	if m.detailFollow {
+		m.detailViewport.GotoBottom()
+	}
 	return *m, liveLogTickCmd(m.repo, m.detailHash, m.detailGen)
 }
 
@@ -727,8 +733,13 @@ func updateFeedbackMsg(m *model, msg feedbackMsg) (tea.Model, tea.Cmd) {
 		m.detailViewport.SetContent(fmt.Sprintf("Error loading feedback: %v", msg.err))
 	} else {
 		m.detailViewport.SetContent(formatFeedback(msg.outcome, m.theme))
-		m.detailViewport.GotoTop()
+		if m.detailFollow {
+			m.detailViewport.GotoBottom()
+		} else {
+			m.detailViewport.GotoTop()
+		}
 	}
+	m.detailFollow = false
 	return *m, nil
 }
 
@@ -843,6 +854,9 @@ func updateWindowSizeMsg(m *model, msg tea.WindowSizeMsg) (tea.Model, tea.Cmd) {
 	vh := max(8, h-8)
 	m.detailViewport.SetWidth(vw)
 	m.detailViewport.SetHeight(vh)
+	if isFollowingLiveDetail(m) {
+		m.detailViewport.GotoBottom()
+	}
 	var cmd tea.Cmd
 	m.table, cmd = m.table.Update(msg)
 	return *m, cmd
@@ -865,6 +879,9 @@ func updateBackgroundMsg(m *model, msg tea.BackgroundColorMsg) (tea.Model, tea.C
 	if m.showDetail {
 		if m.detailLive {
 			m.detailViewport.SetContent(formatLiveLog(m.detailOutcome, m.detailLiveLog, m.theme))
+			if m.detailFollow {
+				m.detailViewport.GotoBottom()
+			}
 		} else {
 			m.detailViewport.SetContent(formatFeedback(m.detailOutcome, m.theme))
 			m.detailViewport.GotoTop()
@@ -877,6 +894,7 @@ func updateOtherMsg(m *model, msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	if m.showDetail {
 		m.detailViewport, cmd = m.detailViewport.Update(msg)
+		syncDetailFollow(m)
 	} else {
 		m.table, cmd = m.table.Update(msg)
 		m.syncSelectionIndicator()
@@ -988,6 +1006,7 @@ func updateDetailKey(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.pendingG {
 			m.pendingG = false
 			m.detailViewport.GotoTop()
+			syncDetailFollow(m)
 			return *m, nil
 		}
 		m.pendingG = true
@@ -996,13 +1015,27 @@ func updateDetailKey(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if key.Matches(msg, m.keys.Bottom) {
 		m.pendingG = false
 		m.detailViewport.GotoBottom()
+		resumeDetailFollow(m)
 		return *m, nil
 	}
 	// Reset pendingG on any other key (vim-style cancels gg).
 	m.pendingG = false
 	var cmd tea.Cmd
 	m.detailViewport, cmd = m.detailViewport.Update(msg)
+	syncDetailFollow(m)
 	return *m, cmd
+}
+
+func syncDetailFollow(m *model) {
+	if m.detailLive {
+		m.detailFollow = m.detailViewport.AtBottom()
+	}
+}
+
+func resumeDetailFollow(m *model) {
+	if m.detailLive {
+		m.detailFollow = true
+	}
 }
 
 func togglePause(m *model) (tea.Model, tea.Cmd) {
@@ -1028,9 +1061,24 @@ func closeDetail(m *model) {
 	m.showDetail = false
 	m.detailHash = ""
 	m.detailLive = false
+	m.detailFollow = false
 	m.detailLiveLog = validator.LiveLog{}
 	m.detailGen++
 	m.pendingG = false
+}
+
+func liveDetailBadge(following bool) string {
+	if following {
+		return "  (live · following)"
+	}
+	return "  (live · paused)"
+}
+
+func isFollowingLiveDetail(m *model) bool {
+	if !m.detailLive {
+		return false
+	}
+	return m.detailFollow
 }
 
 func openDetail(m *model) (tea.Model, tea.Cmd) {
@@ -1053,13 +1101,15 @@ func openDetail(m *model) (tea.Model, tea.Cmd) {
 	}
 	if isRunningOutcome(outcome) {
 		m.detailLive = true
+		m.detailFollow = true
 		m.detailLoading = false
 		m.detailLiveLog = validator.LiveLog{}
 		m.detailViewport.SetContent(formatLiveLog(outcome, validator.LiveLog{}, m.theme))
-		m.detailViewport.GotoTop()
+		m.detailViewport.GotoBottom()
 		return *m, fetchLiveLogCmd(m.repo, m.detailHash, m.detailGen)
 	}
 	m.detailLive = false
+	m.detailFollow = false
 	m.detailLoading = true
 	m.detailViewport.SetContent("Loading feedback…")
 	m.detailViewport.GotoTop()
