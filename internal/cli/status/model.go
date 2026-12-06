@@ -176,6 +176,9 @@ type model struct {
 	detailOutcome  validator.BranchOutcome
 	detailViewport viewport.Model
 	detailLoading  bool
+	detailLive     bool
+	detailLiveLog  validator.LiveLog
+	detailGen      uint64
 	pendingG       bool // for vim-style gg
 }
 
@@ -190,8 +193,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case refreshMsg:
 		return updateRefreshMsg(&m, msg)
-	case feedbackMsg:
-		return updateFeedbackMsg(&m, msg)
+	case feedbackMsg, liveLogMsg:
+		return updateDetailDataMsg(&m, msg)
 	case retryMsg:
 		return updateRetryMsg(&m, msg)
 	case retryBatchMsg:
@@ -306,7 +309,9 @@ func (m model) renderDetail() string {
 		}
 	}
 	title := fmt.Sprintf("Feedback — %s  %s", ui.ShortHash(outcome.Hash), outcome.Subject)
-	if m.detailLoading {
+	if m.detailLive {
+		title += "  (live)"
+	} else if m.detailLoading {
 		title += "  (loading…)"
 	}
 
@@ -462,10 +467,19 @@ type refreshMsg struct {
 	fetchErr     error
 }
 
+const liveLogRefreshInterval = 200 * time.Millisecond
+
 type feedbackMsg struct {
 	hash    string
 	outcome validator.BranchOutcome
 	err     error
+}
+
+type liveLogMsg struct {
+	gen  uint64
+	hash string
+	log  validator.LiveLog
+	err  error
 }
 
 type retryMsg struct {
@@ -580,6 +594,28 @@ func resetStackMsg(ctx context.Context, repo, hash string, stack commitstack.Sta
 	return retryMsg{hash: hash, resetValidation: resetVal, resetVerification: resetVer}
 }
 
+func fetchFeedbackCmd(repo, hash string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return fetchFeedbackMsg(ctx, repo, hash)
+	}
+}
+
+func fetchLiveLogCmd(repo, hash string, gen uint64) tea.Cmd {
+	return func() tea.Msg {
+		live, err := validator.ReadLiveLog(repo, hash)
+		return liveLogMsg{gen: gen, hash: hash, log: live, err: err}
+	}
+}
+
+func liveLogTickCmd(repo, hash string, gen uint64) tea.Cmd {
+	return tea.Tick(liveLogRefreshInterval, func(_ time.Time) tea.Msg {
+		live, err := validator.ReadLiveLog(repo, hash)
+		return liveLogMsg{gen: gen, hash: hash, log: live, err: err}
+	})
+}
+
 func updateRefreshMsg(m *model, msg refreshMsg) (tea.Model, tea.Cmd) {
 	if msg.gen < m.refreshGen {
 		return *m, m.refreshCmd()
@@ -592,13 +628,99 @@ func updateRefreshMsg(m *model, msg refreshMsg) (tea.Model, tea.Cmd) {
 		m.triggers = msg.triggers
 		m.rebuildTableLocked()
 		if isShowingDetail(m) {
+			if cmd := syncDetailOnRefresh(m); cmd != nil {
+				return *m, tea.Batch(m.refreshCmd(), cmd)
+			}
 			return *m, m.refreshCmd()
 		}
 	}
 	return *m, m.refreshCmd()
 }
 
+func syncDetailOnRefresh(m *model) tea.Cmd {
+	outcome, ok := outcomeForHash(m.branch.Outcomes, m.detailHash)
+	if !ok {
+		return nil
+	}
+	running := isRunningOutcome(outcome)
+	if m.detailLive {
+		m.detailOutcome = outcome
+		if !running {
+			m.detailLive = false
+			m.detailGen++
+			m.detailLoading = true
+			return fetchFeedbackCmd(m.repo, m.detailHash)
+		}
+		return nil
+	}
+	if running {
+		m.detailLive = true
+		m.detailGen++
+		m.detailLoading = false
+		m.detailOutcome = outcome
+		m.detailLiveLog = validator.LiveLog{}
+		m.detailViewport.SetContent(formatLiveLog(outcome, validator.LiveLog{}, m.theme))
+		return fetchLiveLogCmd(m.repo, m.detailHash, m.detailGen)
+	}
+	return nil
+}
+
+func outcomeForHash(outcomes []validator.BranchOutcome, hash string) (validator.BranchOutcome, bool) {
+	for _, o := range outcomes {
+		if o.Hash == hash {
+			return o, true
+		}
+	}
+	return validator.BranchOutcome{}, false
+}
+
+func updateDetailDataMsg(m *model, msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case feedbackMsg:
+		return updateFeedbackMsg(m, msg)
+	case liveLogMsg:
+		return updateLiveLogMsg(m, msg)
+	default:
+		return *m, nil
+	}
+}
+
+func updateLiveLogMsg(m *model, msg liveLogMsg) (tea.Model, tea.Cmd) {
+	if !isActiveLiveDetail(m, msg.gen, msg.hash) {
+		return *m, nil
+	}
+	if msg.err != nil {
+		m.detailViewport.SetContent(fmt.Sprintf("Error loading live log: %v", msg.err))
+		return *m, liveLogTickCmd(m.repo, m.detailHash, m.detailGen)
+	}
+	m.detailLiveLog = msg.log
+	m.detailViewport.SetContent(formatLiveLog(m.detailOutcome, msg.log, m.theme))
+	return *m, liveLogTickCmd(m.repo, m.detailHash, m.detailGen)
+}
+
+func isActiveLiveDetail(m *model, gen uint64, hash string) bool {
+	if !isShowingDetail(m) {
+		return false
+	}
+	if !m.detailLive {
+		return false
+	}
+	if m.detailGen != gen {
+		return false
+	}
+	return m.detailHash == hash
+}
+
 func updateFeedbackMsg(m *model, msg feedbackMsg) (tea.Model, tea.Cmd) {
+	if !isShowingDetail(m) {
+		return *m, nil
+	}
+	if m.detailHash != msg.hash {
+		return *m, nil
+	}
+	if m.detailLive {
+		return *m, nil
+	}
 	m.detailLoading = false
 	m.detailOutcome = msg.outcome
 	if msg.err != nil {
@@ -647,9 +769,7 @@ func updateSkipMsg(m *model, msg skipMsg) (tea.Model, tea.Cmd) {
 		return *m, nil
 	}
 	if m.detailHash == msg.hash {
-		m.showDetail = false
-		m.detailHash = ""
-		m.pendingG = false
+		closeDetail(m)
 	}
 	m.refreshGen++
 	msg.status.gen = m.refreshGen
@@ -670,9 +790,7 @@ func applyRetryResult(m *model, msg retryMsg) bool {
 	}
 	if m.showDetail {
 		if m.detailHash == msg.hash {
-			m.showDetail = false
-			m.detailHash = ""
-			m.pendingG = false
+			closeDetail(m)
 		}
 	}
 	return true
@@ -745,8 +863,12 @@ func updateBackgroundMsg(m *model, msg tea.BackgroundColorMsg) (tea.Model, tea.C
 	}
 	m.help.Styles = help.DefaultStyles(msg.IsDark())
 	if m.showDetail {
-		m.detailViewport.SetContent(formatFeedback(m.detailOutcome, m.theme))
-		m.detailViewport.GotoTop()
+		if m.detailLive {
+			m.detailViewport.SetContent(formatLiveLog(m.detailOutcome, m.detailLiveLog, m.theme))
+		} else {
+			m.detailViewport.SetContent(formatFeedback(m.detailOutcome, m.theme))
+			m.detailViewport.GotoTop()
+		}
 	}
 	return *m, nil
 }
@@ -851,14 +973,10 @@ func updateDetailKey(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.quitting = true
 		return *m, tea.Quit
 	case key.Matches(msg, m.keys.Quit):
-		m.showDetail = false
-		m.detailHash = ""
-		m.pendingG = false
+		closeDetail(m)
 		return *m, nil
 	case key.Matches(msg, m.keys.Detail):
-		m.showDetail = false
-		m.detailHash = ""
-		m.pendingG = false
+		closeDetail(m)
 		return *m, nil
 	case key.Matches(msg, m.keys.Retry):
 		return retryDetail(m)
@@ -906,6 +1024,15 @@ func stopValidation(m *model) (tea.Model, tea.Cmd) {
 	return *m, m.refreshCmd()
 }
 
+func closeDetail(m *model) {
+	m.showDetail = false
+	m.detailHash = ""
+	m.detailLive = false
+	m.detailLiveLog = validator.LiveLog{}
+	m.detailGen++
+	m.pendingG = false
+}
+
 func openDetail(m *model) (tea.Model, tea.Cmd) {
 	if m.repo == "" {
 		return *m, nil
@@ -914,20 +1041,29 @@ func openDetail(m *model) (tea.Model, tea.Cmd) {
 	if !isCursorValid(cursor, len(m.branch.Outcomes)) {
 		return *m, nil
 	}
+	outcome := m.branch.Outcomes[cursor]
 	m.showDetail = true
-	m.detailHash = m.branch.Outcomes[cursor].Hash
-	m.detailLoading = true
-	m.detailViewport.SetContent("Loading feedback…")
-	m.detailViewport.GotoTop()
+	m.detailHash = outcome.Hash
+	m.detailOutcome = outcome
+	m.detailGen++
+	m.pendingG = false
 	if m.width > 0 {
 		m.detailViewport.SetWidth(m.detailWidth())
 		m.detailViewport.SetHeight(max(8, m.height-8))
 	}
-	return *m, func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		return fetchFeedbackMsg(ctx, m.repo, m.detailHash)
+	if isRunningOutcome(outcome) {
+		m.detailLive = true
+		m.detailLoading = false
+		m.detailLiveLog = validator.LiveLog{}
+		m.detailViewport.SetContent(formatLiveLog(outcome, validator.LiveLog{}, m.theme))
+		m.detailViewport.GotoTop()
+		return *m, fetchLiveLogCmd(m.repo, m.detailHash, m.detailGen)
 	}
+	m.detailLive = false
+	m.detailLoading = true
+	m.detailViewport.SetContent("Loading feedback…")
+	m.detailViewport.GotoTop()
+	return *m, fetchFeedbackCmd(m.repo, m.detailHash)
 }
 
 func retrySelected(m *model) (tea.Model, tea.Cmd) {

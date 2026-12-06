@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -718,4 +719,55 @@ func TestFormatFeedbackShowsBaseFailureNote(t *testing.T) {
 		Hash: "bbbbbbb0000000", Subject: "feature", State: validator.StateFailed{}, Error: "validation command failed",
 	}
 	assert.NotContains(t, formatFeedback(featureFailed, theme), "cannot be amended")
+}
+
+func TestDetailStreamsLiveLogAndTransitionsToFinalFeedback(t *testing.T) {
+	dir, finalBranch := setupFailedRepo(t)
+	hash := finalBranch.Outcomes[0].Hash
+	livePath := filepath.Join(dir, ".git", "tillit", "live", hash+".log")
+	require.NoError(t, os.MkdirAll(filepath.Dir(livePath), 0o700))
+	require.NoError(t, os.WriteFile(livePath, []byte("streaming line 1\n"), 0o600))
+
+	runningBranch := finalBranch
+	runningBranch.Outcomes = slices.Clone(finalBranch.Outcomes)
+	runningBranch.Outcomes[0].State = validator.StateRunning{}
+
+	verification := verifier.BranchResult{Snapshot: runningBranch.Snapshot}
+	m := NewModelWithRepo(runningBranch, verification, daemon.State{Running: true}, ui.New(false, true), dir, 250*time.Millisecond)
+
+	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	require.NotNil(t, cmd)
+	m = next.(model)
+	require.True(t, m.showDetail)
+	require.True(t, m.detailLive)
+
+	next, cmd = m.Update(cmd())
+	require.NotNil(t, cmd)
+	m = next.(model)
+	view := m.View().Content
+	assert.Contains(t, view, "(live)")
+	assert.Contains(t, view, "streaming line 1")
+
+	require.NoError(t, os.WriteFile(livePath, []byte("streaming line 1\nstreaming line 2\n"), 0o600))
+	next, _ = m.Update(fetchLiveLogCmd(dir, hash, m.detailGen)())
+	m = next.(model)
+	assert.Contains(t, m.View().Content, "streaming line 2")
+
+	// When validation finishes, refresh switches the overlay from live log to final feedback.
+	next, _ = m.Update(refreshMsg{
+		gen:          m.refreshGen,
+		branch:       finalBranch,
+		verification: verification,
+		daemon:       daemon.State{Running: true},
+	})
+	m = next.(model)
+	assert.False(t, m.detailLive)
+	assert.True(t, m.detailLoading)
+
+	next, _ = m.Update(fetchFeedbackCmd(dir, hash)())
+	m = next.(model)
+	view = m.View().Content
+	assert.False(t, m.detailLoading)
+	assert.NotContains(t, view, "(live)")
+	assert.Contains(t, view, "validation: passed")
 }
