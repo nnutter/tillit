@@ -22,7 +22,7 @@ If Tillit is unavailable, report that full validation is pending.
 For daemon state or verification details, run:
 
 ```sh
-tillit status --json
+tillit --json
 ```
 
 After committing, wait for the daemon to validate the current branch snapshot with:
@@ -37,8 +37,8 @@ An early failure report can still show pending stacks, and isolated reproduction
 If the branch snapshot changes, rerun from the intended checkout.
 If validation is unfinished and the daemon is stopped, the wait exits with an error.
 
-Use `tillit feedback` without `--json` for a human-readable failure summary, or `tillit status --simple` for plain-text status.
-Both `tillit status --json` and `tillit status --simple` imply `--no-start` and do not start the daemon.
+Use `tillit feedback` without `--json` for a human-readable failure summary, or `tillit --simple` for plain-text status.
+Both `tillit --json` and `tillit --simple` imply `--no-start` and do not start the daemon.
 
 `tillit feedback --json` is read-only and returns recorded evidence without running checks:
 

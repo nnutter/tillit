@@ -41,7 +41,7 @@ func TestStatusShowsEveryBranchCommit(t *testing.T) {
 	require.NoError(t, err)
 	second, err := wt.Commit("later pending", &git.CommitOptions{Author: sig, AllowEmptyCommits: true})
 	require.NoError(t, err)
-	out := execute(t, dir, "status", "--simple")
+	out := execute(t, dir, "--simple")
 	header, rest, _ := strings.Cut(out, "\n")
 	metadata, _, _ := strings.Cut(rest, "\n")
 	require.Equal(t, "Tillit stopped", header)
@@ -71,7 +71,7 @@ func TestStatusJSON(t *testing.T) {
 	second, err := wt.Commit("later pending", &git.CommitOptions{Author: sig, AllowEmptyCommits: true})
 	require.NoError(t, err)
 
-	out := execute(t, dir, "status", "--json")
+	out := execute(t, dir, "--json")
 	var report struct {
 		Version  int    `json:"version"`
 		Daemon   string `json:"daemon"`
@@ -143,16 +143,16 @@ func TestStatusDuringRebaseInLinkedWorktree(t *testing.T) {
 	ctrl, err := daemon.StartInProcess(t.Context(), linked)
 	require.NoError(t, err)
 	t.Cleanup(ctrl.Close)
-	require.Contains(t, execute(t, linked, "status", "--simple"), "Tillit auto-paused (Git rebase in progress)\n")
+	require.Contains(t, execute(t, linked, "--simple"), "Tillit auto-paused (Git rebase in progress)\n")
 	var report struct {
 		Daemon string `json:"daemon"`
 	}
-	require.NoError(t, json.Unmarshal([]byte(execute(t, linked, "status", "--json")), &report))
+	require.NoError(t, json.Unmarshal([]byte(execute(t, linked, "--json")), &report))
 	require.Equal(t, "auto-paused", report.Daemon)
-	require.Contains(t, execute(t, dir, "status", "--simple"), "Tillit stopped\n")
+	require.Contains(t, execute(t, dir, "--simple"), "Tillit stopped\n")
 
 	runGit(linked, "rebase", "--abort")
-	require.Contains(t, execute(t, linked, "status", "--simple"), "Tillit running\n")
+	require.Contains(t, execute(t, linked, "--simple"), "Tillit running\n")
 }
 
 func TestStatusReportsFixupCommits(t *testing.T) {
@@ -170,7 +170,7 @@ func TestStatusReportsFixupCommits(t *testing.T) {
 	_, err = wt.Commit("clean change", &git.CommitOptions{Author: sig, AllowEmptyCommits: true})
 	require.NoError(t, err)
 
-	simple := execute(t, dir, "status", "--simple")
+	simple := execute(t, dir, "--simple")
 	var stackedLine, cleanLine string
 	for line := range strings.SplitSeq(simple, "\n") {
 		if strings.Contains(line, "stacked change") {
@@ -183,7 +183,7 @@ func TestStatusReportsFixupCommits(t *testing.T) {
 	require.Contains(t, stackedLine, "| Fixups: 1")
 	require.NotContains(t, cleanLine, "Fixups:")
 
-	rawJSON := execute(t, dir, "status", "--json")
+	rawJSON := execute(t, dir, "--json")
 	var report struct {
 		Commits []struct {
 			Fixups *int `json:"fixups"`
@@ -218,11 +218,11 @@ func TestStatusShowsDaemonNeedsRestart(t *testing.T) {
 	versionPath := filepath.Join(dir, ".git", "tillit", "daemon.version")
 	require.NoError(t, os.WriteFile(versionPath, []byte("stale-fingerprint\n"), 0o600))
 
-	simple := execute(t, dir, "status", "--simple")
+	simple := execute(t, dir, "--simple")
 	header, _, _ := strings.Cut(simple, "\n")
 	require.Equal(t, "Tillit running (needs restart)", header)
 
-	rawJSON := execute(t, dir, "status", "--json")
+	rawJSON := execute(t, dir, "--json")
 	var report struct {
 		Daemon             string `json:"daemon"`
 		DaemonNeedsRestart bool   `json:"daemon_needs_restart"`
@@ -255,7 +255,7 @@ func TestStatusReportsAutomaticBranchVerification(t *testing.T) {
 			require.NoError(t, err)
 			mixed, err := wt.Commit("other change", &git.CommitOptions{Author: sig})
 			require.NoError(t, err)
-			before := execute(t, dir, "status", "--no-start")
+			before := execute(t, dir, "--no-start")
 			require.Regexp(t, `v2:[a-f0-9]{7} rename `, before)
 			require.Contains(t, before, "verification: pending")
 			ctx, cancel := context.WithCancel(t.Context())
@@ -265,7 +265,7 @@ func TestStatusReportsAutomaticBranchVerification(t *testing.T) {
 			var out string
 			ok := false
 			for range 100 {
-				out, err = runCLI(t, dir, "status", "--no-start")
+				out, err = runCLI(t, dir, "--no-start")
 				if err == nil && strings.Contains(out, "verification: verified") && strings.Contains(out, "verification: bypassed: commit must modify exactly one file") {
 					ok = true
 					break
@@ -273,11 +273,11 @@ func TestStatusReportsAutomaticBranchVerification(t *testing.T) {
 				time.Sleep(100 * time.Millisecond)
 			}
 			require.True(t, ok, "status: %s; error: %v", out, err)
-			out = execute(t, dir, "status", "--no-start")
+			out = execute(t, dir, "--no-start")
 			require.Regexp(t, `v2:[a-f0-9]{7} other change `, out)
 			if configured {
 				require.Eventually(t, func() bool {
-					out = execute(t, dir, "status", "--no-start")
+					out = execute(t, dir, "--no-start")
 					return strings.Contains(out, " rename failed")
 				}, 10*time.Second, 100*time.Millisecond, "status: %s", out)
 			} else {
@@ -301,11 +301,11 @@ func TestStatusRejectsInvalidFlags(t *testing.T) {
 		want string
 	}
 	cases := []testCase{
-		{name: "interactive and simple", args: []string{"status", "--interactive", "--simple"}, want: "mutually exclusive"},
-		{name: "interactive and json", args: []string{"status", "--interactive", "--json"}, want: "mutually exclusive"},
-		{name: "simple and json", args: []string{"status", "--simple", "--json"}, want: "mutually exclusive"},
-		{name: "zero interval", args: []string{"status", "--interval", "0s"}, want: "interval"},
-		{name: "negative interval", args: []string{"status", "--interval", "-1s"}, want: "interval"},
+		{name: "interactive and simple", args: []string{"--interactive", "--simple"}, want: "mutually exclusive"},
+		{name: "interactive and json", args: []string{"--interactive", "--json"}, want: "mutually exclusive"},
+		{name: "simple and json", args: []string{"--simple", "--json"}, want: "mutually exclusive"},
+		{name: "zero interval", args: []string{"--interval", "0s"}, want: "interval"},
+		{name: "negative interval", args: []string{"--interval", "-1s"}, want: "interval"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -319,11 +319,17 @@ func TestVersion(t *testing.T) {
 	require.Equal(t, "0.1.0", cli.New("0.1.0").Version)
 }
 
-func TestGitHubCommandIsNotAvailable(t *testing.T) {
-	out, err := runCLI(t, cleanRepo(t), "gh")
-	require.NoError(t, err)
-	require.Contains(t, out, "Available Commands")
-	require.NotContains(t, out, "  gh ")
+func TestRemovedCommandsAreNotAvailable(t *testing.T) {
+	dir := cleanRepo(t)
+	help := execute(t, dir, "--help")
+	require.Contains(t, help, "Available Commands")
+	for _, name := range []string{"status", "gh"} {
+		t.Run(name, func(t *testing.T) {
+			_, err := runCLI(t, dir, name)
+			require.ErrorContains(t, err, fmt.Sprintf("unknown command %q", name))
+			require.NotContains(t, help, "  "+name+" ")
+		})
+	}
 }
 
 func execute(t *testing.T, dir string, args ...string) string {

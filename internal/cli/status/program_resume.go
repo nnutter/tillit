@@ -10,7 +10,7 @@ import (
 const defaultRefreshInterval = 250 * time.Millisecond
 
 func buildProgramResume(repo string, interactive bool, interval time.Duration, noStart bool) *tea.ProgramResume {
-	args := []string{"tillit", "status"}
+	args := []string{"tillit"}
 	if interactive {
 		args = append(args, "--interactive")
 	}

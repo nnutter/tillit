@@ -27,6 +27,7 @@ func New(version string) *cobra.Command {
 		Version: version,
 		Args:    cobra.NoArgs,
 	}
-	root.AddCommand(status.New(), config.New(), feedback.New(), start.New(), stop.New(), supervisor.New(), worker.New())
+	status.Configure(root)
+	root.AddCommand(config.New(), feedback.New(), start.New(), stop.New(), supervisor.New(), worker.New())
 	return root
 }

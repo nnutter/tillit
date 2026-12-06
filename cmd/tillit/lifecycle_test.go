@@ -92,7 +92,7 @@ func TestDetachedDaemonLifecycle(t *testing.T) {
 		}
 		for _, tc := range cases {
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-			status := exec.CommandContext(ctx, bin, "status", "--interactive", "--no-start")
+			status := exec.CommandContext(ctx, bin, "--interactive", "--no-start")
 			status.Dir = other
 			status.Env = env
 			status.Stdin = strings.NewReader(tc.key)
@@ -142,7 +142,7 @@ func checkForeground(t *testing.T, bin, repo string, env []string, interrupt boo
 	result := make(chan error, 1)
 	go func() { result <- cmd.Wait() }()
 	status := func() (string, error) {
-		check := exec.CommandContext(t.Context(), bin, "status", "--json")
+		check := exec.CommandContext(t.Context(), bin, "--json")
 		check.Dir = repo
 		check.Env = env
 		out, err := check.CombinedOutput()
@@ -247,7 +247,7 @@ func TestStatusInProcessDaemonStopsChildOnSIGTERM(t *testing.T) {
 	out, err := commit.CombinedOutput()
 	require.NoError(t, err, "%s", out)
 
-	statusCmd := exec.CommandContext(t.Context(), bin, "status", "--interactive")
+	statusCmd := exec.CommandContext(t.Context(), bin, "--interactive")
 	statusCmd.Dir = repo
 	statusCmd.Env = env
 	// The interactive TUI requires a pty: without one, Bubble Tea cannot
@@ -285,7 +285,7 @@ func TestStatusInProcessDaemonStopsChildOnSIGTERM(t *testing.T) {
 	case err := <-done:
 		require.NoError(t, err)
 	case <-time.After(10 * time.Second):
-		require.FailNow(t, "tillit status did not exit after SIGTERM")
+		require.FailNow(t, "tillit did not exit after SIGTERM")
 	}
 
 	require.Eventually(t, func() bool {
