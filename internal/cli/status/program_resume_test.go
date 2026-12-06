@@ -29,14 +29,14 @@ func TestBuildProgramResume(t *testing.T) {
 		{
 			name:     "defaults omit optional flags",
 			interval: defaultRefreshInterval,
-			wantArgs: []string{"tillit", "status"},
+			wantArgs: []string{"tillit"},
 		},
 		{
 			name:        "preserves explicit flags",
 			interactive: true,
 			interval:    time.Second,
 			noStart:     true,
-			wantArgs:    []string{"tillit", "status", "--interactive", "--interval", "1s", "--no-start"},
+			wantArgs:    []string{"tillit", "--interactive", "--interval", "1s", "--no-start"},
 		},
 	}
 
@@ -76,7 +76,7 @@ func TestViewProgramResumeClearsOnQuit(t *testing.T) {
 
 			pr := m.View().ProgramResume
 			require.NotNil(t, pr)
-			assert.Equal(t, []string{"tillit", "status"}, pr.Args)
+			assert.Equal(t, []string{"tillit"}, pr.Args)
 			assert.Equal(t, dir, pr.Dir)
 
 			next, _ := m.Update(tc.key)

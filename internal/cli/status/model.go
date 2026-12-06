@@ -139,7 +139,7 @@ type daemonController interface {
 	StopValidation() bool
 }
 
-// model is the Bubble Tea model for `tillit status`.
+// model is the Bubble Tea model for `tillit`.
 // It periodically refreshes from the daemon so that pending/running states
 // transition to passed/failed without manual restart.
 type model struct {

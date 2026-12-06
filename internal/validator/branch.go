@@ -218,7 +218,7 @@ func validateStack(ctx context.Context, db stateDB, repo repoType, gitDir, dest,
 		return outcome, false, nil
 	}
 
-	// Persist a transient "running" state so tillit status shows progress
+	// Persist a transient "running" state so tillit shows progress
 	// instead of "pending" while the command executes.
 	outcome.State = StateRunning{}
 	outcome.Error = ""

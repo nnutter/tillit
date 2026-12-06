@@ -20,25 +20,22 @@ import (
 	"github.com/nnutter/tillit/internal/verifier"
 )
 
-// New builds the status command.
-func New() *cobra.Command {
+// Configure attaches the status behavior, help text, and flags to cmd.
+func Configure(cmd *cobra.Command) {
 	opts := new(options)
-	cmd := &cobra.Command{
-		Use:   "status",
-		Short: "Show validation and verification of branch commits",
-		Long: `Show validation and verification of branch commits.
+	cmd.Long = `Show validation and verification of branch commits.
 
-By default, status renders an interactive TUI (Bubble Tea + Bubbles + Lip Gloss)
+By default, tillit renders an interactive TUI (Bubble Tea + Bubbles + Lip Gloss)
 when attached to a terminal, and a plain, scriptable summary otherwise.
 Use --simple for plain output, --json for machine-readable JSON,
 and --interactive to force the TUI.
 The TUI auto-refreshes every 250ms (configurable with --interval) so that
 validation states transition pending → running → passed/failed without restart.
-Status runs the daemon in-process when attached to a terminal and no daemon
-is already running, so quitting status also stops the daemon; use --no-start
+Tillit runs the daemon in-process when attached to a terminal and no daemon
+is already running, so quitting also stops the daemon; use --no-start
 to disable auto-start (--simple and --json imply --no-start).
 The daemon pauses scheduling during a Git rebase and resumes when it ends.
-The status view switches between full and compact as the terminal resizes.
+The view switches between full and compact as the terminal resizes.
 Press v to switch manually until the terminal crosses the layout width again.
 Hold h to show commit hashes. In terminals without key releases, h toggles them.
 Press G or End to go to the end of the table or the feedback view.
@@ -50,16 +47,13 @@ retry all failed commits.
 When running the daemon in-process, press p to pause or resume scheduling and
 S to stop a running validation.
 Press q to quit (or Q to quit and stop an external daemon).
-`,
-		Args: cobra.NoArgs,
-		RunE: opts.RunE,
-	}
+`
+	cmd.RunE = opts.RunE
 	cmd.Flags().Bool("interactive", false, "force interactive TUI")
 	cmd.Flags().Bool("simple", false, "render plain text without TUI or colors (implies --no-start)")
 	cmd.Flags().Bool("json", false, "render status as JSON (implies --no-start)")
 	cmd.Flags().Duration("interval", defaultRefreshInterval, "refresh interval for interactive TUI")
 	cmd.Flags().Bool("no-start", false, "do not start the daemon if it is not already running")
-	return cmd
 }
 
 type options struct {
@@ -159,7 +153,7 @@ func (o *options) validate() error {
 		modes++
 	}
 	if modes > 1 {
-		return errors.New("status output flags --interactive, --simple, and --json are mutually exclusive")
+		return errors.New("output flags --interactive, --simple, and --json are mutually exclusive")
 	}
 	if o.interval <= 0 {
 		return errors.New("--interval must be positive")
