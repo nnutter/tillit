@@ -16,6 +16,7 @@ import (
 // State describes the worktree daemon and whether Git is rebasing the worktree.
 type State struct {
 	Running      bool
+	PID          int
 	NeedsRestart bool
 	Rebasing     bool
 }
@@ -99,11 +100,11 @@ func Status(repoPath string) (State, error) {
 
 // StatusAt reports the daemon state for an already-resolved worktree git dir.
 func StatusAt(gitDir string) (State, error) {
-	running, err := worktreeLocked(gitDir)
+	running, pid, err := worktreeLockState(gitDir)
 	if err != nil {
 		return State{}, err
 	}
-	state := State{Running: running}
+	state := State{Running: running, PID: pid}
 	if running {
 		state.NeedsRestart = daemonVersionOutOfSync(gitDir)
 	}
