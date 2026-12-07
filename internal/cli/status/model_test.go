@@ -1,13 +1,16 @@
 package status
 
 import (
+	"bytes"
 	"encoding/json/v2"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -849,4 +852,330 @@ func TestDetailLiveLogFollowPausesOnScrollAndResumesAtBottom(t *testing.T) {
 	m = next.(model)
 	assert.False(t, m.detailFollow)
 	assert.Contains(t, m.View().Content, "final-bottom-line")
+}
+
+func TestSquashKeyAvailability(t *testing.T) {
+	fixupStacks := []commitstack.Stack{
+		{Key: "base", Tip: "00000000000000", Commits: []string{"00000000000000"}},
+		{Key: "stack1", Tip: "bbbbbbb2222222", Commits: []string{"aaaaaaa1111111", "bbbbbbb2222222"}},
+	}
+	plainStacks := []commitstack.Stack{
+		{Key: "base", Tip: "00000000000000", Commits: []string{"00000000000000"}},
+		{Key: "stack1", Tip: "aaaaaaa1111111", Commits: []string{"aaaaaaa1111111"}},
+	}
+
+	cases := []struct {
+		name      string
+		stacks    []commitstack.Stack
+		states    []validator.State
+		rebasing  bool
+		available bool
+	}{
+		{
+			name:      "all passed with fixup",
+			stacks:    fixupStacks,
+			states:    []validator.State{validator.StatePassed{}, validator.StatePassed{}},
+			available: true,
+		},
+		{
+			name:      "passed and skipped with fixup",
+			stacks:    fixupStacks,
+			states:    []validator.State{validator.StateSkipped{}, validator.StatePassed{}},
+			available: true,
+		},
+		{
+			name:      "all passed without fixup",
+			stacks:    plainStacks,
+			states:    []validator.State{validator.StatePassed{}, validator.StatePassed{}},
+			available: false,
+		},
+		{
+			name:      "failed commit with fixup",
+			stacks:    fixupStacks,
+			states:    []validator.State{validator.StatePassed{}, validator.StateFailed{}},
+			available: false,
+		},
+		{
+			name:      "running commit with fixup",
+			stacks:    fixupStacks,
+			states:    []validator.State{validator.StatePassed{}, validator.StateRunning{}},
+			available: false,
+		},
+		{
+			name:      "pending commit with fixup",
+			stacks:    fixupStacks,
+			states:    []validator.State{validator.StatePassed{}, validator.StatePending{}},
+			available: false,
+		},
+		{
+			name:      "error commit with fixup",
+			stacks:    fixupStacks,
+			states:    []validator.State{validator.StatePassed{}, validator.StateError{}},
+			available: false,
+		},
+		{
+			name:      "rebasing with fixup",
+			stacks:    fixupStacks,
+			states:    []validator.State{validator.StatePassed{}, validator.StatePassed{}},
+			rebasing:  true,
+			available: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			branch := validator.BranchResult{
+				Snapshot: commitstack.Snapshot{
+					Branch: "feature",
+					Head:   "bbbbbbb2222222",
+					Base:   "00000000000000",
+					Stacks: tc.stacks,
+				},
+				Outcomes: []validator.BranchOutcome{
+					{Hash: "00000000000000", Subject: "base", Base: true, State: tc.states[0]},
+					{Hash: "bbbbbbb2222222", Subject: "feature", State: tc.states[1]},
+				},
+			}
+			m := NewModelWithRepo(branch, verifier.BranchResult{Snapshot: branch.Snapshot}, daemon.State{Running: true, Rebasing: tc.rebasing}, ui.New(false, true), "/tmp/repo", defaultRefreshInterval)
+			next, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
+			view := stripANSI(next.View().Content)
+			_, cmd := next.Update(tea.KeyPressMsg{Code: 'A', Text: "A"})
+			if tc.available {
+				assert.Contains(t, view, "A squash fixups")
+				assert.NotNil(t, cmd)
+			} else {
+				assert.NotContains(t, view, "A squash fixups")
+				assert.Nil(t, cmd)
+			}
+		})
+	}
+}
+
+func TestSquashKeyTracksStateTransitions(t *testing.T) {
+	branch := validator.BranchResult{
+		Snapshot: commitstack.Snapshot{
+			Branch: "feature",
+			Head:   "bbbbbbb2222222",
+			Base:   "00000000000000",
+			Stacks: []commitstack.Stack{
+				{Key: "base", Tip: "00000000000000", Commits: []string{"00000000000000"}},
+				{Key: "stack1", Tip: "bbbbbbb2222222", Commits: []string{"aaaaaaa1111111", "bbbbbbb2222222"}},
+			},
+		},
+		Outcomes: []validator.BranchOutcome{
+			{Hash: "00000000000000", Subject: "base", Base: true, State: validator.StatePassed{}},
+			{Hash: "bbbbbbb2222222", Subject: "feature", State: validator.StateRunning{}},
+		},
+	}
+	verification := verifier.BranchResult{Snapshot: branch.Snapshot}
+	m := NewModelWithRepo(branch, verification, daemon.State{Running: true}, ui.New(false, true), "/tmp/repo", defaultRefreshInterval)
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
+	assert.NotContains(t, stripANSI(next.View().Content), "A squash fixups")
+
+	// Becoming passed enables A.
+	passedBranch := branch
+	passedBranch.Outcomes = slices.Clone(branch.Outcomes)
+	passedBranch.Outcomes[1].State = validator.StatePassed{}
+	next, _ = next.Update(refreshMsg{branch: passedBranch, verification: verification, daemon: daemon.State{Running: true}})
+	assert.Contains(t, stripANSI(next.View().Content), "A squash fixups")
+
+	// Retrying a commit resets it to pending and disables A.
+	next, _ = next.Update(retryMsg{hash: "bbbbbbb2222222", resetValidation: true})
+	assert.NotContains(t, stripANSI(next.View().Content), "A squash fixups")
+}
+
+func TestSquashErrorPersistsAcrossRefreshesUntilHeadChanges(t *testing.T) {
+	branch := validator.BranchResult{
+		Snapshot: commitstack.Snapshot{
+			Branch: "feature",
+			Head:   "bbbbbbb2222222",
+			Base:   "00000000000000",
+			Stacks: []commitstack.Stack{
+				{Key: "base", Tip: "00000000000000", Commits: []string{"00000000000000"}},
+				{Key: "stack1", Tip: "bbbbbbb2222222", Commits: []string{"aaaaaaa1111111", "bbbbbbb2222222"}},
+			},
+		},
+		Outcomes: []validator.BranchOutcome{
+			{Hash: "00000000000000", Subject: "base", Base: true, State: validator.StatePassed{}},
+			{Hash: "bbbbbbb2222222", Subject: "feature", State: validator.StatePassed{}},
+		},
+	}
+	verification := verifier.BranchResult{Snapshot: branch.Snapshot}
+	m := NewModelWithRepo(branch, verification, daemon.State{Running: true}, ui.New(false, true), "/tmp/repo", defaultRefreshInterval)
+
+	status := refreshMsg{branch: branch, verification: verification, daemon: daemon.State{Running: true}}
+	next, _ := m.Update(squashMsg{status: status, err: errors.New("exit status 128")})
+	assert.Contains(t, next.View().Content, "squash error: squash fixups: exit status 128")
+
+	// Periodic refresh with the same HEAD must not hide the error.
+	updated := next.(model)
+	status.gen = updated.refreshGen
+	next, _ = updated.Update(status)
+	assert.Contains(t, next.View().Content, "squash error: squash fixups: exit status 128")
+
+	// Once HEAD changes, the stale squash error clears.
+	rebased := branch
+	rebased.Snapshot.Head = "ccccccc3333333"
+	next, _ = next.Update(refreshMsg{gen: next.(model).refreshGen, branch: rebased, verification: verification, daemon: daemon.State{Running: true}})
+	assert.NotContains(t, next.View().Content, "squash error:")
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func setupPassedFixupRepo(t *testing.T) (string, validator.BranchResult) {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(dir, "missing"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_SEQUENCE_EDITOR", "true")
+	t.Setenv("GIT_EDITOR", "true")
+	runGit := func(args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", args...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "git %v: %s", args, string(out))
+		return strings.TrimSpace(string(out))
+	}
+	runGit("init", "-b", "feature")
+	runGit("config", "user.name", "Test")
+	runGit("config", "user.email", "test@example.com")
+
+	data, err := json.Marshal(map[string]any{"validate": map[string]any{"command": []string{"sh", "-c", "exit 0"}}})
+	require.NoError(t, err)
+	cfgPath := filepath.Join(dir, ".tillit", "config.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(cfgPath), 0o755))
+	require.NoError(t, os.WriteFile(cfgPath, data, 0o644))
+	runGit("add", ".tillit/config.json")
+	runGit("commit", "-m", "base")
+	base := runGit("rev-parse", "HEAD")
+	runGit("update-ref", "refs/remotes/origin/main", base)
+	runGit("config", "branch.feature.remote", ".")
+	runGit("config", "branch.feature.merge", "refs/remotes/origin/main")
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("v1\n"), 0o644))
+	runGit("add", "a.txt")
+	runGit("commit", "-m", "add a")
+	target := runGit("rev-parse", "HEAD")
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("v2\n"), 0o644))
+	runGit("add", "a.txt")
+	runGit("commit", "--fixup", target)
+
+	branch, err := validator.ValidateBranch(t.Context(), dir)
+	require.NoError(t, err)
+	require.Len(t, branch.Outcomes, 2)
+	require.Equal(t, validator.StatePassed{}, branch.Outcomes[0].State)
+	require.Equal(t, validator.StatePassed{}, branch.Outcomes[1].State)
+	return dir, branch
+}
+
+func TestSquashKeyRunsInteractiveAutosquashRebase(t *testing.T) {
+	dir, branch := setupPassedFixupRepo(t)
+	m := NewModelWithRepo(branch, verifier.BranchResult{Snapshot: branch.Snapshot}, daemon.State{Running: true}, ui.New(false, true), dir, time.Hour)
+
+	out := new(syncBuffer)
+	p := tea.NewProgram(m,
+		tea.WithContext(t.Context()),
+		tea.WithInput(nil),
+		tea.WithOutput(out),
+		tea.WithWindowSize(120, 24),
+	)
+	type runResult struct {
+		model tea.Model
+		err   error
+	}
+	done := make(chan runResult, 1)
+	go func() {
+		finalModel, err := p.Run()
+		done <- runResult{model: finalModel, err: err}
+	}()
+
+	p.Send(tea.KeyPressMsg{Code: 'A', Text: "A"})
+
+	require.Eventually(t, func() bool {
+		cmd := exec.CommandContext(t.Context(), "git", "rev-list", "--count", "refs/remotes/origin/main..HEAD")
+		cmd.Dir = dir
+		raw, err := cmd.CombinedOutput()
+		if err != nil {
+			return false
+		}
+		if strings.TrimSpace(string(raw)) != "1" {
+			return false
+		}
+		headCmd := exec.CommandContext(t.Context(), "git", "rev-parse", "HEAD")
+		headCmd.Dir = dir
+		headRaw, err := headCmd.CombinedOutput()
+		if err != nil {
+			return false
+		}
+		return strings.Contains(stripANSI(out.String()), ui.ShortHash(strings.TrimSpace(string(headRaw))))
+	}, 5*time.Second, 25*time.Millisecond, "expected TUI to refresh after squashing fixups")
+
+	p.Send(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	res := <-done
+	require.NoError(t, res.err)
+
+	final := res.model.(model)
+	require.NoError(t, final.squashErr)
+	assert.False(t, final.keys.Squash.Enabled())
+
+	cmd := exec.CommandContext(t.Context(), "git", "rev-list", "--count", "refs/remotes/origin/main..HEAD")
+	cmd.Dir = dir
+	raw, err := cmd.CombinedOutput()
+	require.NoError(t, err, "git rev-list: %s", string(raw))
+	assert.Equal(t, "1", strings.TrimSpace(string(raw)))
+
+	content, err := os.ReadFile(filepath.Join(dir, "a.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, "v2\n", string(content))
+}
+
+func TestSquashKeyReportsRebaseFailure(t *testing.T) {
+	dir, branch := setupPassedFixupRepo(t)
+	t.Setenv("GIT_SEQUENCE_EDITOR", "false")
+	m := NewModelWithRepo(branch, verifier.BranchResult{Snapshot: branch.Snapshot}, daemon.State{Running: true}, ui.New(false, true), dir, time.Hour)
+
+	out := new(syncBuffer)
+	p := tea.NewProgram(m,
+		tea.WithContext(t.Context()),
+		tea.WithInput(nil),
+		tea.WithOutput(out),
+		tea.WithWindowSize(120, 24),
+	)
+	type runResult struct {
+		model tea.Model
+		err   error
+	}
+	done := make(chan runResult, 1)
+	go func() {
+		finalModel, err := p.Run()
+		done <- runResult{model: finalModel, err: err}
+	}()
+
+	p.Send(tea.KeyPressMsg{Code: 'A', Text: "A"})
+
+	require.Eventually(t, func() bool {
+		return strings.Contains(stripANSI(out.String()), "squash error:")
+	}, 5*time.Second, 25*time.Millisecond, "expected TUI to display squash error when git rebase fails")
+
+	p.Send(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	res := <-done
+	require.NoError(t, res.err)
+	assert.Error(t, res.model.(model).squashErr)
 }
