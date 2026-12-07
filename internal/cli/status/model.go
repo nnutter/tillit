@@ -3,6 +3,7 @@ package status
 import (
 	"context"
 	"fmt"
+	"os/exec"
 	"slices"
 	"strings"
 	"time"
@@ -36,6 +37,7 @@ type KeyMap struct {
 	Retry       key.Binding
 	RetryFailed key.Binding
 	Skip        key.Binding
+	Squash      key.Binding
 	Pause       key.Binding
 	Stop        key.Binding
 	Quit        key.Binding
@@ -47,13 +49,13 @@ type KeyMap struct {
 func (k KeyMap) FullHelp() [][]key.Binding {
 	return [][]key.Binding{
 		{k.Up, k.Down, k.PageUp, k.PageDown, k.Top, k.Bottom},
-		{k.ToggleView, k.ShowHashes, k.Detail, k.Retry, k.RetryFailed, k.Skip, k.Pause, k.Stop, k.Help},
+		{k.ToggleView, k.ShowHashes, k.Detail, k.Retry, k.RetryFailed, k.Skip, k.Squash, k.Pause, k.Stop, k.Help},
 		{k.Quit, k.QuitAndStop, k.ForceQuit},
 	}
 }
 
 func (k KeyMap) ShortHelp() []key.Binding {
-	return []key.Binding{k.ToggleView, k.Up, k.Down, k.Detail, k.Retry, k.RetryFailed, k.Skip, k.Help}
+	return []key.Binding{k.ToggleView, k.Up, k.Down, k.Detail, k.Retry, k.RetryFailed, k.Skip, k.Squash, k.Help}
 }
 
 func defaultKeyMap() KeyMap {
@@ -106,6 +108,10 @@ func defaultKeyMap() KeyMap {
 			key.WithKeys("s"),
 			key.WithHelp("s", "skip"),
 		),
+		Squash: key.NewBinding(
+			key.WithKeys("A"),
+			key.WithHelp("A", "squash fixups"),
+		),
 		Pause: key.NewBinding(
 			key.WithKeys("p"),
 			key.WithHelp("p", "pause/resume"),
@@ -152,6 +158,7 @@ type model struct {
 	repo       string
 	interval   time.Duration
 	fetchErr   error
+	squashErr  error
 	stopDaemon bool
 	quitting   bool
 	resume     *tea.ProgramResume
@@ -196,12 +203,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return updateRefreshMsg(&m, msg)
 	case feedbackMsg, liveLogMsg:
 		return updateDetailDataMsg(&m, msg)
-	case retryMsg:
-		return updateRetryMsg(&m, msg)
-	case retryBatchMsg:
-		return updateRetryBatchMsg(&m, msg)
-	case skipMsg:
-		return updateSkipMsg(&m, msg)
+	case retryMsg, retryBatchMsg, skipMsg, squashMsg:
+		return updateActionMsg(&m, msg)
 	case tea.WindowSizeMsg:
 		return updateWindowSizeMsg(&m, msg)
 	case tea.BackgroundColorMsg:
@@ -223,6 +226,10 @@ func (m model) View() tea.View {
 	if m.fetchErr != nil {
 		b.WriteString("\n")
 		b.WriteString(m.theme.Help.Render(fmt.Sprintf("refresh error: %v", m.fetchErr)))
+	}
+	if m.squashErr != nil {
+		b.WriteString("\n")
+		b.WriteString(m.theme.ValidationError.Render(fmt.Sprintf("squash error: %v", m.squashErr)))
 	}
 
 	// Apply document padding.
@@ -418,6 +425,10 @@ func (m *model) syncSelectionIndicator() {
 	}
 }
 
+func (m *model) syncSquashKey() {
+	m.keys.Squash.SetEnabled(canSquashFixups(m.branch, m.daemon))
+}
+
 func (m model) tableWidth() int {
 	if m.compact {
 		if m.width <= 0 {
@@ -506,6 +517,11 @@ type skipMsg struct {
 	err    error
 }
 
+type squashMsg struct {
+	status refreshMsg
+	err    error
+}
+
 // NewModel creates a status model.
 func NewModel(branch validator.BranchResult, verification verifier.BranchResult, daemonState daemon.State, theme ui.Theme) model {
 	return NewModelWithRepo(branch, verification, daemonState, theme, "", defaultRefreshInterval)
@@ -525,6 +541,7 @@ func NewModelWithRepo(branch validator.BranchResult, verification verifier.Branc
 		interval:     interval,
 		keys:         defaultKeyMap(),
 	}
+	m.syncSquashKey()
 
 	// Build table columns/rows.
 	cols, rows := buildTableData(branch, verification, theme, 0, defaultTableWidth, false)
@@ -623,10 +640,14 @@ func updateRefreshMsg(m *model, msg refreshMsg) (tea.Model, tea.Cmd) {
 	}
 	m.fetchErr = msg.fetchErr
 	if msg.fetchErr == nil {
+		if shouldClearSquashErr(m.branch, m.daemon, msg.branch, msg.daemon) {
+			m.squashErr = nil
+		}
 		m.branch = msg.branch
 		m.verification = msg.verification
 		m.daemon = msg.daemon
 		m.triggers = msg.triggers
+		m.syncSquashKey()
 		m.rebuildTableLocked()
 		if isShowingDetail(m) {
 			if cmd := syncDetailOnRefresh(m); cmd != nil {
@@ -743,6 +764,21 @@ func updateFeedbackMsg(m *model, msg feedbackMsg) (tea.Model, tea.Cmd) {
 	return *m, nil
 }
 
+func updateActionMsg(m *model, msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case retryMsg:
+		return updateRetryMsg(m, msg)
+	case retryBatchMsg:
+		return updateRetryBatchMsg(m, msg)
+	case skipMsg:
+		return updateSkipMsg(m, msg)
+	case squashMsg:
+		return updateSquashMsg(m, msg)
+	default:
+		return *m, nil
+	}
+}
+
 func updateRetryMsg(m *model, msg retryMsg) (tea.Model, tea.Cmd) {
 	if msg.err != nil {
 		m.fetchErr = fmt.Errorf("retry validation: %w", msg.err)
@@ -752,6 +788,7 @@ func updateRetryMsg(m *model, msg retryMsg) (tea.Model, tea.Cmd) {
 		return *m, nil
 	}
 	m.refreshGen++
+	m.syncSquashKey()
 	m.rebuildTableLocked()
 	return *m, nil
 }
@@ -769,6 +806,7 @@ func updateRetryBatchMsg(m *model, msg retryBatchMsg) (tea.Model, tea.Cmd) {
 	}
 	if changed {
 		m.refreshGen++
+		m.syncSquashKey()
 		m.rebuildTableLocked()
 	}
 	return *m, nil
@@ -787,6 +825,20 @@ func updateSkipMsg(m *model, msg skipMsg) (tea.Model, tea.Cmd) {
 	next, _ := updateRefreshMsg(m, msg.status)
 	// The periodic refresh already has a tick scheduled.
 	return next, nil
+}
+
+func updateSquashMsg(m *model, msg squashMsg) (tea.Model, tea.Cmd) {
+	m.refreshGen++
+	msg.status.gen = m.refreshGen
+	next, _ := updateRefreshMsg(m, msg.status)
+	updated := next.(model)
+	if msg.err != nil {
+		updated.squashErr = fmt.Errorf("squash fixups: %w", msg.err)
+	} else {
+		updated.squashErr = nil
+	}
+	// The periodic refresh already has a tick scheduled.
+	return updated, nil
 }
 
 func applyRetryResult(m *model, msg retryMsg) bool {
@@ -969,11 +1021,9 @@ func updateTableKey(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case key.Matches(msg, m.keys.RetryFailed):
 		return retryFailed(m)
 	case key.Matches(msg, m.keys.Skip):
-		cursor := m.table.Cursor()
-		if isCursorValid(cursor, len(m.branch.Outcomes)) {
-			return skipOutcome(m, m.branch.Outcomes[cursor].Hash)
-		}
-		return *m, nil
+		return skipSelected(m)
+	case key.Matches(msg, m.keys.Squash):
+		return squashFixups(m)
 	case key.Matches(msg, m.keys.Pause):
 		return togglePause(m)
 	case key.Matches(msg, m.keys.Stop):
@@ -1191,6 +1241,14 @@ func retryOutcome(m *model, outcome validator.BranchOutcome) (tea.Model, tea.Cmd
 	}
 }
 
+func skipSelected(m *model) (tea.Model, tea.Cmd) {
+	cursor := m.table.Cursor()
+	if !isCursorValid(cursor, len(m.branch.Outcomes)) {
+		return *m, nil
+	}
+	return skipOutcome(m, m.branch.Outcomes[cursor].Hash)
+}
+
 func skipOutcome(m *model, hash string) (tea.Model, tea.Cmd) {
 	if m.repo == "" {
 		return *m, nil
@@ -1208,6 +1266,60 @@ func skipOutcome(m *model, hash string) (tea.Model, tea.Cmd) {
 		}
 		return skipMsg{hash: hash, status: fetchStatusMsg(ctx, repo)}
 	}
+}
+
+func squashFixups(m *model) (tea.Model, tea.Cmd) {
+	if m.repo == "" {
+		return *m, nil
+	}
+	if !canSquashFixups(m.branch, m.daemon) {
+		return *m, nil
+	}
+	m.squashErr = nil
+	repo := m.repo
+	cmd := exec.Command("git", "rebase", "--interactive", "--fork-point", "--autostash", "--autosquash")
+	cmd.Dir = repo
+	return *m, tea.ExecProcess(cmd, func(err error) tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return squashMsg{status: fetchStatusMsg(ctx, repo), err: err}
+	})
+}
+
+func canSquashFixups(branch validator.BranchResult, daemonState daemon.State) bool {
+	if daemonState.Rebasing {
+		return false
+	}
+	if len(branch.Outcomes) == 0 {
+		return false
+	}
+	if !hasFixups(branch.Snapshot.Stacks) {
+		return false
+	}
+	for _, outcome := range branch.Outcomes {
+		switch outcome.State.(type) {
+		case validator.StatePassed, validator.StateSkipped:
+		case validator.StateFailed, validator.StateRunning, validator.StatePending, validator.StateRetry, validator.StateError, nil:
+			return false
+		}
+	}
+	return true
+}
+
+func hasFixups(stacks []commitstack.Stack) bool {
+	return slices.ContainsFunc(stacks, func(stack commitstack.Stack) bool {
+		return len(stack.Commits) > 1
+	})
+}
+
+func shouldClearSquashErr(prevBranch validator.BranchResult, prevDaemon daemon.State, nextBranch validator.BranchResult, nextDaemon daemon.State) bool {
+	if prevBranch.Snapshot.Head != nextBranch.Snapshot.Head {
+		return true
+	}
+	if !prevDaemon.Rebasing {
+		return false
+	}
+	return !nextDaemon.Rebasing
 }
 
 func isDetailHashNonEmpty(m *model) bool {

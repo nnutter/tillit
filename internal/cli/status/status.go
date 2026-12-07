@@ -44,6 +44,8 @@ In the TUI, select a commit and press <enter> to see its feedback in a pop-over
 for the selected change. The skip follows the configured validation triggers.
 Press r to retry the selected change, including skipped changes, or R to
 retry all failed commits.
+When all commits have passed or been skipped and fixup commits exist, press A
+to squash fixups with an interactive autosquash rebase.
 When running the daemon in-process, press p to pause or resume scheduling and
 S to stop a running validation.
 Press q to quit (or Q to quit and stop an external daemon).
