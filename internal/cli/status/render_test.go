@@ -24,24 +24,26 @@ func TestRenderStaticPlainColorAndRebasing(t *testing.T) {
 	}
 
 	var plain bytes.Buffer
-	require.NoError(t, renderStatic(&plain, branch, verification, daemon.State{Running: true}, "change, code", ui.New(false, false)))
-	assert.Contains(t, plain.String(), "Tillit running")
+	require.NoError(t, renderStatic(&plain, branch, verification, daemon.State{Running: true, PID: 4242}, "change, code", ui.New(false, false)))
+	assert.Contains(t, plain.String(), "Tillit running (pid 4242)")
 	assert.Contains(t, plain.String(), "Triggers: change, code")
 	assert.Contains(t, plain.String(), "Fixups: 1")
 	assert.Contains(t, plain.String(), "Warning: Change-Id is missing")
 
 	var colored bytes.Buffer
-	require.NoError(t, renderStatic(&colored, branch, verification, daemon.State{Running: true, NeedsRestart: true}, "", ui.New(true, true)))
+	require.NoError(t, renderStatic(&colored, branch, verification, daemon.State{Running: true, PID: 4242, NeedsRestart: true}, "", ui.New(true, true)))
 	stripped := stripANSI(colored.String())
+	assert.Contains(t, stripped, "Tillit ▶ running (pid 4242) (needs restart)")
 	assert.Contains(t, stripped, "Triggers: unavailable")
-	assert.Contains(t, stripped, "needs restart")
 	assert.Contains(t, stripped, "1 stack has fixup commits to squash")
 	assert.Contains(t, stripped, "Change-Id is missing")
 
 	var rebasing bytes.Buffer
-	require.NoError(t, renderStatic(&rebasing, validator.BranchResult{}, verifier.BranchResult{}, daemon.State{Running: true, Rebasing: true, NeedsRestart: true}, "", ui.New(false, false)))
-	assert.Contains(t, rebasing.String(), "auto-paused (Git rebase in progress)")
-	assert.Contains(t, rebasing.String(), "(needs restart)")
+	require.NoError(t, renderStatic(&rebasing, validator.BranchResult{}, verifier.BranchResult{}, daemon.State{Running: true, PID: 4242, Rebasing: true, NeedsRestart: true}, "", ui.New(false, false)))
+	assert.Contains(t, rebasing.String(), "auto-paused (Git rebase in progress) (pid 4242) (needs restart)")
+
+	assert.Equal(t, "Tillit paused (pid 4242)", statusTitle(daemon.State{Running: true, PID: 4242}, true, ui.New(false, false)))
+	assert.Equal(t, "Tillit stopped", statusTitle(daemon.State{PID: 4242}, false, ui.New(false, false)))
 }
 
 func TestRenderStaticEmptyBranch(t *testing.T) {
@@ -65,15 +67,20 @@ func TestRenderJSONReportsVerificationErrorAndPending(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	require.NoError(t, renderJSON(&buf, branch, verification, daemon.State{Running: true, Rebasing: true}))
+	require.NoError(t, renderJSON(&buf, branch, verification, daemon.State{Running: true, PID: 4242, Rebasing: true}))
 	var rep statusReport
 	require.NoError(t, json.Unmarshal(buf.Bytes(), &rep))
 	assert.Equal(t, "auto-paused", rep.Daemon)
+	assert.Equal(t, 4242, rep.DaemonPID)
 	assert.Equal(t, 1, rep.Summary.Validation["running"])
 	assert.Equal(t, 1, rep.Summary.Verification["error"])
 	require.Len(t, rep.Commits, 1)
 	assert.Equal(t, "error", rep.Commits[0].Verification.Status)
 	assert.Equal(t, "git failed", rep.Commits[0].Verification.Error)
+
+	var stopped bytes.Buffer
+	require.NoError(t, renderJSON(&stopped, branch, verification, daemon.State{PID: 4242}))
+	assert.NotContains(t, stopped.String(), "daemon_pid")
 }
 
 func TestNormalizeValidationRunning(t *testing.T) {

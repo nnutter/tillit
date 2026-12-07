@@ -35,23 +35,40 @@ func renderStatic(w io.Writer, branch validator.BranchResult, verification verif
 func statusTitle(daemonState daemon.State, paused bool, theme ui.Theme) string {
 	title := theme.Title.Render("Tillit") + " "
 	if paused {
-		return title + theme.DaemonPausedBadge("paused")
+		badge := theme.DaemonPausedBadge("paused")
+		if pidBadge := theme.DaemonPIDBadge(runningDaemonPID(daemonState)); pidBadge != "" {
+			badge += " " + pidBadge
+		}
+		return title + badge
 	}
 	if daemonState.Rebasing {
 		return title + rebasingBadge(daemonState, theme)
 	}
-	return title + theme.DaemonBadge(daemonState.Running, daemonState.NeedsRestart)
+	return title + theme.DaemonBadge(daemonState.Running, daemonState.PID, daemonState.NeedsRestart)
 }
 
 func rebasingBadge(state daemon.State, theme ui.Theme) string {
 	if !state.Running {
-		return theme.DaemonBadge(false, false) + " (" + rebaseReason + ")"
+		return theme.DaemonBadge(false, 0, false) + " (" + rebaseReason + ")"
 	}
 	badge := theme.DaemonPausedBadge(autoPaused + " (" + rebaseReason + ")")
+	if pidBadge := theme.DaemonPIDBadge(state.PID); pidBadge != "" {
+		badge += " " + pidBadge
+	}
 	if state.NeedsRestart {
 		badge += " " + theme.DaemonNeedsRestart.Render("(needs restart)")
 	}
 	return badge
+}
+
+func runningDaemonPID(state daemon.State) int {
+	if !state.Running {
+		return 0
+	}
+	if state.PID <= 0 {
+		return 0
+	}
+	return state.PID
 }
 
 func triggersLabel(triggers string) string {
@@ -221,6 +238,7 @@ func renderColor(w io.Writer, branch validator.BranchResult, verification verifi
 type statusReport struct {
 	Version            int            `json:"version"`
 	Daemon             string         `json:"daemon"`
+	DaemonPID          int            `json:"daemon_pid,omitzero"`
 	DaemonNeedsRestart bool           `json:"daemon_needs_restart,omitzero"`
 	Branch             string         `json:"branch"`
 	Tip                string         `json:"tip"`
@@ -283,6 +301,7 @@ func renderJSON(w io.Writer, branch validator.BranchResult, verification verifie
 	rep := statusReport{
 		Version:            1,
 		Daemon:             daemonStatusLabel(daemonState),
+		DaemonPID:          runningDaemonPID(daemonState),
 		DaemonNeedsRestart: daemonState.NeedsRestart,
 		Branch:             branch.Snapshot.Branch,
 		Tip:                branch.Snapshot.Head,

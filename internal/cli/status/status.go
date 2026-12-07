@@ -176,6 +176,7 @@ func startInProcessDaemon(cmd *cobra.Command, repo string, state daemon.State) (
 	ctrl, err := daemon.StartInProcess(cmd.Context(), repo)
 	if err == nil {
 		state.Running = true
+		state.PID = os.Getpid()
 		return ctrl, state
 	}
 	if errors.Is(err, daemon.ErrAlreadyRunning) {
