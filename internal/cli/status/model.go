@@ -34,6 +34,7 @@ type KeyMap struct {
 	ToggleView  key.Binding
 	ShowHashes  key.Binding
 	Detail      key.Binding
+	Processes   key.Binding
 	Retry       key.Binding
 	RetryFailed key.Binding
 	Skip        key.Binding
@@ -49,7 +50,7 @@ type KeyMap struct {
 func (k KeyMap) FullHelp() [][]key.Binding {
 	return [][]key.Binding{
 		{k.Up, k.Down, k.PageUp, k.PageDown, k.Top, k.Bottom},
-		{k.ToggleView, k.ShowHashes, k.Detail, k.Retry, k.RetryFailed, k.Skip, k.Squash, k.Pause, k.Stop, k.Help},
+		{k.ToggleView, k.ShowHashes, k.Detail, k.Processes, k.Retry, k.RetryFailed, k.Skip, k.Squash, k.Pause, k.Stop, k.Help},
 		{k.Quit, k.QuitAndStop, k.ForceQuit},
 	}
 }
@@ -95,6 +96,10 @@ func defaultKeyMap() KeyMap {
 		Detail: key.NewBinding(
 			key.WithKeys("enter"),
 			key.WithHelp("enter", "feedback"),
+		),
+		Processes: key.NewBinding(
+			key.WithKeys("P"),
+			key.WithHelp("P", "processes"),
 		),
 		Retry: key.NewBinding(
 			key.WithKeys("r"),
@@ -188,6 +193,13 @@ type model struct {
 	detailLiveLog  validator.LiveLog
 	detailGen      uint64
 	pendingG       bool // for vim-style gg
+
+	// Pop-over process tree.
+	showProcesses   bool
+	processPID      int
+	processViewport viewport.Model
+	processLoading  bool
+	processGen      uint64
 }
 
 func (m model) Init() tea.Cmd {
@@ -203,6 +215,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return updateRefreshMsg(&m, msg)
 	case feedbackMsg, liveLogMsg:
 		return updateDetailDataMsg(&m, msg)
+	case processTreeMsg:
+		return updateProcessTreeMsg(&m, msg)
 	case retryMsg, retryBatchMsg, skipMsg, squashMsg:
 		return updateActionMsg(&m, msg)
 	case tea.WindowSizeMsg:
@@ -240,16 +254,13 @@ func (m model) View() tea.View {
 		content = m.theme.Document.PaddingTop(0).Render(content)
 	}
 
-	// Overlay the feedback pop-over when a commit is selected.
-	if m.showDetail {
-		overlay := m.renderDetail()
-		if overlay != "" {
-			width := m.width
-			if m.compact {
-				width = m.tableWidth()
-			}
-			content = overlayWith(content, overlay, width, m.height)
+	// Overlay the feedback or process tree pop-over when active.
+	if overlay := m.renderOverlay(); overlay != "" {
+		width := m.width
+		if m.compact {
+			width = m.tableWidth()
 		}
+		content = overlayWith(content, overlay, width, m.height)
 	}
 
 	v := tea.NewView(content)
@@ -356,6 +367,46 @@ func (m model) renderHelp() string {
 	return m.help.ShortHelpView([]key.Binding{m.keys.ToggleView, m.keys.Help, m.keys.ShowHashes, m.keys.Detail, m.keys.Quit})
 }
 
+func (m model) renderOverlay() string {
+	if m.showDetail {
+		return m.renderDetail()
+	}
+	if m.showProcesses {
+		return m.renderProcesses()
+	}
+	return ""
+}
+
+func (m model) renderProcesses() string {
+	title := fmt.Sprintf("Processes — pid %d", m.processPID)
+	if m.processPID <= 0 {
+		title = "Processes"
+	} else if m.processLoading {
+		title += "  (loading…)"
+	}
+
+	titleStyle := m.theme.DetailTitle
+	footerStyle := m.theme.DetailFooter
+	footer := processTreeFooter(m.theme.ColorEnabled)
+	if m.compact {
+		titleStyle = titleStyle.MaxWidth(m.detailWidth())
+		footerStyle = footerStyle.MaxWidth(m.detailWidth())
+		footer = "r refresh  esc close"
+	}
+	var inner strings.Builder
+	inner.WriteString(titleStyle.Render(title))
+	inner.WriteString("\n")
+	inner.WriteString(m.processViewport.View())
+	inner.WriteString("\n")
+	inner.WriteString(footerStyle.Render(footer))
+
+	body := inner.String()
+	if m.theme.ColorEnabled {
+		body = m.theme.DetailBorder.Render(body)
+	}
+	return body
+}
+
 func (m *model) resizeStatusTable() {
 	width := m.tableWidth()
 	m.table.SetWidth(width)
@@ -397,6 +448,10 @@ func (m *model) setShowHashes(show bool) {
 		m.showHashes = show
 		m.rebuildTableLocked()
 	}
+}
+
+func (m *model) syncProcessKey() {
+	m.keys.Processes.SetEnabled(runningDaemonPID(m.daemon) > 0)
 }
 
 func (m *model) syncSelectionIndicator() {
@@ -541,6 +596,7 @@ func NewModelWithRepo(branch validator.BranchResult, verification verifier.Branc
 		interval:     interval,
 		keys:         defaultKeyMap(),
 	}
+	m.syncProcessKey()
 	m.syncSquashKey()
 
 	// Build table columns/rows.
@@ -562,6 +618,8 @@ func NewModelWithRepo(branch validator.BranchResult, verification verifier.Branc
 	m.detailViewport = viewport.New(viewport.WithWidth(70), viewport.WithHeight(16))
 	m.detailViewport.SoftWrap = true
 	m.detailViewport.KeyMap = detailViewportKeyMap()
+	m.processViewport = viewport.New(viewport.WithWidth(70), viewport.WithHeight(16))
+	m.processViewport.KeyMap = detailViewportKeyMap()
 	return m
 }
 
@@ -647,10 +705,17 @@ func updateRefreshMsg(m *model, msg refreshMsg) (tea.Model, tea.Cmd) {
 		m.verification = msg.verification
 		m.daemon = msg.daemon
 		m.triggers = msg.triggers
+		m.syncProcessKey()
 		m.syncSquashKey()
 		m.rebuildTableLocked()
 		if isShowingDetail(m) {
 			if cmd := syncDetailOnRefresh(m); cmd != nil {
+				return *m, tea.Batch(m.refreshCmd(), cmd)
+			}
+			return *m, m.refreshCmd()
+		}
+		if m.showProcesses {
+			if cmd := syncProcessesOnRefresh(m); cmd != nil {
 				return *m, tea.Batch(m.refreshCmd(), cmd)
 			}
 			return *m, m.refreshCmd()
@@ -906,6 +971,8 @@ func updateWindowSizeMsg(m *model, msg tea.WindowSizeMsg) (tea.Model, tea.Cmd) {
 	vh := max(8, h-8)
 	m.detailViewport.SetWidth(vw)
 	m.detailViewport.SetHeight(vh)
+	m.processViewport.SetWidth(vw)
+	m.processViewport.SetHeight(vh)
 	if isFollowingLiveDetail(m) {
 		m.detailViewport.GotoBottom()
 	}
@@ -947,6 +1014,8 @@ func updateOtherMsg(m *model, msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.showDetail {
 		m.detailViewport, cmd = m.detailViewport.Update(msg)
 		syncDetailFollow(m)
+	} else if m.showProcesses {
+		m.processViewport, cmd = m.processViewport.Update(msg)
 	} else {
 		m.table, cmd = m.table.Update(msg)
 		m.syncSelectionIndicator()
@@ -987,6 +1056,9 @@ func updateKeyMsg(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.showDetail {
 		return updateDetailKey(m, msg)
 	}
+	if m.showProcesses {
+		return updateProcessKey(m, msg)
+	}
 	if key.Matches(msg, m.keys.ShowHashes) {
 		if !msg.IsRepeat {
 			show := !m.showHashes
@@ -1024,15 +1096,29 @@ func updateTableKey(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return skipSelected(m)
 	case key.Matches(msg, m.keys.Squash):
 		return squashFixups(m)
-	case key.Matches(msg, m.keys.Pause):
-		return togglePause(m)
-	case key.Matches(msg, m.keys.Stop):
-		return stopValidation(m)
+	}
+	if next, cmd, ok := updateDaemonKey(m, msg); ok {
+		return next, cmd
 	}
 	var cmd tea.Cmd
 	m.table, cmd = m.table.Update(msg)
 	m.syncSelectionIndicator()
 	return *m, cmd
+}
+
+func updateDaemonKey(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
+	switch {
+	case key.Matches(msg, m.keys.Processes):
+		next, cmd := openProcesses(m)
+		return next, cmd, true
+	case key.Matches(msg, m.keys.Pause):
+		next, cmd := togglePause(m)
+		return next, cmd, true
+	case key.Matches(msg, m.keys.Stop):
+		next, cmd := stopValidation(m)
+		return next, cmd, true
+	}
+	return *m, nil, false
 }
 
 func updateDetailKey(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {

@@ -32,6 +32,8 @@ type Theme struct {
 	DaemonRunning lipgloss.Style
 	// DaemonPaused renders the paused daemon badge.
 	DaemonPaused lipgloss.Style
+	// DaemonPID renders the running daemon process ID suffix.
+	DaemonPID lipgloss.Style
 	// DaemonNeedsRestart renders the out-of-sync daemon suffix.
 	DaemonNeedsRestart lipgloss.Style
 	// BaseMarker renders the base suffix for the upstream base commit.
@@ -122,6 +124,7 @@ func New(colorEnabled, hasDark bool) Theme {
 		t.BranchInfo = lipgloss.NewStyle()
 		t.DaemonRunning = lipgloss.NewStyle()
 		t.DaemonPaused = lipgloss.NewStyle()
+		t.DaemonPID = lipgloss.NewStyle()
 		t.DaemonNeedsRestart = lipgloss.NewStyle()
 		t.BaseMarker = lipgloss.NewStyle()
 		t.FixupMarker = lipgloss.NewStyle()
@@ -182,6 +185,9 @@ func New(colorEnabled, hasDark bool) Theme {
 	t.DaemonPaused = lipgloss.NewStyle().
 		Bold(true).
 		Foreground(cWarning)
+
+	t.DaemonPID = lipgloss.NewStyle().
+		Foreground(cMuted)
 
 	t.DaemonNeedsRestart = lipgloss.NewStyle().
 		Foreground(cWarning)
@@ -287,24 +293,36 @@ func (t Theme) BaseBadge() string {
 }
 
 // DaemonBadge renders daemon state.
-func (t Theme) DaemonBadge(running, needsRestart bool) string {
+func (t Theme) DaemonBadge(running bool, pid int, needsRestart bool) string {
 	if !running {
 		if !t.ColorEnabled {
 			return "stopped"
 		}
 		return t.DaemonStopped.Render(t.SymStopped + " stopped")
 	}
-	if !t.ColorEnabled {
-		if needsRestart {
-			return "running (needs restart)"
-		}
-		return "running"
+	badge := "running"
+	if t.ColorEnabled {
+		badge = t.DaemonRunning.Render(t.SymRunning + " running")
 	}
-	badge := t.DaemonRunning.Render(t.SymRunning + " running")
+	if pidBadge := t.DaemonPIDBadge(pid); pidBadge != "" {
+		badge += " " + pidBadge
+	}
 	if needsRestart {
 		badge += " " + t.DaemonNeedsRestart.Render("(needs restart)")
 	}
 	return badge
+}
+
+// DaemonPIDBadge renders the daemon process ID suffix.
+func (t Theme) DaemonPIDBadge(pid int) string {
+	if pid <= 0 {
+		return ""
+	}
+	label := fmt.Sprintf("(pid %d)", pid)
+	if !t.ColorEnabled {
+		return label
+	}
+	return t.DaemonPID.Render(label)
 }
 
 // DaemonPausedBadge renders a paused daemon state.

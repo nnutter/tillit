@@ -141,3 +141,35 @@ func TestStatusDetectsOutOfSyncDaemon(t *testing.T) {
 	require.True(t, state.Running)
 	require.True(t, state.NeedsRestart)
 }
+
+func TestStatusReportsRunningPID(t *testing.T) {
+	dir := newRepo(t)
+
+	before, err := daemon.Status(dir)
+	require.NoError(t, err)
+	require.False(t, before.Running)
+	require.Zero(t, before.PID)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- daemon.Run(ctx, dir) }()
+
+	require.Eventually(t, func() bool {
+		state, err := daemon.Status(dir)
+		if err != nil {
+			return false
+		}
+		if !state.Running {
+			return false
+		}
+		return state.PID == os.Getpid()
+	}, time.Second, 10*time.Millisecond)
+
+	cancel()
+	require.NoError(t, <-done)
+
+	after, err := daemon.Status(dir)
+	require.NoError(t, err)
+	require.False(t, after.Running)
+	require.Zero(t, after.PID)
+}

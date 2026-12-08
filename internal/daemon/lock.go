@@ -3,8 +3,11 @@ package daemon
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 
 	"github.com/nnutter/tillit/internal/repository"
@@ -30,27 +33,40 @@ func Running(repoPath string) (bool, error) {
 		return false, err
 	}
 	_ = repo.Close()
-	return worktreeLocked(gitDir)
+	running, _, err := worktreeLockState(gitDir)
+	return running, err
 }
 
-func worktreeLocked(gitDir string) (bool, error) {
+func worktreeLockState(gitDir string) (bool, int, error) {
 	path, err := worktreeLockPath(gitDir)
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 	file, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+		return false, 0, nil
 	}
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 	defer func() { _ = file.Close() }()
 	err = syscall.Flock(int(file.Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
 	if supervisorBusy(err) {
-		return true, nil
+		return true, readLockPID(file), nil
 	}
-	return false, err
+	return false, 0, err
+}
+
+func readLockPID(file *os.File) int {
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return 0
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || invalidPID(pid) {
+		return 0
+	}
+	return pid
 }
 
 func acquireWorktreeLock(repoPath string) (*os.File, string, error) {

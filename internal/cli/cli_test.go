@@ -143,16 +143,19 @@ func TestStatusDuringRebaseInLinkedWorktree(t *testing.T) {
 	ctrl, err := daemon.StartInProcess(t.Context(), linked)
 	require.NoError(t, err)
 	t.Cleanup(ctrl.Close)
-	require.Contains(t, execute(t, linked, "--simple"), "Tillit auto-paused (Git rebase in progress)\n")
+	pid := os.Getpid()
+	require.Contains(t, execute(t, linked, "--simple"), fmt.Sprintf("Tillit auto-paused (Git rebase in progress) (pid %d)\n", pid))
 	var report struct {
-		Daemon string `json:"daemon"`
+		Daemon    string `json:"daemon"`
+		DaemonPID int    `json:"daemon_pid"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(execute(t, linked, "--json")), &report))
 	require.Equal(t, "auto-paused", report.Daemon)
+	require.Equal(t, pid, report.DaemonPID)
 	require.Contains(t, execute(t, dir, "--simple"), "Tillit stopped\n")
 
 	runGit(linked, "rebase", "--abort")
-	require.Contains(t, execute(t, linked, "--simple"), "Tillit running\n")
+	require.Contains(t, execute(t, linked, "--simple"), fmt.Sprintf("Tillit running (pid %d)\n", pid))
 }
 
 func TestStatusReportsFixupCommits(t *testing.T) {
@@ -220,15 +223,17 @@ func TestStatusShowsDaemonNeedsRestart(t *testing.T) {
 
 	simple := execute(t, dir, "--simple")
 	header, _, _ := strings.Cut(simple, "\n")
-	require.Equal(t, "Tillit running (needs restart)", header)
+	require.Equal(t, fmt.Sprintf("Tillit running (pid %d) (needs restart)", os.Getpid()), header)
 
 	rawJSON := execute(t, dir, "--json")
 	var report struct {
 		Daemon             string `json:"daemon"`
+		DaemonPID          int    `json:"daemon_pid"`
 		DaemonNeedsRestart bool   `json:"daemon_needs_restart"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(rawJSON), &report))
 	require.Equal(t, "running", report.Daemon)
+	require.Equal(t, os.Getpid(), report.DaemonPID)
 	require.True(t, report.DaemonNeedsRestart)
 }
 

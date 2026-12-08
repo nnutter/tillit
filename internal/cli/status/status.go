@@ -46,6 +46,7 @@ Press r to retry the selected change, including skipped changes, or R to
 retry all failed commits.
 When all commits have passed or been skipped and fixup commits exist, press A
 to squash fixups with an interactive autosquash rebase.
+Press P to view the daemon process tree.
 When running the daemon in-process, press p to pause or resume scheduling and
 S to stop a running validation.
 Press q to quit (or Q to quit and stop an external daemon).
@@ -176,6 +177,7 @@ func startInProcessDaemon(cmd *cobra.Command, repo string, state daemon.State) (
 	ctrl, err := daemon.StartInProcess(cmd.Context(), repo)
 	if err == nil {
 		state.Running = true
+		state.PID = os.Getpid()
 		return ctrl, state
 	}
 	if errors.Is(err, daemon.ErrAlreadyRunning) {
