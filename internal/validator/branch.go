@@ -21,14 +21,15 @@ type repoType = *git.Repository
 // stack tip: the commit that contains the stack's original commit and all of
 // its attached fixups.
 type BranchOutcome struct {
-	Hash       string         `json:"commit"`
-	Base       bool           `json:"base,omitzero"`
-	TestedTip  string         `json:"tested_tip,omitempty"`
-	Subject    string         `json:"subject"`
-	State      State          `json:"validation"`
-	Error      string         `json:"error,omitempty"`
-	Identities IdentityStatus `json:"-"`
-	Evidence   *Evidence      `json:"evidence,omitzero"`
+	Hash        string         `json:"commit"`
+	Base        bool           `json:"base,omitzero"`
+	TestedTip   string         `json:"tested_tip,omitempty"`
+	Subject     string         `json:"subject"`
+	State       State          `json:"validation"`
+	Error       string         `json:"error,omitempty"`
+	Identities  IdentityStatus `json:"-"`
+	Evidence    *Evidence      `json:"evidence,omitzero"`
+	configError bool
 }
 
 // Reused reports whether the displayed evidence was collected at another tip.
@@ -43,6 +44,31 @@ func (outcome BranchOutcome) Reused() bool {
 type BranchResult struct {
 	Snapshot commitstack.Snapshot
 	Outcomes []BranchOutcome
+}
+
+// Settled reports whether every commit stack has reached a terminal state
+// (passed, skipped, failed, or a configuration error) with no pending,
+// running, retry, or retriable runtime error remaining.
+func (r BranchResult) Settled() bool {
+	for _, outcome := range r.Outcomes {
+		if !isSettledOutcome(outcome) {
+			return false
+		}
+	}
+	return true
+}
+
+func isSettledOutcome(outcome BranchOutcome) bool {
+	switch outcome.State.(type) {
+	case StatePassed, StateSkipped, StateFailed:
+		return true
+	case StateError:
+		return outcome.configError
+	case StatePending, StateRunning, StateRetry:
+		return false
+	default:
+		return false
+	}
 }
 
 // ValidateBranch validates a fixed branch snapshot without modifying its commits.

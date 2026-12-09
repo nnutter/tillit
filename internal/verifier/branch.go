@@ -30,6 +30,20 @@ type BranchResult struct {
 	Outcomes []BranchOutcome
 }
 
+// Settled reports whether every commit stack has a completed verification
+// result with no analysis error to retry.
+func (r BranchResult) Settled() bool {
+	for _, outcome := range r.Outcomes {
+		if outcome.Error != "" {
+			return false
+		}
+		if outcome.Result == nil {
+			return false
+		}
+	}
+	return true
+}
+
 // VerifyBranch analyzes uncached inputs. Recorded transient errors are retried
 // on the next run.
 func VerifyBranch(ctx context.Context, repoPath string) (BranchResult, error) {

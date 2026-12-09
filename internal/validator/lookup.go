@@ -52,6 +52,7 @@ func lookupStackValidation(ctx context.Context, store validationStore, repo repo
 	validation.config, validation.configErr = config.LoadHistorical(gitDir, data)
 	if validation.configErr != nil {
 		validation.outcome.State, validation.outcome.Error = StateError{}, validation.configErr.Error()
+		validation.outcome.configError = true
 		return validation, nil
 	}
 	validation.commandKey, err = branchConfigKey(validation.config)
@@ -66,6 +67,7 @@ func lookupStackValidation(ctx context.Context, store validationStore, repo repo
 	}
 	if len(validation.config.Command) == 0 {
 		validation.outcome.State, validation.outcome.Error = StateError{}, ErrCommandNotConfigured.Error()
+		validation.outcome.configError = true
 	}
 	return validation, nil
 }
