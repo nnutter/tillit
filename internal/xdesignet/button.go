@@ -212,52 +212,35 @@ func (b ButtonBar) HoveredID() string {
 // Compositor whose named layers match each rendered button's screen bounds
 // relative to (originX, originY).
 func (b ButtonBar) Layout(maxWidth, originX, originY int) (string, *lipgloss.Compositor) {
+	return b.LayoutAligned(maxWidth, originY, func(int) int {
+		return originX
+	})
+}
+
+// LayoutAligned renders the button bar wrapped to maxWidth and positions each
+// row's hit layers using rowOriginX(rowWidth) for its left screen offset.
+func (b ButtonBar) LayoutAligned(maxWidth, originY int, rowOriginX func(lineWidth int) int) (string, *lipgloss.Compositor) {
 	if len(b.items) == 0 {
 		return "", nil
 	}
-	gap := b.effectiveSpacing()
-	gapStr := strings.Repeat(" ", gap)
-	sepStr := b.renderSeparator()
-	sepWidth := lipgloss.Width(sepStr)
-
-	var (
-		lines      []string
-		line       strings.Builder
-		layers     []*lipgloss.Layer
-		x, y       int
-		pendingSep bool
-	)
-	for i, item := range b.items {
-		if item.Separator {
-			pendingSep = true
-			continue
-		}
-		rendered := b.renderItem(i, item)
-		width := lipgloss.Width(rendered)
-		prefix, prefixWidth := b.buttonPrefix(x, gap, gapStr, sepStr, sepWidth, pendingSep)
-		if b.shouldWrap(x, prefixWidth+width, maxWidth) {
-			lines = append(lines, line.String())
-			line.Reset()
-			x = 0
-			y++
-			prefix = ""
-			prefixWidth = 0
-		}
-		line.WriteString(prefix)
-		x += prefixWidth
-		line.WriteString(rendered)
-		layers = append(layers, lipgloss.NewLayer(strings.Repeat(" ", width)).
-			X(originX+x).
-			Y(originY+y).
-			ID(item.ID))
-		x += width
-		pendingSep = false
-	}
-	if x > 0 {
-		lines = append(lines, line.String())
-	}
-	if len(lines) == 0 {
+	rows := b.layoutRows(maxWidth)
+	if len(rows) == 0 {
 		return "", nil
+	}
+	lines := make([]string, len(rows))
+	var layers []*lipgloss.Layer
+	for rowIdx, row := range rows {
+		lines[rowIdx] = row.rendered
+		var ox int
+		if rowOriginX != nil {
+			ox = rowOriginX(row.width)
+		}
+		for _, cell := range row.cells {
+			layers = append(layers, lipgloss.NewLayer(strings.Repeat(" ", cell.width)).
+				X(ox+cell.x).
+				Y(originY+rowIdx).
+				ID(cell.id))
+		}
 	}
 	return strings.Join(lines, "\n"), lipgloss.NewCompositor(layers...)
 }
@@ -357,6 +340,48 @@ func (b ButtonBar) isInteractive(idx int) bool {
 	return !b.items[idx].Separator
 }
 
+func (b ButtonBar) layoutRows(maxWidth int) []buttonRow {
+	gap := b.effectiveSpacing()
+	gapStr := strings.Repeat(" ", gap)
+	sepStr := b.renderSeparator()
+	sepWidth := lipgloss.Width(sepStr)
+
+	var (
+		rows       []buttonRow
+		line       strings.Builder
+		cells      []buttonCell
+		x          int
+		pendingSep bool
+	)
+	for i, item := range b.items {
+		if item.Separator {
+			pendingSep = true
+			continue
+		}
+		rendered := b.renderItem(i, item)
+		width := lipgloss.Width(rendered)
+		prefix, prefixWidth := b.buttonPrefix(x, gap, gapStr, sepStr, sepWidth, pendingSep)
+		if b.shouldWrap(x, prefixWidth+width, maxWidth) {
+			rows = append(rows, buttonRow{rendered: line.String(), width: x, cells: cells})
+			line.Reset()
+			cells = nil
+			x = 0
+			prefix = ""
+			prefixWidth = 0
+		}
+		line.WriteString(prefix)
+		x += prefixWidth
+		line.WriteString(rendered)
+		cells = append(cells, buttonCell{id: item.ID, x: x, width: width})
+		x += width
+		pendingSep = false
+	}
+	if x > 0 {
+		rows = append(rows, buttonRow{rendered: line.String(), width: x, cells: cells})
+	}
+	return rows
+}
+
 func (b ButtonBar) nextInteractive(from int) int {
 	for i := from + 1; i < len(b.items); i++ {
 		if !b.items[i].Separator {
@@ -412,4 +437,16 @@ func HitButtonID(comp *lipgloss.Compositor, x, y int) string {
 		return ""
 	}
 	return hit.ID()
+}
+
+type buttonCell struct {
+	id    string
+	x     int
+	width int
+}
+
+type buttonRow struct {
+	rendered string
+	width    int
+	cells    []buttonCell
 }

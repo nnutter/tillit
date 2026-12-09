@@ -185,3 +185,25 @@ func TestButtonBarSeparatorsSkipFocusAndDropOnWrap(t *testing.T) {
 	assert.True(t, bar.FocusPrev())
 	assert.Equal(t, "retry", bar.FocusedID())
 }
+
+func TestButtonBarLayoutAlignedCentersEachRow(t *testing.T) {
+	bar := xdesignet.NewButtonBar(
+		xdesignet.DefaultButtonStyles(false, true),
+		xdesignet.Button("retry", "Retry"),
+		xdesignet.Button("close", "Close"),
+	)
+
+	const containerWidth = 30
+	rendered, comp := bar.LayoutAligned(10, 2, func(lineWidth int) int {
+		return (containerWidth - lineWidth) / 2
+	})
+	require.NotNil(t, comp)
+
+	lines := strings.Split(rendered, "\n")
+	require.Len(t, lines, 2)
+	row0X := (containerWidth - lipgloss.Width(lines[0])) / 2
+	row1X := (containerWidth - lipgloss.Width(lines[1])) / 2
+	assert.Equal(t, "retry", xdesignet.HitButtonID(comp, row0X, 2))
+	assert.Equal(t, "close", xdesignet.HitButtonID(comp, row1X, 3))
+	assert.Empty(t, xdesignet.HitButtonID(comp, 0, 2))
+}
