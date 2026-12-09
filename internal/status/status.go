@@ -4,13 +4,38 @@ package status
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
+
+	"github.com/nnutter/commitstack"
 
 	"github.com/nnutter/tillit/internal/config"
 	"github.com/nnutter/tillit/internal/daemon"
 	"github.com/nnutter/tillit/internal/repository"
+	"github.com/nnutter/tillit/internal/statedb"
 	"github.com/nnutter/tillit/internal/validator"
 	"github.com/nnutter/tillit/internal/verifier"
+)
+
+const maxStatusCache = 64
+
+type statusStamp struct {
+	daemon daemon.State
+	git    string
+	db     string
+	config string
+}
+
+type statusCacheEntry struct {
+	targetRef string
+	stamp     statusStamp
+	snapshot  Snapshot
+}
+
+var (
+	statusMu    sync.Mutex
+	statusCache = make(map[string]statusCacheEntry)
 )
 
 // Snapshot holds the collected daemon, validation, verification, and trigger status.
@@ -34,6 +59,10 @@ func Collect(ctx context.Context, repo string) (Snapshot, error) {
 	if daemonState.Rebasing {
 		return Snapshot{Daemon: daemonState}, nil
 	}
+	if cached, ok := cachedStatusSnapshot(gitDir, daemonState); ok {
+		return cached, nil
+	}
+	before, beforeOK := readStatusStamp(gitDir, daemonState, "")
 	branch, err := validator.ReportBranch(ctx, repo)
 	if err != nil {
 		return Snapshot{Daemon: daemonState}, err
@@ -43,12 +72,14 @@ func Collect(ctx context.Context, repo string) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{Daemon: daemonState, Branch: branch}, fmt.Errorf("report verification: %w", err)
 	}
-	return Snapshot{
+	snap := Snapshot{
 		Daemon:       daemonState,
 		Branch:       branch,
 		Verification: verification,
 		Triggers:     validationTriggersAt(gitDir),
-	}, nil
+	}
+	maybeStoreStatusSnapshot(gitDir, daemonState, before, beforeOK, snap)
+	return snap, nil
 }
 
 // NormalizeValidationRunning maps a stale "running" row to "pending" when
@@ -88,4 +119,95 @@ func validationTriggersAt(gitDir string) string {
 		values = append(values, string(trigger))
 	}
 	return strings.Join(values, ", ")
+}
+
+func cachedStatusSnapshot(gitDir string, daemonState daemon.State) (Snapshot, bool) {
+	entry, ok := lookupStatusCache(gitDir)
+	if !ok {
+		return Snapshot{}, false
+	}
+	current, ok := readStatusStamp(gitDir, daemonState, entry.targetRef)
+	if !ok {
+		return Snapshot{}, false
+	}
+	if current != entry.stamp {
+		return Snapshot{}, false
+	}
+	return cloneStatusSnapshot(entry.snapshot), true
+}
+
+func maybeStoreStatusSnapshot(gitDir string, daemonState daemon.State, before statusStamp, beforeOK bool, snap Snapshot) {
+	if !beforeOK {
+		return
+	}
+	afterLoose, afterLooseOK := readStatusStamp(gitDir, daemonState, "")
+	if !afterLooseOK {
+		return
+	}
+	if afterLoose != before {
+		return
+	}
+	targetRef := snap.Branch.Snapshot.Target
+	afterFull, afterFullOK := readStatusStamp(gitDir, daemonState, targetRef)
+	if !afterFullOK {
+		return
+	}
+	storeStatusCache(gitDir, statusCacheEntry{
+		targetRef: targetRef,
+		stamp:     afterFull,
+		snapshot:  cloneStatusSnapshot(snap),
+	})
+}
+
+func readStatusStamp(gitDir string, daemonState daemon.State, targetRef string) (statusStamp, bool) {
+	gitStamp, ok := repository.WorktreeStamp(gitDir, targetRef)
+	if !ok {
+		return statusStamp{}, false
+	}
+	dbStamp, ok := statedb.Stamp(gitDir)
+	if !ok {
+		return statusStamp{}, false
+	}
+	cfgStamp, ok := config.Stamp(gitDir)
+	if !ok {
+		return statusStamp{}, false
+	}
+	return statusStamp{daemon: daemonState, git: gitStamp, db: dbStamp, config: cfgStamp}, true
+}
+
+func lookupStatusCache(gitDir string) (statusCacheEntry, bool) {
+	statusMu.Lock()
+	entry, ok := statusCache[gitDir]
+	statusMu.Unlock()
+	return entry, ok
+}
+
+func storeStatusCache(gitDir string, entry statusCacheEntry) {
+	statusMu.Lock()
+	if len(statusCache) >= maxStatusCache {
+		clear(statusCache)
+	}
+	statusCache[gitDir] = entry
+	statusMu.Unlock()
+}
+
+func cloneStatusSnapshot(snap Snapshot) Snapshot {
+	cloned := snap
+	cloned.Branch.Snapshot = cloneCommitstackSnapshot(snap.Branch.Snapshot)
+	cloned.Branch.Outcomes = slices.Clone(snap.Branch.Outcomes)
+	cloned.Verification.Snapshot = cloneCommitstackSnapshot(snap.Verification.Snapshot)
+	cloned.Verification.Outcomes = slices.Clone(snap.Verification.Outcomes)
+	return cloned
+}
+
+func cloneCommitstackSnapshot(s commitstack.Snapshot) commitstack.Snapshot {
+	cloned := s
+	if s.Stacks != nil {
+		cloned.Stacks = make([]commitstack.Stack, len(s.Stacks))
+		for i, stack := range s.Stacks {
+			stack.Commits = slices.Clone(stack.Commits)
+			cloned.Stacks[i] = stack
+		}
+	}
+	return cloned
 }
