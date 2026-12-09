@@ -25,11 +25,10 @@ func ReadLiveLog(repoPath, hash string) (LiveLog, error) {
 	if !isLiveLogHash(hash) {
 		return LiveLog{}, nil
 	}
-	repo, gitDir, err := repository.Open(repoPath)
+	gitDir, err := repository.GitDir(repoPath)
 	if err != nil {
 		return LiveLog{}, err
 	}
-	defer func() { _ = repo.Close() }()
 	return readLiveLogAt(gitDir, hash)
 }
 

@@ -13,11 +13,10 @@ var ErrWriterBusy = errors.New("another Tillit operation is running; try again")
 
 // AcquireWriter serializes worktree state mutations across Tillit processes.
 func AcquireWriter(repoPath string) (*os.File, error) {
-	repo, gitDir, err := Open(repoPath)
+	gitDir, err := GitDir(repoPath)
 	if err != nil {
 		return nil, err
 	}
-	_ = repo.Close()
 	dir := filepath.Join(gitDir, "tillit")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err

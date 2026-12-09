@@ -73,11 +73,10 @@ func resetStackVerification(ctx context.Context, repoPath string, stack commitst
 	if stack.PatchHash == "" {
 		return false, nil
 	}
-	repo, gitDir, err := repository.Open(repoPath)
+	gitDir, err := repository.GitDir(repoPath)
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = repo.Close() }()
 	db, ok, err := statedb.OpenExisting(ctx, gitDir, "semantic_verification_by_patch")
 	if err != nil {
 		return false, err
@@ -102,11 +101,10 @@ func branch(ctx context.Context, repoPath string, verify bool) (BranchResult, er
 	if err != nil {
 		return BranchResult{}, err
 	}
-	repo, gitDir, err := repository.Open(repoPath)
+	gitDir, err := repository.GitDir(repoPath)
 	if err != nil {
 		return BranchResult{}, err
 	}
-	_ = repo.Close()
 	return branchSnapshot(ctx, repoPath, gitDir, validation, verify)
 }
 

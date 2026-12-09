@@ -90,11 +90,10 @@ func removeDaemonVersion(gitDir string) {
 
 // Status reports the daemon state and whether a rebase prevents scheduling.
 func Status(repoPath string) (State, error) {
-	repo, gitDir, err := repository.Open(repoPath)
+	gitDir, err := repository.GitDir(repoPath)
 	if err != nil {
 		return State{}, err
 	}
-	_ = repo.Close()
 	return StatusAt(gitDir)
 }
 

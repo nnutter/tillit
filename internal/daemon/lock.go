@@ -28,11 +28,10 @@ func worktreeLockPath(gitDir string) (string, error) {
 
 // Running reports whether a daemon holds the worktree lock.
 func Running(repoPath string) (bool, error) {
-	repo, gitDir, err := repository.Open(repoPath)
+	gitDir, err := repository.GitDir(repoPath)
 	if err != nil {
 		return false, err
 	}
-	_ = repo.Close()
 	running, _, err := worktreeLockState(gitDir)
 	return running, err
 }
@@ -70,11 +69,10 @@ func readLockPID(file *os.File) int {
 }
 
 func acquireWorktreeLock(repoPath string) (*os.File, string, error) {
-	repo, gitDir, err := repository.Open(repoPath)
+	gitDir, err := repository.GitDir(repoPath)
 	if err != nil {
 		return nil, "", err
 	}
-	_ = repo.Close()
 	lockPath, err := worktreeLockPath(gitDir)
 	if err != nil {
 		return nil, "", err

@@ -18,10 +18,22 @@ import (
 	"github.com/go-git/go-git/v6/storage/filesystem/dotgit"
 )
 
+// GitDir resolves the worktree's Git directory for start without opening go-git storage.
+func GitDir(start string) (string, error) {
+	gitDir, err := findGitDir(start)
+	if err != nil {
+		return "", err
+	}
+	if _, err := os.Stat(filepath.Join(gitDir, "HEAD")); err != nil {
+		return "", fmt.Errorf("invalid git directory %s: %w", gitDir, err)
+	}
+	return gitDir, nil
+}
+
 // Open resolves the worktree at start and opens it.
 // The returned directory is that worktree's git dir.
 func Open(start string) (*git.Repository, string, error) {
-	gitDir, err := findGitDir(start)
+	gitDir, err := GitDir(start)
 	if err != nil {
 		return nil, "", err
 	}

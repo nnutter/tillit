@@ -27,11 +27,10 @@ const (
 )
 
 func lifecyclePaths(repoPath string) (string, string, string, error) {
-	repo, gitDir, err := repository.Open(repoPath)
+	gitDir, err := repository.GitDir(repoPath)
 	if err != nil {
 		return "", "", "", err
 	}
-	_ = repo.Close()
 	gitDir, err = filepath.Abs(gitDir)
 	if err != nil {
 		return "", "", "", err

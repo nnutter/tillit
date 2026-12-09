@@ -23,11 +23,10 @@ type Snapshot struct {
 
 // Collect gathers daemon, validation, verification, and trigger status for repo.
 func Collect(ctx context.Context, repo string) (Snapshot, error) {
-	gitRepo, gitDir, err := repository.Open(repo)
+	gitDir, err := repository.GitDir(repo)
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("report daemon: %w", err)
 	}
-	_ = gitRepo.Close()
 	daemonState, err := daemon.StatusAt(gitDir)
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("report daemon: %w", err)
