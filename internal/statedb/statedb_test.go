@@ -70,3 +70,39 @@ func TestOpenExistingAndReadOnlyCheckFileAndTable(t *testing.T) {
 
 	assert.Equal(t, filepath.Join(gitDir, "tillit", "state.db"), statedb.Path(gitDir))
 }
+
+func TestStampTracksDatabaseCreationAndWrites(t *testing.T) {
+	gitDir := t.TempDir()
+
+	before, ok := statedb.Stamp(gitDir)
+	require.True(t, ok)
+	again, ok := statedb.Stamp(gitDir)
+	require.True(t, ok)
+	assert.Equal(t, before, again)
+
+	db, err := statedb.Open(t.Context(), gitDir)
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	_, err = db.ExecContext(t.Context(), `CREATE TABLE items (id INTEGER PRIMARY KEY, val TEXT NOT NULL)`)
+	require.NoError(t, err)
+
+	created, ok := statedb.Stamp(gitDir)
+	require.True(t, ok)
+	assert.NotEqual(t, before, created)
+
+	_, err = db.ExecContext(t.Context(), `INSERT INTO items (id, val) VALUES (1, 'aaaa')`)
+	require.NoError(t, err)
+	inserted, ok := statedb.Stamp(gitDir)
+	require.True(t, ok)
+	assert.NotEqual(t, created, inserted)
+
+	info, err := os.Stat(statedb.Path(gitDir))
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `UPDATE items SET val = 'bbbb' WHERE id = 1`)
+	require.NoError(t, err)
+	// Pin mtime back to prove SQLite's header change counter still detects the write.
+	require.NoError(t, os.Chtimes(statedb.Path(gitDir), info.ModTime(), info.ModTime()))
+	updated, ok := statedb.Stamp(gitDir)
+	require.True(t, ok)
+	assert.NotEqual(t, inserted, updated)
+}
