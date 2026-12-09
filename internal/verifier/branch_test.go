@@ -2,14 +2,19 @@ package verifier_test
 
 import (
 	"database/sql"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	_ "modernc.org/sqlite"
 
+	"github.com/nnutter/tillit/internal/repository"
+	"github.com/nnutter/tillit/internal/validator"
 	"github.com/nnutter/tillit/internal/verifier"
 )
 
@@ -245,4 +250,46 @@ func TestBranchVerificationIncludesBaseCommit(t *testing.T) {
 	require.NotNil(t, merged.Outcomes[0].Result)
 	require.Equal(t, verifier.Bypassed, merged.Outcomes[0].Result.Status)
 	require.Equal(t, "commit must have exactly one parent", merged.Outcomes[0].Result.Reason)
+}
+
+func TestReportSnapshotCachesDiscoveryWithoutRecursiveTreeWalk(t *testing.T) {
+	repo := verificationBranch(t, "")
+	writeTestFile(t, repo, "note.txt", "bypassed\n")
+	gitTest(t, repo, "add", ".")
+	gitTest(t, repo, "commit", "-qm", "bypassed")
+	validation, err := validator.ReportBranch(t.Context(), repo)
+	require.NoError(t, err)
+	gitDir, err := repository.GitDir(repo)
+	require.NoError(t, err)
+
+	logPath := installGitLogWrapper(t)
+	first, err := verifier.ReportSnapshot(t.Context(), repo, gitDir, validation)
+	require.NoError(t, err)
+	require.Len(t, first.Outcomes, 3)
+
+	firstCalls, err := os.ReadFile(logPath)
+	require.NoError(t, err)
+	require.NotContains(t, string(firstCalls), "ls-tree -r")
+
+	require.NoError(t, os.WriteFile(logPath, nil, 0o600))
+	second, err := verifier.ReportSnapshot(t.Context(), repo, gitDir, validation)
+	require.NoError(t, err)
+	require.Equal(t, first, second)
+
+	secondCalls, err := os.ReadFile(logPath)
+	require.NoError(t, err)
+	require.Empty(t, strings.TrimSpace(string(secondCalls)))
+}
+
+func installGitLogWrapper(t *testing.T) string {
+	t.Helper()
+	realGit, err := exec.LookPath("git")
+	require.NoError(t, err)
+	binDir := t.TempDir()
+	logPath := filepath.Join(t.TempDir(), "git.log")
+	wrapper := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$*\" >> %q\nexec %q \"$@\"\n", logPath, realGit)
+	wrapperPath := filepath.Join(binDir, "git")
+	require.NoError(t, os.WriteFile(wrapperPath, []byte(wrapper), 0o700))
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return logPath
 }
