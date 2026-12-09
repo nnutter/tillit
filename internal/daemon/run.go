@@ -26,12 +26,14 @@ type worktreeStamp struct {
 }
 
 type pollState struct {
-	settled      bool
-	targetRef    string
-	settledStamp worktreeStamp
-	errorStamp   worktreeStamp
-	errorBackoff time.Duration
-	nextAttempt  time.Time
+	settled         bool
+	pausedOnFailure bool
+	targetRef       string
+	settledStamp    worktreeStamp
+	pausedStamp     worktreeStamp
+	errorStamp      worktreeStamp
+	errorBackoff    time.Duration
+	nextAttempt     time.Time
 }
 
 func (s *pollState) clearBackoff() {
@@ -40,10 +42,26 @@ func (s *pollState) clearBackoff() {
 	s.errorStamp = worktreeStamp{}
 }
 
+func (s *pollState) clearPausedOnFailure(gitDir string) {
+	if s.pausedOnFailure {
+		removePausedOnFailure(gitDir)
+	}
+	s.pausedOnFailure = false
+	s.pausedStamp = worktreeStamp{}
+}
+
 func (s *pollState) clearSettled() {
 	s.settled = false
 	s.targetRef = ""
 	s.settledStamp = worktreeStamp{}
+}
+
+func (s *pollState) markPausedOnFailure(gitDir string) {
+	if !s.pausedOnFailure {
+		writePausedOnFailure(gitDir)
+	}
+	s.pausedOnFailure = true
+	s.pausedStamp, _ = readWorktreeStamp(gitDir, "")
 }
 
 func (s *pollState) markSettled(targetRef string, stamp worktreeStamp) {
@@ -64,6 +82,20 @@ func (s *pollState) recordError(gitDir string) {
 	s.errorStamp, _ = readWorktreeStamp(gitDir, "")
 }
 
+func (s *pollState) refreshPausedOnFailure(gitDir string) {
+	if !s.pausedOnFailure {
+		return
+	}
+	current, ok := readWorktreeStamp(gitDir, "")
+	if !ok {
+		s.clearPausedOnFailure(gitDir)
+		return
+	}
+	if current != s.pausedStamp {
+		s.clearPausedOnFailure(gitDir)
+	}
+}
+
 func (s *pollState) runChecks(ctx context.Context, repoPath, gitDir string, paused func() bool, validate validateFunc) {
 	if isPaused(paused) {
 		return
@@ -71,11 +103,13 @@ func (s *pollState) runChecks(ctx context.Context, repoPath, gitDir string, paus
 	if rebaseBlocksChecks(gitDir) {
 		s.clearSettled()
 		s.clearBackoff()
+		s.clearPausedOnFailure(gitDir)
 		return
 	}
 	if s.shouldSkip(gitDir) {
 		return
 	}
+	s.refreshPausedOnFailure(gitDir)
 	// Status reports snapshot errors; a missing boundary must not stop polling.
 	lock, err := repository.AcquireWriter(repoPath)
 	if err != nil {
@@ -91,6 +125,7 @@ func (s *pollState) runChecks(ctx context.Context, repoPath, gitDir string, paus
 	if rebaseBlocksChecks(gitDir) {
 		s.clearSettled()
 		s.clearBackoff()
+		s.clearPausedOnFailure(gitDir)
 		return
 	}
 	valRes, valErr := validate(ctx, repoPath)
@@ -142,19 +177,22 @@ func (s *pollState) trySettle(gitDir string, beforeStamp worktreeStamp, beforeOK
 
 func (s *pollState) updateAfterChecks(gitDir string, beforeStamp worktreeStamp, beforeOK bool, verRes verifier.BranchResult, verErr error, valRes validator.BranchResult, valErr error) {
 	if verErr != nil {
+		s.clearPausedOnFailure(gitDir)
 		s.recordError(gitDir)
 		return
 	}
 	if valErr != nil {
+		s.clearPausedOnFailure(gitDir)
 		s.recordError(gitDir)
 		return
 	}
+	if valRes.StoppedOnFailure() {
+		s.markPausedOnFailure(gitDir)
+	} else {
+		s.clearPausedOnFailure(gitDir)
+	}
 	if isAllSettled(verRes, valRes) {
 		s.trySettle(gitDir, beforeStamp, beforeOK, valRes.Snapshot.Target)
-		return
-	}
-	if hasPendingValidation(valRes) {
-		s.clearBackoff()
 		return
 	}
 	s.recordError(gitDir)
@@ -223,17 +261,6 @@ func isAllSettled(verRes verifier.BranchResult, valRes validator.BranchResult) b
 		return false
 	}
 	return valRes.Settled()
-}
-
-func hasPendingValidation(res validator.BranchResult) bool {
-	for _, outcome := range res.Outcomes {
-		switch outcome.State.(type) {
-		case validator.StatePending, validator.StateRunning, validator.StateRetry:
-			return true
-		case validator.StatePassed, validator.StateSkipped, validator.StateFailed, validator.StateError:
-		}
-	}
-	return false
 }
 
 func readWorktreeStamp(gitDir, targetRef string) (worktreeStamp, bool) {

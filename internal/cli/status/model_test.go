@@ -585,7 +585,7 @@ func TestRetryFailedKeyResetsOnlyFailedCommits(t *testing.T) {
 	commit.Dir = dir
 	out, err := commit.CombinedOutput()
 	require.NoError(t, err, "git commit: %s", string(out))
-	branch, err = validator.ValidateBranch(t.Context(), dir)
+	branch, err = validator.ValidateBranchWithOptions(t.Context(), dir, validator.ValidateOptions{Eager: true})
 	require.NoError(t, err)
 	require.Len(t, branch.Outcomes, 4)
 	require.Equal(t, validator.StatePassed{}, branch.Outcomes[0].State)

@@ -157,6 +157,72 @@ func TestRunIdleDoesNotSpawnGitAndWakesOnChanges(t *testing.T) {
 	require.Empty(t, readLogFile(t, gitLog), "resettled daemon must not spawn git subprocesses")
 }
 
+func TestRunReportsPausedOnFailureAndClearsWhenUnblocked(t *testing.T) {
+	dir := newRepo(t)
+	branchGit(t, dir, "reset", "--hard", "HEAD")
+	base := branchGit(t, dir, "rev-parse", "HEAD")
+	branchGit(t, dir, "update-ref", "refs/remotes/origin/main", base)
+	branchGit(t, dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	branchGit(t, dir, "config", "branch.master.remote", ".")
+	branchGit(t, dir, "config", "branch.master.merge", "refs/remotes/origin/main")
+
+	script := filepath.Join(t.TempDir(), "check")
+	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\n[ ! -f broken.txt ] || [ -f fixed.txt ]\n"), 0o700))
+	cfgPath := filepath.Join(dir, ".git", "tillit", "config.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(cfgPath), 0o755))
+	require.NoError(t, os.WriteFile(cfgPath, []byte(fmt.Sprintf(`{"validate":{"command":["sh",%q]}}`, script)), 0o644))
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "broken.txt"), []byte("broken\n"), 0o644))
+	branchGit(t, dir, "add", "broken.txt")
+	branchGit(t, dir, "commit", "-m", "fail here")
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "fixed.txt"), []byte("ok\n"), 0o644))
+	branchGit(t, dir, "add", "fixed.txt")
+	branchGit(t, dir, "commit", "-m", "downstream")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- daemon.Run(ctx, dir) }()
+	t.Cleanup(func() { cancel(); require.NoError(t, <-done) })
+
+	require.Eventually(t, func() bool {
+		state, err := daemon.Status(dir)
+		if err != nil {
+			return false
+		}
+		if !state.Running {
+			return false
+		}
+		return state.PausedOnFailure
+	}, daemonTimeout, 50*time.Millisecond)
+
+	report, err := validator.ReportBranch(t.Context(), dir)
+	require.NoError(t, err)
+	require.Len(t, report.Outcomes, 3)
+	require.Equal(t, validator.StateFailed{}, report.Outcomes[1].State)
+	require.Equal(t, validator.StatePending{}, report.Outcomes[2].State)
+
+	// Skipping the failing stack unblocks validation and clears auto-paused state.
+	require.NoError(t, validator.SkipStackValidation(t.Context(), dir, report.Snapshot.Stacks[1]))
+	require.Eventually(t, func() bool {
+		state, err := daemon.Status(dir)
+		if err != nil {
+			return false
+		}
+		if state.PausedOnFailure {
+			return false
+		}
+		updated, err := validator.ReportBranch(t.Context(), dir)
+		if err != nil {
+			return false
+		}
+		if len(updated.Outcomes) != 3 {
+			return false
+		}
+		return updated.Outcomes[2].State == (validator.StatePassed{})
+	}, daemonTimeout, 50*time.Millisecond)
+}
+
 func installGitWrapper(t *testing.T, realGit string) string {
 	t.Helper()
 	binDir := t.TempDir()

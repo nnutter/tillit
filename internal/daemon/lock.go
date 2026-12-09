@@ -95,6 +95,7 @@ func acquireWorktreeLock(repoPath string) (*os.File, string, error) {
 	}
 	publishDaemonVersion(stagedVersion, gitDir)
 	stagedVersion = ""
+	removePausedOnFailure(gitDir)
 	_ = f.Truncate(0)
 	_, _ = f.Seek(0, 0)
 	if _, err := f.WriteString(fmt.Sprintf("%d\n", os.Getpid())); err != nil {
@@ -108,6 +109,7 @@ func acquireWorktreeLock(repoPath string) (*os.File, string, error) {
 func releaseWorktreeLock(f *os.File, gitDir string) {
 	if gitDir != "" {
 		removeDaemonVersion(gitDir)
+		removePausedOnFailure(gitDir)
 	}
 	if f == nil {
 		return

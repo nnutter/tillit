@@ -171,7 +171,7 @@ func TestValidateBranchHistoricalConfigAndCache(t *testing.T) {
 		require.NoError(t, os.WriteFile(external, data, 0o644))
 	}
 	writeExternal("fail")
-	result, err = validator.ValidateBranch(t.Context(), linked)
+	result, err = validator.ValidateBranchWithOptions(t.Context(), linked, validator.ValidateOptions{Eager: true})
 	require.NoError(t, err)
 	require.Equal(t, validator.StateFailed{}, result.Outcomes[0].State)
 	require.Equal(t, bad, result.Outcomes[3].Hash)
@@ -179,7 +179,7 @@ func TestValidateBranchHistoricalConfigAndCache(t *testing.T) {
 	require.Equal(t, last, result.Outcomes[4].Hash)
 	require.Equal(t, validator.StateFailed{}, result.Outcomes[4].State)
 	require.Len(t, logLines(t, log), 4)
-	_, err = validator.ValidateBranch(t.Context(), linked)
+	_, err = validator.ValidateBranchWithOptions(t.Context(), linked, validator.ValidateOptions{Eager: true})
 	require.NoError(t, err)
 	require.Len(t, logLines(t, log), 4)
 	writeExternal("pass")
@@ -189,7 +189,7 @@ func TestValidateBranchHistoricalConfigAndCache(t *testing.T) {
 	require.Equal(t, validator.StateError{}, report.Outcomes[3].State)
 	require.Equal(t, validator.StatePending{}, report.Outcomes[4].State)
 	require.Len(t, logLines(t, log), 4)
-	result, err = validator.ValidateBranch(t.Context(), linked)
+	result, err = validator.ValidateBranchWithOptions(t.Context(), linked, validator.ValidateOptions{Eager: true})
 	require.NoError(t, err)
 	require.Equal(t, validator.StatePassed{}, result.Outcomes[0].State)
 	require.Equal(t, validator.StatePassed{}, result.Outcomes[4].State)
@@ -384,27 +384,97 @@ func TestValidateBranchSetsGitHubEnv(t *testing.T) {
 	}
 }
 
-func TestValidateBranchContinuesPastFailedBaseAndSuppressesChangeIDWarning(t *testing.T) {
+func TestValidateBranchStopsAfterFailedBaseUnlessEager(t *testing.T) {
 	dir := validationRepo(t)
+	logPath := filepath.Join(t.TempDir(), "runs.log")
 	script := filepath.Join(t.TempDir(), "check")
-	writeFile(t, script, "#!/bin/sh\n[ -f fixed.txt ]\n")
+	writeFile(t, script, "#!/bin/sh\nprintf '%s\\n' \"$(git rev-parse HEAD)\" >> \""+logPath+"\"\n[ -f fixed.txt ]\n")
 	data, err := json.Marshal(map[string]any{"validate": map[string]any{"command": []string{"sh", script}}})
 	require.NoError(t, err)
 	writeFile(t, filepath.Join(dir, ".git", "tillit", "config.json"), string(data))
 
+	base := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
 	writeFile(t, filepath.Join(dir, "fixed.txt"), "ok\n")
 	runGit(t, dir, "add", "fixed.txt")
 	runGit(t, dir, "commit", "-m", "fix upstream failure")
+	fix := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
 
 	result, err := validator.ValidateBranch(t.Context(), dir)
 	require.NoError(t, err)
+	require.True(t, result.Settled())
 	require.Len(t, result.Outcomes, 2)
 	require.True(t, result.Outcomes[0].Base)
 	require.Equal(t, validator.StateFailed{}, result.Outcomes[0].State)
 	require.Empty(t, result.Outcomes[0].Identities.Warning)
 	require.False(t, result.Outcomes[1].Base)
-	require.Equal(t, validator.StatePassed{}, result.Outcomes[1].State)
-	require.Equal(t, "Change-Id is missing", result.Outcomes[1].Identities.Warning)
+	require.Equal(t, validator.StatePending{}, result.Outcomes[1].State)
+	require.Equal(t, []string{base}, logLines(t, logPath))
+
+	// A subsequent default pass sees the cached base failure and keeps later stacks pending.
+	cached, err := validator.ValidateBranch(t.Context(), dir)
+	require.NoError(t, err)
+	require.True(t, cached.Settled())
+	require.Equal(t, validator.StateFailed{}, cached.Outcomes[0].State)
+	require.Equal(t, validator.StatePending{}, cached.Outcomes[1].State)
+	require.Equal(t, []string{base}, logLines(t, logPath))
+
+	// Eager validation continues past the failed base commit.
+	eager, err := validator.ValidateBranchWithOptions(t.Context(), dir, validator.ValidateOptions{Eager: true})
+	require.NoError(t, err)
+	require.True(t, eager.Settled())
+	require.Equal(t, validator.StateFailed{}, eager.Outcomes[0].State)
+	require.Equal(t, validator.StatePassed{}, eager.Outcomes[1].State)
+	require.Equal(t, "Change-Id is missing", eager.Outcomes[1].Identities.Warning)
+	require.Equal(t, []string{base, fix}, logLines(t, logPath))
+}
+
+func TestValidateBranchStopsAfterBranchFailureUnlessEagerOrSkipped(t *testing.T) {
+	dir := validationRepo(t)
+	logPath := filepath.Join(t.TempDir(), "runs.log")
+	script := filepath.Join(t.TempDir(), "check")
+	writeFile(t, script, "#!/bin/sh\nprintf '%s\\n' \"$(git rev-parse HEAD)\" >> \""+logPath+"\"\n[ ! -f broken.txt ] || [ -f fixed.txt ]\n")
+	data, err := json.Marshal(map[string]any{"validate": map[string]any{"command": []string{"sh", script}}})
+	require.NoError(t, err)
+	writeFile(t, filepath.Join(dir, ".git", "tillit", "config.json"), string(data))
+
+	base := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
+	writeFile(t, filepath.Join(dir, "broken.txt"), "fail\n")
+	runGit(t, dir, "add", "broken.txt")
+	runGit(t, dir, "commit", "-m", "introduce failure")
+	broken := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
+
+	writeFile(t, filepath.Join(dir, "fixed.txt"), "ok\n")
+	runGit(t, dir, "add", "fixed.txt")
+	runGit(t, dir, "commit", "-m", "pending follow-up")
+	followUp := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
+
+	first, err := validator.ValidateBranch(t.Context(), dir)
+	require.NoError(t, err)
+	require.True(t, first.Settled())
+	require.Len(t, first.Outcomes, 3)
+	require.Equal(t, validator.StatePassed{}, first.Outcomes[0].State)
+	require.Equal(t, validator.StateFailed{}, first.Outcomes[1].State)
+	require.Equal(t, validator.StatePending{}, first.Outcomes[2].State)
+	require.Equal(t, []string{base, broken}, logLines(t, logPath))
+
+	// Cached failures still stop default validation so pending commits do not run.
+	second, err := validator.ValidateBranch(t.Context(), dir)
+	require.NoError(t, err)
+	require.True(t, second.Settled())
+	require.Equal(t, validator.StatePassed{}, second.Outcomes[0].State)
+	require.Equal(t, validator.StateFailed{}, second.Outcomes[1].State)
+	require.Equal(t, validator.StatePending{}, second.Outcomes[2].State)
+	require.Equal(t, []string{base, broken}, logLines(t, logPath))
+
+	// Skipping the failing stack unblocks downstream validation in default mode.
+	require.NoError(t, validator.SkipStackValidation(t.Context(), dir, first.Snapshot.Stacks[1]))
+	unblocked, err := validator.ValidateBranch(t.Context(), dir)
+	require.NoError(t, err)
+	require.True(t, unblocked.Settled())
+	require.Equal(t, validator.StatePassed{}, unblocked.Outcomes[0].State)
+	require.Equal(t, validator.StateSkipped{}, unblocked.Outcomes[1].State)
+	require.Equal(t, validator.StatePassed{}, unblocked.Outcomes[2].State)
+	require.Equal(t, []string{base, broken, followUp}, logLines(t, logPath))
 }
 
 func TestValidateBranchSetsGoMaxProcs(t *testing.T) {

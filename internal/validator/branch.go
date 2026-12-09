@@ -42,20 +42,30 @@ func (outcome BranchOutcome) Reused() bool {
 
 // BranchResult ties one outcome per stack to the snapshot that selected them.
 type BranchResult struct {
-	Snapshot commitstack.Snapshot
-	Outcomes []BranchOutcome
+	Snapshot         commitstack.Snapshot
+	Outcomes         []BranchOutcome
+	stoppedOnFailure bool
 }
 
-// Settled reports whether every commit stack has reached a terminal state
-// (passed, skipped, failed, or a configuration error) with no pending,
-// running, retry, or retriable runtime error remaining.
+// Settled reports whether validation has no further work to run for this
+// snapshot: either every commit stack reached a terminal state (passed,
+// skipped, failed, or a configuration error), or non-eager validation stopped
+// at a failing stack after all earlier stacks settled.
 func (r BranchResult) Settled() bool {
 	for _, outcome := range r.Outcomes {
 		if !isSettledOutcome(outcome) {
 			return false
 		}
+		if r.stoppedOnFailure && isFailedState(outcome.State) {
+			return true
+		}
 	}
 	return true
+}
+
+// StoppedOnFailure reports whether validation stopped early due to a failing stack.
+func (r BranchResult) StoppedOnFailure() bool {
+	return r.stoppedOnFailure
 }
 
 func isSettledOutcome(outcome BranchOutcome) bool {
@@ -71,16 +81,30 @@ func isSettledOutcome(outcome BranchOutcome) bool {
 	}
 }
 
+// ValidateOptions configures how branch validation handles failures.
+type ValidateOptions struct {
+	// Eager continues validating pending stacks after a failure occurs.
+	Eager bool
+}
+
 // ValidateBranch validates a fixed branch snapshot without modifying its commits.
-// Callers must serialize it with other operations using the Tillit checkout.
+// Validation stops at the first failing stack unless Eager is enabled via
+// ValidateBranchWithOptions. Callers must serialize it with other operations
+// using the Tillit checkout.
 func ValidateBranch(ctx context.Context, repoPath string) (BranchResult, error) {
+	return ValidateBranchWithOptions(ctx, repoPath, ValidateOptions{})
+}
+
+// ValidateBranchWithOptions validates a fixed branch snapshot with opts.
+// Callers must serialize it with other operations using the Tillit checkout.
+func ValidateBranchWithOptions(ctx context.Context, repoPath string, opts ValidateOptions) (BranchResult, error) {
 	snapshot, repo, gitDir, dest, db, err := openValidation(ctx, repoPath)
 	if err != nil {
 		return BranchResult{}, err
 	}
 	defer func() { _ = repo.Close() }()
 	defer func() { _ = db.Close() }()
-	return validateSnapshot(ctx, snapshot, repo, gitDir, dest, db)
+	return validateSnapshot(ctx, snapshot, repo, gitDir, dest, db, opts)
 }
 
 // ResetValidation schedules a retry at the selected stack tip for any
@@ -193,7 +217,7 @@ func openValidation(ctx context.Context, repoPath string) (commitstack.Snapshot,
 	return snapshot, repo, gitDir, dest, db, nil
 }
 
-func validateSnapshot(ctx context.Context, snapshot commitstack.Snapshot, repo repoType, gitDir, dest string, db stateDB) (BranchResult, error) {
+func validateSnapshot(ctx context.Context, snapshot commitstack.Snapshot, repo repoType, gitDir, dest string, db stateDB, opts ValidateOptions) (BranchResult, error) {
 	result := BranchResult{Snapshot: snapshot}
 	baseRef := githubBaseRef(snapshot.Target)
 	for i, stack := range snapshot.Stacks {
@@ -201,12 +225,13 @@ func validateSnapshot(ctx context.Context, snapshot commitstack.Snapshot, repo r
 			return result, err
 		}
 		isBase := stack.Tip == snapshot.Base
-		outcome, wasCached, err := validateStack(ctx, db, repo, gitDir, dest, baseRef, stack, isBase)
+		outcome, err := validateStack(ctx, db, repo, gitDir, dest, baseRef, stack, isBase)
 		if err != nil {
 			return result, err
 		}
 		result.Outcomes = append(result.Outcomes, outcome)
-		if !outcome.Base && shouldStopOnFailure(wasCached, outcome.State) {
+		if stopOnFailure(opts, outcome.State) {
+			result.stoppedOnFailure = true
 			fillRemainingPending(snapshot, i, &result)
 			break
 		}
@@ -218,9 +243,12 @@ func isFailedState(s State) bool {
 	_, ok := s.(StateFailed)
 	return ok
 }
-func isNotCached(b bool) bool { return !b }
-func shouldStopOnFailure(wasCached bool, state State) bool {
-	return isNotCached(wasCached) && isFailedState(state)
+
+func stopOnFailure(opts ValidateOptions, state State) bool {
+	if opts.Eager {
+		return false
+	}
+	return isFailedState(state)
 }
 
 func fillRemainingPending(snapshot commitstack.Snapshot, index int, result *BranchResult) {
@@ -229,20 +257,20 @@ func fillRemainingPending(snapshot commitstack.Snapshot, index int, result *Bran
 	}
 }
 
-func validateStack(ctx context.Context, db stateDB, repo repoType, gitDir, dest, baseRef string, stack commitstack.Stack, isBase bool) (BranchOutcome, bool, error) {
+func validateStack(ctx context.Context, db stateDB, repo repoType, gitDir, dest, baseRef string, stack commitstack.Stack, isBase bool) (BranchOutcome, error) {
 	validation, err := lookupStackValidation(ctx, validationStore{db: db.DB, hasIdentities: true, hasMessageHash: true}, repo, gitDir, stack, isBase)
 	outcome := validation.outcome
 	if err != nil {
-		return outcome, false, err
+		return outcome, err
 	}
 	if validation.commandKey == "" {
-		return outcome, false, nil
+		return outcome, nil
 	}
 	if outcome.State.Cached() {
-		return outcome, true, nil
+		return outcome, nil
 	}
 	if len(validation.config.Command) == 0 {
-		return outcome, false, nil
+		return outcome, nil
 	}
 
 	// Persist a transient "running" state so tillit shows progress
@@ -252,10 +280,10 @@ func validateStack(ctx context.Context, db stateDB, repo repoType, gitDir, dest,
 	outcome.Evidence = nil
 	started, err := recordBranchOutcome(ctx, db.DB, validation.commandKey, stack, outcome)
 	if err != nil {
-		return outcome, false, fmt.Errorf("record running validation: %w", err)
+		return outcome, fmt.Errorf("record running validation: %w", err)
 	}
 	if !started {
-		return skippedOutcome(stack, isBase), true, nil
+		return skippedOutcome(stack, isBase), nil
 	}
 	live := openLiveLog(gitDir, outcome.Hash)
 	defer live.Remove()
@@ -267,10 +295,9 @@ func validateStack(ctx context.Context, db stateDB, repo repoType, gitDir, dest,
 	live.Close()
 	if ctx.Err() != nil {
 		_ = clearRunningOutcome(context.WithoutCancel(ctx), db.DB, validation.commandKey, outcome.Hash)
-		return outcome, false, ctx.Err()
+		return outcome, ctx.Err()
 	}
-	finished, err := finishBranchValidation(ctx, db, gitDir, dest, validation.commandKey, baseRef, stack, outcome)
-	return finished, false, err
+	return finishBranchValidation(ctx, db, gitDir, dest, validation.commandKey, baseRef, stack, outcome)
 }
 
 func finishBranchValidation(ctx context.Context, db stateDB, gitDir, dest, key, baseRef string, stack commitstack.Stack, outcome BranchOutcome) (BranchOutcome, error) {
