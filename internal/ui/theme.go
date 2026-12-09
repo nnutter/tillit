@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
+
+	"github.com/nnutter/tillit/internal/xdesignet"
 )
 
 // Theme encodes the Tillit design language.
@@ -78,6 +80,9 @@ type Theme struct {
 	DetailTitle   lipgloss.Style
 	DetailContent lipgloss.Style
 	DetailFooter  lipgloss.Style
+
+	// Interactive button styles.
+	Buttons xdesignet.ButtonStyles
 
 	// Semantic symbols.
 	SymPassed            string
@@ -271,6 +276,25 @@ func New(colorEnabled, hasDark bool) Theme {
 	t.DetailFooter = lipgloss.NewStyle().
 		Foreground(cMuted).
 		Italic(true)
+
+	t.Buttons = xdesignet.ButtonStyles{
+		ColorEnabled: true,
+		Focused: lipgloss.NewStyle().
+			Bold(true).
+			Foreground(ld(lipgloss.Color("#FFFFFF"), lipgloss.Color("#0F0F0F"))).
+			Background(cPrimary),
+		Blurred: lipgloss.NewStyle().
+			Foreground(ld(lipgloss.Color("#1F2937"), lipgloss.Color("#E4E4E7"))).
+			Background(ld(lipgloss.Color("#E5E7EB"), lipgloss.Color("#27272A"))),
+		Hovered: lipgloss.NewStyle().
+			Foreground(ld(lipgloss.Color("#111827"), lipgloss.Color("#FAFAFA"))).
+			Background(ld(lipgloss.Color("#D1D5DB"), lipgloss.Color("#3F3F46"))),
+		Inactive: lipgloss.NewStyle().
+			Foreground(ld(lipgloss.Color("#4B5563"), lipgloss.Color("#A1A1AA"))).
+			Background(ld(lipgloss.Color("#F3F4F6"), lipgloss.Color("#18181B"))),
+		Separator: lipgloss.NewStyle().
+			Foreground(cMuted),
+	}
 
 	return t
 }
