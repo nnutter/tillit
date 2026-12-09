@@ -2,6 +2,8 @@ package daemon_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -96,4 +98,95 @@ func TestRunContinuesAfterMissingBoundary(t *testing.T) {
 		data, _ := os.ReadFile(log)
 		return strings.Contains(string(data), "run\n")
 	}, daemonTimeout, 50*time.Millisecond)
+}
+
+func TestRunIdleDoesNotSpawnGitAndWakesOnChanges(t *testing.T) {
+	dir, log := branchRepo(t)
+	realGit, err := exec.LookPath("git")
+	require.NoError(t, err)
+	gitLog := installGitWrapper(t, realGit)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- daemon.Run(ctx, dir) }()
+	t.Cleanup(func() { cancel(); require.NoError(t, <-done) })
+
+	// Wait for initial validation pass to complete.
+	require.Eventually(t, func() bool {
+		data, _ := os.ReadFile(log)
+		return strings.Count(string(data), "run\n") == 1
+	}, daemonTimeout, 50*time.Millisecond)
+	// Allow the daemon's confirmation pass to settle.
+	time.Sleep(450 * time.Millisecond)
+
+	clearLogFile(t, gitLog)
+	time.Sleep(1 * time.Second)
+	require.Empty(t, readLogFile(t, gitLog), "idle daemon must not spawn git subprocesses")
+
+	// Resetting validation writes to state.db and wakes the daemon.
+	tip := runRealGit(t, realGit, dir, "rev-parse", "HEAD")
+	reset, err := validator.ResetValidation(t.Context(), dir, tip)
+	require.NoError(t, err)
+	require.True(t, reset)
+	require.Eventually(t, func() bool {
+		data, _ := os.ReadFile(log)
+		return strings.Count(string(data), "run\n") == 2
+	}, daemonTimeout, 50*time.Millisecond)
+
+	// A new commit wakes the daemon.
+	runRealGit(t, realGit, dir, "commit", "--allow-empty", "-m", "wake on commit")
+	require.Eventually(t, func() bool {
+		data, _ := os.ReadFile(log)
+		return strings.Count(string(data), "run\n") == 3
+	}, daemonTimeout, 50*time.Millisecond)
+
+	// An external config edit wakes the daemon.
+	overrideLog := filepath.Join(t.TempDir(), "override")
+	cfgPath := filepath.Join(dir, ".git", "tillit", "config.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(cfgPath), 0o755))
+	require.NoError(t, os.WriteFile(cfgPath, []byte(`{"validate":{"command":["sh","-c","echo override >> `+overrideLog+`"]}}`), 0o644))
+	require.Eventually(t, func() bool {
+		data, _ := os.ReadFile(overrideLog)
+		return strings.Contains(string(data), "override\n")
+	}, daemonTimeout, 50*time.Millisecond)
+
+	// Once settled again, the daemon stops spawning git.
+	time.Sleep(450 * time.Millisecond)
+	clearLogFile(t, gitLog)
+	time.Sleep(700 * time.Millisecond)
+	require.Empty(t, readLogFile(t, gitLog), "resettled daemon must not spawn git subprocesses")
+}
+
+func installGitWrapper(t *testing.T, realGit string) string {
+	t.Helper()
+	binDir := t.TempDir()
+	logPath := filepath.Join(t.TempDir(), "git.log")
+	wrapper := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$*\" >> %q\nexec %q \"$@\"\n", logPath, realGit)
+	require.NoError(t, os.WriteFile(filepath.Join(binDir, "git"), []byte(wrapper), 0o700))
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return logPath
+}
+
+func runRealGit(t *testing.T, realGit, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), realGit, args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	return strings.TrimSpace(string(out))
+}
+
+func clearLogFile(t *testing.T, path string) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(path, nil, 0o600))
+}
+
+func readLogFile(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	require.NoError(t, err)
+	return strings.TrimSpace(string(data))
 }

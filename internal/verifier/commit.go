@@ -1,24 +1,38 @@
 package verifier
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"fmt"
 	"os/exec"
 	"path"
 	"strings"
+	"sync"
 
 	"github.com/nnutter/commitstack"
 
 	"github.com/nnutter/tillit/internal/repository"
 )
 
-const singleFileChangeRequired = "commit must modify exactly one file"
+const (
+	singleFileChangeRequired = "commit must modify exactly one file"
+	maxDiscoveryCache        = 1024
+)
 
-type treeEntry struct {
-	mode   string
-	object string
+type discoveryKey struct {
+	parent, hash string
 }
+
+type discoveryEntry struct {
+	input  verificationInput
+	reason string
+}
+
+var (
+	discoveryMu    sync.Mutex
+	discoveryCache = make(map[discoveryKey]discoveryEntry)
+)
 
 // VerifyCommit compares the immutable trees of a commit and its only parent.
 // hash must be a full hexadecimal Git object ID. Unsupported commit shapes
@@ -66,19 +80,138 @@ func verifyChange(ctx context.Context, repo, parent, hash string) (Result, error
 }
 
 func discoverVerificationInput(ctx context.Context, repo, parent, hash string) (verificationInput, string, error) {
-	before, err := readTree(ctx, repo, parent)
+	if entry, ok := lookupDiscovery(parent, hash); ok {
+		return entry.input, entry.reason, nil
+	}
+	input, reason, err := discoverUncached(ctx, repo, parent, hash)
 	if err != nil {
 		return verificationInput{}, "", err
 	}
-	after, err := readTree(ctx, repo, hash)
+	storeDiscovery(parent, hash, discoveryEntry{input: input, reason: reason})
+	return input, reason, nil
+}
+
+func lookupDiscovery(parent, hash string) (discoveryEntry, bool) {
+	discoveryMu.Lock()
+	entry, ok := discoveryCache[discoveryKey{parent: parent, hash: hash}]
+	discoveryMu.Unlock()
+	return entry, ok
+}
+
+func storeDiscovery(parent, hash string, entry discoveryEntry) {
+	discoveryMu.Lock()
+	if len(discoveryCache) >= maxDiscoveryCache {
+		clear(discoveryCache)
+	}
+	discoveryCache[discoveryKey{parent: parent, hash: hash}] = entry
+	discoveryMu.Unlock()
+}
+
+func discoverUncached(ctx context.Context, repo, parent, hash string) (verificationInput, string, error) {
+	out, err := gitOutput(ctx, repo, "diff-tree", "-r", "--no-renames", "-z", parent, hash)
 	if err != nil {
 		return verificationInput{}, "", err
 	}
-	changed, reason := eligibleChange(before, after)
+	input, reason, err := parseSingleDiffChange(out)
+	if err != nil {
+		return verificationInput{}, "", err
+	}
 	if reason != "" {
 		return verificationInput{}, reason, nil
 	}
-	return verificationInput{path: changed, beforeBlob: before[changed].object, afterBlob: after[changed].object}, "", nil
+	sibling, err := dirHasGoSibling(ctx, repo, hash, input.path)
+	if err != nil {
+		return verificationInput{}, "", err
+	}
+	if sibling {
+		return verificationInput{}, "Go file has a sibling Go file", nil
+	}
+	return input, "", nil
+}
+
+func parseSingleDiffChange(out []byte) (verificationInput, string, error) {
+	if len(out) == 0 {
+		return verificationInput{}, singleFileChangeRequired, nil
+	}
+	meta, rest, ok := bytes.Cut(out, []byte{0})
+	if !ok {
+		return verificationInput{}, "", fmt.Errorf("invalid git diff-tree entry")
+	}
+	changedPath, trailing, ok := bytes.Cut(rest, []byte{0})
+	if !ok {
+		return verificationInput{}, "", fmt.Errorf("invalid git diff-tree path")
+	}
+	if len(trailing) != 0 {
+		return verificationInput{}, singleFileChangeRequired, nil
+	}
+	header, ok := strings.CutPrefix(string(meta), ":")
+	if !ok {
+		return verificationInput{}, "", fmt.Errorf("invalid git diff-tree header")
+	}
+	fields := strings.Fields(header)
+	if len(fields) != 5 {
+		return verificationInput{}, "", fmt.Errorf("invalid git diff-tree header")
+	}
+	name := string(changedPath)
+	if !regularGoDiff(fields[0], fields[1], fields[4], name) {
+		return verificationInput{}, "change must modify one regular Go file without changing its mode", nil
+	}
+	return verificationInput{path: name, beforeBlob: fields[2], afterBlob: fields[3]}, "", nil
+}
+
+func regularGoDiff(oldMode, newMode, status, name string) bool {
+	if status != "M" {
+		return false
+	}
+	if oldMode != newMode {
+		return false
+	}
+	if oldMode != "100644" {
+		if oldMode != "100755" {
+			return false
+		}
+	}
+	return strings.HasSuffix(name, ".go")
+}
+
+func dirHasGoSibling(ctx context.Context, repo, revision, changed string) (bool, error) {
+	dir := path.Dir(changed)
+	treeSpec := revision
+	if dir != "." {
+		treeSpec = revision + ":" + dir
+	}
+	out, err := gitOutput(ctx, repo, "ls-tree", "-z", treeSpec)
+	if err != nil {
+		return false, err
+	}
+	base := path.Base(changed)
+	for record := range strings.SplitSeq(string(out), "\x00") {
+		if record == "" {
+			continue
+		}
+		meta, name, ok := strings.Cut(record, "\t")
+		fields := strings.Fields(meta)
+		if !ok {
+			return false, fmt.Errorf("invalid git tree entry")
+		}
+		if len(fields) != 3 {
+			return false, fmt.Errorf("invalid git tree entry")
+		}
+		if isSiblingGoEntry(fields[1], name, base) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func isSiblingGoEntry(kind, name, changedBase string) bool {
+	if kind == "tree" {
+		return false
+	}
+	if name == changedBase {
+		return false
+	}
+	return strings.HasSuffix(name, ".go")
 }
 
 func analyzeVerificationInput(ctx context.Context, repo string, input verificationInput) (Result, error) {
@@ -115,92 +248,7 @@ func commitParents(commit []byte) []string {
 	return parents
 }
 
-func eligibleChange(before, after map[string]treeEntry) (string, string) {
-	var changed string
-	count := 0
-	for name, entry := range before {
-		if after[name] != entry {
-			changed = name
-			count++
-		}
-	}
-	for name := range after {
-		if _, ok := before[name]; !ok {
-			changed = name
-			count++
-		}
-	}
-	if count != 1 {
-		return "", singleFileChangeRequired
-	}
-	if !regularGoChange(changed, before, after) {
-		return "", "change must modify one regular Go file without changing its mode"
-	}
-	if hasGoSibling(changed, before) || hasGoSibling(changed, after) {
-		return "", "Go file has a sibling Go file"
-	}
-	return changed, ""
-}
-
-func regularGoChange(name string, before, after map[string]treeEntry) bool {
-	old, oldOK := before[name]
-	current, newOK := after[name]
-	if !oldOK {
-		return false
-	}
-	if !newOK {
-		return false
-	}
-	if old.mode != current.mode {
-		return false
-	}
-	if old.mode != "100644" {
-		if old.mode != "100755" {
-			return false
-		}
-	}
-	return strings.HasSuffix(name, ".go")
-}
-
-func hasGoSibling(changed string, tree map[string]treeEntry) bool {
-	for name := range tree {
-		if name == changed {
-			continue
-		}
-		if path.Dir(name) != path.Dir(changed) {
-			continue
-		}
-		if strings.HasSuffix(name, ".go") {
-			return true
-		}
-	}
-	return false
-}
-
 func bypassedCommit(reason string) Result { return Result{Status: Bypassed, Reason: reason} }
-
-func readTree(ctx context.Context, repo, revision string) (map[string]treeEntry, error) {
-	out, err := gitOutput(ctx, repo, "ls-tree", "-r", "-z", "--full-tree", revision)
-	if err != nil {
-		return nil, err
-	}
-	entries := make(map[string]treeEntry)
-	for record := range strings.SplitSeq(string(out), "\x00") {
-		if record == "" {
-			continue
-		}
-		meta, name, ok := strings.Cut(record, "\t")
-		fields := strings.Fields(meta)
-		if !ok {
-			return nil, fmt.Errorf("invalid git tree entry")
-		}
-		if len(fields) != 3 {
-			return nil, fmt.Errorf("invalid git tree entry")
-		}
-		entries[name] = treeEntry{mode: fields[0], object: fields[2]}
-	}
-	return entries, nil
-}
 
 func gitOutput(ctx context.Context, repo string, args ...string) ([]byte, error) {
 	args = append([]string{"--no-replace-objects", "-C", repo}, args...)

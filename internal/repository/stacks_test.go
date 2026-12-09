@@ -1,8 +1,12 @@
 package repository_test
 
 import (
+	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -73,4 +77,100 @@ func TestSnapshotStacksHandlesMergeBaseCommit(t *testing.T) {
 	assert.Equal(t, mergeBase, snapshot.Stacks[0].Tip)
 	assert.Empty(t, snapshot.Stacks[0].Base)
 	assert.Empty(t, snapshot.Stacks[0].PatchHash)
+}
+
+func TestSnapshotStacksCachesUnchangedBranchAndInvalidates(t *testing.T) {
+	dir := initTestRepo(t)
+	base := runGit(t, dir, "rev-parse", "HEAD")
+	runGit(t, dir, "update-ref", "refs/remotes/origin/main", base)
+	runGit(t, dir, "checkout", "-b", "feature")
+	runGit(t, dir, "config", "branch.feature.remote", ".")
+	runGit(t, dir, "config", "branch.feature.merge", "refs/remotes/origin/main")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("one\n"), 0o644))
+	runGit(t, dir, "add", "a.txt")
+	runGit(t, dir, "commit", "-m", "first")
+
+	first, err := repository.SnapshotStacks(t.Context(), dir)
+	require.NoError(t, err)
+	require.Len(t, first.Stacks, 2)
+
+	logPath := installGitLogWrapper(t)
+	second, err := repository.SnapshotStacks(t.Context(), dir)
+	require.NoError(t, err)
+	assert.Equal(t, first, second)
+	require.NoError(t, repository.CheckSnapshot(t.Context(), first))
+	assert.Empty(t, readGitLog(t, logPath))
+
+	// Mutating the returned snapshot must not corrupt the cached entry.
+	second.Stacks[0].Subject = "mutated"
+	third, err := repository.SnapshotStacks(t.Context(), dir)
+	require.NoError(t, err)
+	assert.Equal(t, first, third)
+	assert.Empty(t, readGitLog(t, logPath))
+
+	// New commit invalidates both SnapshotStacks and CheckSnapshot.
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "b.txt"), []byte("two\n"), 0o644))
+	runGit(t, dir, "add", "b.txt")
+	runGit(t, dir, "commit", "-m", "second")
+	newTip := runGit(t, dir, "rev-parse", "HEAD")
+	require.ErrorContains(t, repository.CheckSnapshot(t.Context(), first), "branch tip changed")
+
+	updated, err := repository.SnapshotStacks(t.Context(), dir)
+	require.NoError(t, err)
+	assert.Equal(t, newTip, updated.Head)
+	require.Len(t, updated.Stacks, 3)
+
+	// Packing refs still hits cache when unchanged and invalidates when updated.
+	runGit(t, dir, "pack-refs", "--all")
+	packed, err := repository.SnapshotStacks(t.Context(), dir)
+	require.NoError(t, err)
+	assert.Equal(t, updated, packed)
+	clearGitLog(t, logPath)
+	packedAgain, err := repository.SnapshotStacks(t.Context(), dir)
+	require.NoError(t, err)
+	assert.Equal(t, packed, packedAgain)
+	assert.Empty(t, readGitLog(t, logPath))
+
+	// Moving the upstream ref invalidates the cache.
+	runGit(t, dir, "update-ref", "refs/remotes/origin/main", first.Head)
+	movedUpstream, err := repository.SnapshotStacks(t.Context(), dir)
+	require.NoError(t, err)
+	assert.Equal(t, first.Head, movedUpstream.Base)
+	require.Len(t, movedUpstream.Stacks, 2)
+
+	// Changing upstream config invalidates the cache.
+	runGit(t, dir, "update-ref", "refs/remotes/origin/other", base)
+	runGit(t, dir, "config", "branch.feature.merge", "refs/remotes/origin/other")
+	changedUpstream, err := repository.SnapshotStacks(t.Context(), dir)
+	require.NoError(t, err)
+	assert.Equal(t, "refs/remotes/origin/other", changedUpstream.Target)
+	assert.Equal(t, base, changedUpstream.Base)
+	require.Len(t, changedUpstream.Stacks, 3)
+}
+
+func installGitLogWrapper(t *testing.T) string {
+	t.Helper()
+	realGit, err := exec.LookPath("git")
+	require.NoError(t, err)
+	binDir := t.TempDir()
+	logPath := filepath.Join(t.TempDir(), "git.log")
+	wrapper := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$*\" >> %q\nexec %q \"$@\"\n", logPath, realGit)
+	require.NoError(t, os.WriteFile(filepath.Join(binDir, "git"), []byte(wrapper), 0o700))
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return logPath
+}
+
+func clearGitLog(t *testing.T, logPath string) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(logPath, nil, 0o600))
+}
+
+func readGitLog(t *testing.T, logPath string) string {
+	t.Helper()
+	data, err := os.ReadFile(logPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	require.NoError(t, err)
+	return strings.TrimSpace(string(data))
 }

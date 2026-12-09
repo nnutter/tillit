@@ -83,21 +83,23 @@ func (c *Controller) TogglePause() bool {
 }
 
 func (c *Controller) poll(ctx context.Context) {
+	var state pollState
 	pollLoop(ctx, c.wake, func() {
-		runWorktreeChecks(ctx, c.repoPath, c.gitDir, c.Paused, c.runValidation)
+		state.runChecks(ctx, c.repoPath, c.gitDir, c.Paused, c.runValidation)
 	})
 }
 
-func (c *Controller) runValidation(ctx context.Context, repoPath string) {
+func (c *Controller) runValidation(ctx context.Context, repoPath string) (validator.BranchResult, error) {
 	valCtx, valCancel := context.WithCancel(ctx)
 	c.mu.Lock()
 	c.valCancel = valCancel
 	c.mu.Unlock()
-	_, _ = validator.ValidateBranch(valCtx, repoPath)
+	res, err := validator.ValidateBranch(valCtx, repoPath)
 	c.mu.Lock()
 	c.valCancel = nil
 	c.mu.Unlock()
 	valCancel()
+	return res, err
 }
 
 // StartInProcess acquires the worktree lock and runs the daemon loop in-process.

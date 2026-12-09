@@ -30,6 +30,20 @@ type BranchResult struct {
 	Outcomes []BranchOutcome
 }
 
+// Settled reports whether every commit stack has a completed verification
+// result with no analysis error to retry.
+func (r BranchResult) Settled() bool {
+	for _, outcome := range r.Outcomes {
+		if outcome.Error != "" {
+			return false
+		}
+		if outcome.Result == nil {
+			return false
+		}
+	}
+	return true
+}
+
 // VerifyBranch analyzes uncached inputs. Recorded transient errors are retried
 // on the next run.
 func VerifyBranch(ctx context.Context, repoPath string) (BranchResult, error) {
@@ -73,11 +87,10 @@ func resetStackVerification(ctx context.Context, repoPath string, stack commitst
 	if stack.PatchHash == "" {
 		return false, nil
 	}
-	repo, gitDir, err := repository.Open(repoPath)
+	gitDir, err := repository.GitDir(repoPath)
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = repo.Close() }()
 	db, ok, err := statedb.OpenExisting(ctx, gitDir, "semantic_verification_by_patch")
 	if err != nil {
 		return false, err
@@ -102,11 +115,10 @@ func branch(ctx context.Context, repoPath string, verify bool) (BranchResult, er
 	if err != nil {
 		return BranchResult{}, err
 	}
-	repo, gitDir, err := repository.Open(repoPath)
+	gitDir, err := repository.GitDir(repoPath)
 	if err != nil {
 		return BranchResult{}, err
 	}
-	_ = repo.Close()
 	return branchSnapshot(ctx, repoPath, gitDir, validation, verify)
 }
 

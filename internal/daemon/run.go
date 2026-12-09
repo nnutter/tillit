@@ -5,12 +5,160 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/nnutter/tillit/internal/config"
 	"github.com/nnutter/tillit/internal/repository"
+	"github.com/nnutter/tillit/internal/statedb"
 	"github.com/nnutter/tillit/internal/validator"
 	"github.com/nnutter/tillit/internal/verifier"
 )
 
-const pollInterval = 200 * time.Millisecond
+const (
+	pollInterval    = 200 * time.Millisecond
+	maxErrorBackoff = 2 * time.Second
+)
+
+type validateFunc func(context.Context, string) (validator.BranchResult, error)
+
+type worktreeStamp struct {
+	git    string
+	db     string
+	config string
+}
+
+type pollState struct {
+	settled      bool
+	targetRef    string
+	settledStamp worktreeStamp
+	errorStamp   worktreeStamp
+	errorBackoff time.Duration
+	nextAttempt  time.Time
+}
+
+func (s *pollState) clearBackoff() {
+	s.errorBackoff = 0
+	s.nextAttempt = time.Time{}
+	s.errorStamp = worktreeStamp{}
+}
+
+func (s *pollState) clearSettled() {
+	s.settled = false
+	s.targetRef = ""
+	s.settledStamp = worktreeStamp{}
+}
+
+func (s *pollState) markSettled(targetRef string, stamp worktreeStamp) {
+	s.clearBackoff()
+	s.settled = true
+	s.targetRef = targetRef
+	s.settledStamp = stamp
+}
+
+func (s *pollState) recordError(gitDir string) {
+	s.clearSettled()
+	if s.errorBackoff <= 0 {
+		s.errorBackoff = pollInterval
+	} else {
+		s.errorBackoff = min(s.errorBackoff*2, maxErrorBackoff)
+	}
+	s.nextAttempt = time.Now().Add(s.errorBackoff)
+	s.errorStamp, _ = readWorktreeStamp(gitDir, "")
+}
+
+func (s *pollState) runChecks(ctx context.Context, repoPath, gitDir string, paused func() bool, validate validateFunc) {
+	if isPaused(paused) {
+		return
+	}
+	if rebaseBlocksChecks(gitDir) {
+		s.clearSettled()
+		s.clearBackoff()
+		return
+	}
+	if s.shouldSkip(gitDir) {
+		return
+	}
+	// Status reports snapshot errors; a missing boundary must not stop polling.
+	lock, err := repository.AcquireWriter(repoPath)
+	if err != nil {
+		return
+	}
+	defer repository.ReleaseWriter(lock)
+	beforeStamp, beforeOK := readWorktreeStamp(gitDir, "")
+	verRes, verErr := verifier.VerifyBranch(ctx, repoPath)
+	if isPaused(paused) {
+		s.clearBackoff()
+		return
+	}
+	if rebaseBlocksChecks(gitDir) {
+		s.clearSettled()
+		s.clearBackoff()
+		return
+	}
+	valRes, valErr := validate(ctx, repoPath)
+	if isPaused(paused) {
+		s.clearBackoff()
+		return
+	}
+	s.updateAfterChecks(gitDir, beforeStamp, beforeOK, verRes, verErr, valRes, valErr)
+}
+
+func (s *pollState) shouldSkip(gitDir string) bool {
+	if s.settled {
+		current, ok := readWorktreeStamp(gitDir, s.targetRef)
+		if ok {
+			if current == s.settledStamp {
+				return true
+			}
+		}
+		s.clearSettled()
+		return false
+	}
+	if s.nextAttempt.IsZero() {
+		return false
+	}
+	current, ok := readWorktreeStamp(gitDir, "")
+	if ok {
+		if current != s.errorStamp {
+			s.clearBackoff()
+			return false
+		}
+	}
+	return time.Now().Before(s.nextAttempt)
+}
+
+func (s *pollState) trySettle(gitDir string, beforeStamp worktreeStamp, beforeOK bool, targetRef string) {
+	if beforeOK {
+		afterLoose, afterLooseOK := readWorktreeStamp(gitDir, "")
+		if afterLooseOK {
+			if afterLoose == beforeStamp {
+				if afterFull, ok := readWorktreeStamp(gitDir, targetRef); ok {
+					s.markSettled(targetRef, afterFull)
+					return
+				}
+			}
+		}
+	}
+	s.clearBackoff()
+}
+
+func (s *pollState) updateAfterChecks(gitDir string, beforeStamp worktreeStamp, beforeOK bool, verRes verifier.BranchResult, verErr error, valRes validator.BranchResult, valErr error) {
+	if verErr != nil {
+		s.recordError(gitDir)
+		return
+	}
+	if valErr != nil {
+		s.recordError(gitDir)
+		return
+	}
+	if isAllSettled(verRes, valRes) {
+		s.trySettle(gitDir, beforeStamp, beforeOK, valRes.Snapshot.Target)
+		return
+	}
+	if hasPendingValidation(valRes) {
+		s.clearBackoff()
+		return
+	}
+	s.recordError(gitDir)
+}
 
 // Run owns the tillit worktree lock and polls queued requests until cancelled.
 // Only one daemon may hold the lock for a worktree at a time.
@@ -30,8 +178,9 @@ func runReady(ctx context.Context, repoPath string, ready func()) error {
 	if ready != nil {
 		ready()
 	}
+	var state pollState
 	pollLoop(ctx, nil, func() {
-		runWorktreeChecks(ctx, repoPath, gitDir, nil, defaultValidate)
+		state.runChecks(ctx, repoPath, gitDir, nil, defaultValidate)
 	})
 	return nil
 }
@@ -58,32 +207,47 @@ func pollLoop(ctx context.Context, wake <-chan struct{}, step func()) {
 	}
 }
 
-func runWorktreeChecks(ctx context.Context, repoPath, gitDir string, paused func() bool, validate func(context.Context, string)) {
-	if paused != nil {
-		if paused() {
-			return
-		}
-	}
-	if rebaseBlocksChecks(gitDir) {
-		return
-	}
-	// Status reports snapshot errors; a missing boundary must not stop polling.
-	lock, err := repository.AcquireWriter(repoPath)
-	if err != nil {
-		return
-	}
-	defer repository.ReleaseWriter(lock)
-	_, _ = verifier.VerifyBranch(ctx, repoPath)
-	if paused != nil {
-		if paused() {
-			return
-		}
-	}
-	if !rebaseBlocksChecks(gitDir) {
-		validate(ctx, repoPath)
-	}
+func defaultValidate(ctx context.Context, repoPath string) (validator.BranchResult, error) {
+	return validator.ValidateBranch(ctx, repoPath)
 }
 
-func defaultValidate(ctx context.Context, repoPath string) {
-	_, _ = validator.ValidateBranch(ctx, repoPath)
+func isPaused(paused func() bool) bool {
+	if paused == nil {
+		return false
+	}
+	return paused()
+}
+
+func isAllSettled(verRes verifier.BranchResult, valRes validator.BranchResult) bool {
+	if !verRes.Settled() {
+		return false
+	}
+	return valRes.Settled()
+}
+
+func hasPendingValidation(res validator.BranchResult) bool {
+	for _, outcome := range res.Outcomes {
+		switch outcome.State.(type) {
+		case validator.StatePending, validator.StateRunning, validator.StateRetry:
+			return true
+		case validator.StatePassed, validator.StateSkipped, validator.StateFailed, validator.StateError:
+		}
+	}
+	return false
+}
+
+func readWorktreeStamp(gitDir, targetRef string) (worktreeStamp, bool) {
+	gitStamp, ok := repository.WorktreeStamp(gitDir, targetRef)
+	if !ok {
+		return worktreeStamp{}, false
+	}
+	dbStamp, ok := statedb.Stamp(gitDir)
+	if !ok {
+		return worktreeStamp{}, false
+	}
+	cfgStamp, ok := config.ExternalStamp(gitDir)
+	if !ok {
+		return worktreeStamp{}, false
+	}
+	return worktreeStamp{git: gitStamp, db: dbStamp, config: cfgStamp}, true
 }

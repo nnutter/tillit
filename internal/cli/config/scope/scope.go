@@ -41,12 +41,7 @@ func WriteOut(cmd *cobra.Command, text string) error {
 }
 
 func currentGitDir() (string, error) {
-	repo, gitDir, err := repository.Open(".")
-	if err != nil {
-		return "", err
-	}
-	_ = repo.Close()
-	return gitDir, nil
+	return repository.GitDir(".")
 }
 
 func of(cmd *cobra.Command, fallback tillitconfig.Scope) (tillitconfig.Scope, error) {

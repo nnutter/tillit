@@ -60,3 +60,43 @@ func writeConfig(t *testing.T, path, body string) {
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
 	require.NoError(t, os.WriteFile(path, []byte(body), 0o644))
 }
+
+func TestStampsDetectLayerChanges(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := t.TempDir()
+	gitDir := filepath.Join(root, ".git")
+	require.NoError(t, os.MkdirAll(gitDir, 0o755))
+
+	ext0, ok := config.ExternalStamp(gitDir)
+	require.True(t, ok)
+	all0, ok := config.Stamp(gitDir)
+	require.True(t, ok)
+
+	// Worktree root .tillit/config.json changes Stamp but not ExternalStamp.
+	writeConfig(t, filepath.Join(root, ".tillit", "config.json"), `{"validate":{"command":["true"]}}`)
+	ext1, ok := config.ExternalStamp(gitDir)
+	require.True(t, ok)
+	all1, ok := config.Stamp(gitDir)
+	require.True(t, ok)
+	require.Equal(t, ext0, ext1)
+	require.NotEqual(t, all0, all1)
+
+	// External config layer changes both ExternalStamp and Stamp.
+	writeConfig(t, filepath.Join(gitDir, "tillit", "config.json"), `{"validate":{"command":["false"]}}`)
+	ext2, ok := config.ExternalStamp(gitDir)
+	require.True(t, ok)
+	all2, ok := config.Stamp(gitDir)
+	require.True(t, ok)
+	require.NotEqual(t, ext1, ext2)
+	require.NotEqual(t, all1, all2)
+
+	// Global config layer changes both ExternalStamp and Stamp.
+	writeConfig(t, filepath.Join(home, ".config", "tillit", "config.json"), `{"validate":{"triggers":["code"]}}`)
+	ext3, ok := config.ExternalStamp(gitDir)
+	require.True(t, ok)
+	all3, ok := config.Stamp(gitDir)
+	require.True(t, ok)
+	require.NotEqual(t, ext2, ext3)
+	require.NotEqual(t, all2, all3)
+}
