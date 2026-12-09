@@ -34,6 +34,8 @@ validation states transition pending → running → passed/failed without resta
 Tillit runs the daemon in-process when attached to a terminal and no daemon
 is already running, so quitting also stops the daemon; use --no-start
 to disable auto-start (--simple and --json imply --no-start).
+By default, validation stops after a failing commit and leaves later commits
+pending; pass --eager to keep validating pending commits after a failure.
 The daemon pauses scheduling during a Git rebase and resumes when it ends.
 The view switches between full and compact as the terminal resizes.
 Press v to switch manually until the terminal crosses the layout width again.
@@ -57,6 +59,7 @@ Press q to quit (or Q to quit and stop an external daemon).
 	cmd.Flags().Bool("json", false, "render status as JSON (implies --no-start)")
 	cmd.Flags().Duration("interval", defaultRefreshInterval, "refresh interval for interactive TUI")
 	cmd.Flags().Bool("no-start", false, "do not start the daemon if it is not already running")
+	cmd.Flags().Bool("eager", false, "keep running validation on pending commits after a failure")
 }
 
 type options struct {
@@ -65,6 +68,7 @@ type options struct {
 	asJSON      bool
 	interval    time.Duration
 	noStart     bool
+	eager       bool
 }
 
 func (o *options) RunE(cmd *cobra.Command, _ []string) error {
@@ -103,9 +107,9 @@ func (o *options) RunE(cmd *cobra.Command, _ []string) error {
 	if shouldUseInteractive(o.interactive, isTTY) {
 		// Interactive path - requires Bubble Tea.
 		theme := ui.Default()
-		resume := buildProgramResume(repo, o.interactive, o.interval, o.noStart)
+		resume := buildProgramResume(repo, o.interactive, o.interval, o.noStart, o.eager)
 		// Allow bubbletea to update theme on BackgroundColorMsg.
-		return runInteractive(cmd, repo, branch, verification, daemonState, triggers, theme, o.interval, o.noStart, resume)
+		return runInteractive(cmd, repo, branch, verification, daemonState, triggers, theme, o.interval, o.noStart, o.eager, resume)
 	}
 
 	// Non-TTY auto plain - but still with improved header/summary (plain theme).
@@ -136,11 +140,16 @@ func (o *options) parse(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
+	eager, err := cmd.Flags().GetBool("eager")
+	if err != nil {
+		return err
+	}
 	o.interactive = interactive
 	o.simple = simple
 	o.asJSON = asJSON
 	o.interval = interval
 	o.noStart = noStart
+	o.eager = eager
 	return o.validate()
 }
 
@@ -173,8 +182,8 @@ func shouldStartInProcess(running, noStart bool) bool {
 	return !noStart
 }
 
-func startInProcessDaemon(cmd *cobra.Command, repo string, state daemon.State) (*daemon.Controller, daemon.State) {
-	ctrl, err := daemon.StartInProcess(cmd.Context(), repo)
+func startInProcessDaemon(cmd *cobra.Command, repo string, state daemon.State, eager bool) (*daemon.Controller, daemon.State) {
+	ctrl, err := daemon.StartInProcessWithOptions(cmd.Context(), repo, daemon.Options{Eager: eager})
 	if err == nil {
 		state.Running = true
 		state.PID = os.Getpid()
@@ -200,10 +209,10 @@ func isTerminal(w io.Writer) bool {
 	return false
 }
 
-func runInteractive(cmd *cobra.Command, repo string, branch validator.BranchResult, verification verifier.BranchResult, daemonState daemon.State, triggers string, theme ui.Theme, interval time.Duration, noStart bool, resume *tea.ProgramResume) error {
+func runInteractive(cmd *cobra.Command, repo string, branch validator.BranchResult, verification verifier.BranchResult, daemonState daemon.State, triggers string, theme ui.Theme, interval time.Duration, noStart, eager bool, resume *tea.ProgramResume) error {
 	var ctrl *daemon.Controller
 	if shouldStartInProcess(daemonState.Running, noStart) {
-		ctrl, daemonState = startInProcessDaemon(cmd, repo, daemonState)
+		ctrl, daemonState = startInProcessDaemon(cmd, repo, daemonState, eager)
 	}
 	if ctrl != nil {
 		prevLogger := slog.Default()

@@ -18,11 +18,13 @@ func New() *cobra.Command {
 		RunE:  opts.RunE,
 	}
 	cmd.Flags().Bool("foreground", false, "Run in the foreground and stream daemon output to stderr")
+	cmd.Flags().Bool("eager", false, "Keep running validation on pending commits after a failure")
 	return cmd
 }
 
 type options struct {
 	foreground bool
+	eager      bool
 }
 
 func (o *options) RunE(cmd *cobra.Command, _ []string) error {
@@ -30,11 +32,17 @@ func (o *options) RunE(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	o.foreground = foreground
-	if o.foreground {
-		return daemon.Foreground(cmd.Context(), ".", cmd.ErrOrStderr(), daemon.Options{})
+	eager, err := cmd.Flags().GetBool("eager")
+	if err != nil {
+		return err
 	}
-	path, err := daemon.Start(cmd.Context(), ".", daemon.Options{})
+	o.foreground = foreground
+	o.eager = eager
+	opts := daemon.Options{Eager: o.eager}
+	if o.foreground {
+		return daemon.Foreground(cmd.Context(), ".", cmd.ErrOrStderr(), opts)
+	}
+	path, err := daemon.Start(cmd.Context(), ".", opts)
 	if err != nil {
 		return err
 	}

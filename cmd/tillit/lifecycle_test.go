@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -296,6 +297,89 @@ func TestStatusInProcessDaemonStopsChildOnSIGTERM(t *testing.T) {
 	running, err = daemon.Running(repo)
 	require.NoError(t, err)
 	require.False(t, running)
+}
+
+func TestStartEagerValidationMode(t *testing.T) {
+	gittest.WithSetenvEnviron(t)
+	bin := filepath.Join(t.TempDir(), "tillit")
+	build := exec.CommandContext(t.Context(), "go", "build", "-buildvcs=false", "-o", bin, ".")
+	buildOut, err := build.CombinedOutput()
+	require.NoError(t, err, "%s", buildOut)
+	env := cleanTestEnv(t.TempDir())
+	repo := newFailingLifecycleRepo(t, env)
+	call := func(args ...string) (string, error) {
+		cmd := exec.CommandContext(t.Context(), bin, args...)
+		cmd.Dir, cmd.Env = repo, env
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	t.Cleanup(func() { _, _ = call("stop", "--kill") })
+
+	out, err := call("start")
+	require.NoError(t, err, "%s", out)
+	waitForCommitStates(t, call, []string{"passed", "failed", "pending"})
+	// Default mode keeps the downstream commit pending across subsequent polls.
+	time.Sleep(500 * time.Millisecond)
+	require.Equal(t, []string{"passed", "failed", "pending"}, readCommitStates(t, call))
+
+	out, err = call("stop")
+	require.NoError(t, err, "%s", out)
+
+	out, err = call("start", "--eager")
+	require.NoError(t, err, "%s", out)
+	waitForCommitStates(t, call, []string{"passed", "failed", "passed"})
+
+	out, err = call("stop")
+	require.NoError(t, err, "%s", out)
+}
+
+func newFailingLifecycleRepo(t *testing.T, env []string) string {
+	t.Helper()
+	repo := newLifecycleRepo(t, env)
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", args...)
+		cmd.Dir, cmd.Env = repo, env
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", out)
+	}
+	script := filepath.Join(t.TempDir(), "check")
+	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\n[ ! -f broken.txt ] || [ -f fixed.txt ]\n"), 0o700))
+	cfgPath := filepath.Join(repo, ".git", "tillit", "config.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(cfgPath), 0o755))
+	require.NoError(t, os.WriteFile(cfgPath, []byte(fmt.Sprintf(`{"validate":{"command":["sh",%q]}}`, script)), 0o644))
+	git("reset", "--hard", "HEAD^")
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "broken.txt"), []byte("broken\n"), 0o644))
+	git("add", "broken.txt")
+	git("commit", "-m", "fail here")
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "fixed.txt"), []byte("ok\n"), 0o644))
+	git("add", "fixed.txt")
+	git("commit", "-m", "downstream")
+	return repo
+}
+
+func waitForCommitStates(t *testing.T, call func(...string) (string, error), want []string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		return slices.Equal(readCommitStates(t, call), want)
+	}, daemonTimeout, 50*time.Millisecond)
+}
+
+func readCommitStates(t *testing.T, call func(...string) (string, error)) []string {
+	t.Helper()
+	out, err := call("--json")
+	require.NoError(t, err, "%s", out)
+	var report struct {
+		Commits []struct {
+			Validation string `json:"validation"`
+		} `json:"commits"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &report))
+	states := make([]string, len(report.Commits))
+	for i, commit := range report.Commits {
+		states[i] = commit.Validation
+	}
+	return states
 }
 
 func cleanTestEnv(home string) []string {

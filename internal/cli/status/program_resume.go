@@ -9,7 +9,7 @@ import (
 
 const defaultRefreshInterval = 250 * time.Millisecond
 
-func buildProgramResume(repo string, interactive bool, interval time.Duration, noStart bool) *tea.ProgramResume {
+func buildProgramResume(repo string, interactive bool, interval time.Duration, noStart, eager bool) *tea.ProgramResume {
 	args := []string{"tillit"}
 	if interactive {
 		args = append(args, "--interactive")
@@ -19,6 +19,9 @@ func buildProgramResume(repo string, interactive bool, interval time.Duration, n
 	}
 	if noStart {
 		args = append(args, "--no-start")
+	}
+	if eager {
+		args = append(args, "--eager")
 	}
 	var dir string
 	if repo != "" {
