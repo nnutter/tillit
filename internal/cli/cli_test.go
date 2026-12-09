@@ -37,7 +37,7 @@ func TestStatusShowsEveryBranchCommit(t *testing.T) {
 	sig := &object.Signature{Name: "Test", Email: "test@example.com", When: time.Now()}
 	first, err := wt.Commit("first failure", &git.CommitOptions{Author: sig, AllowEmptyCommits: true})
 	require.NoError(t, err)
-	_, err = validator.ValidateBranch(t.Context(), dir)
+	_, err = validator.ValidateBranchWithOptions(t.Context(), dir, validator.ValidateOptions{Eager: true})
 	require.NoError(t, err)
 	second, err := wt.Commit("later pending", &git.CommitOptions{Author: sig, AllowEmptyCommits: true})
 	require.NoError(t, err)
@@ -66,7 +66,7 @@ func TestStatusJSON(t *testing.T) {
 	sig := &object.Signature{Name: "Test", Email: "test@example.com", When: time.Now()}
 	first, err := wt.Commit("first failure", &git.CommitOptions{Author: sig, AllowEmptyCommits: true})
 	require.NoError(t, err)
-	_, err = validator.ValidateBranch(t.Context(), dir)
+	_, err = validator.ValidateBranchWithOptions(t.Context(), dir, validator.ValidateOptions{Eager: true})
 	require.NoError(t, err)
 	second, err := wt.Commit("later pending", &git.CommitOptions{Author: sig, AllowEmptyCommits: true})
 	require.NoError(t, err)
@@ -242,7 +242,7 @@ func TestStatusReportsAutomaticBranchVerification(t *testing.T) {
 		t.Run(fmt.Sprint(configured), func(t *testing.T) {
 			dir := initRepo(t, []byte("package p\nfunc f() int { var x = 1; return x }\n"), []byte("package p\nfunc f() int { var y = 1; return y }\n"))
 			if configured {
-				writeConfig(t, dir, []string{"false"}, "")
+				writeConfig(t, dir, []string{"sh", "-c", "! grep -q 'var y' main.go"}, "")
 			}
 			repo, err := git.PlainOpen(dir)
 			require.NoError(t, err)
@@ -283,7 +283,10 @@ func TestStatusReportsAutomaticBranchVerification(t *testing.T) {
 			if configured {
 				require.Eventually(t, func() bool {
 					out = execute(t, dir, "--no-start")
-					return strings.Contains(out, " rename failed")
+					if !strings.Contains(out, " rename failed") {
+						return false
+					}
+					return strings.Contains(out, "Tillit auto-paused (validation failed)")
 				}, 10*time.Second, 100*time.Millisecond, "status: %s", out)
 			} else {
 				require.Contains(t, out, "validate command is not configured")

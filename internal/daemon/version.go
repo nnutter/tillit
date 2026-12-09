@@ -13,12 +13,13 @@ import (
 	"github.com/nnutter/tillit/internal/repository"
 )
 
-// State describes the worktree daemon and whether Git is rebasing the worktree.
+// State describes the worktree daemon and whether scheduling is auto-paused.
 type State struct {
-	Running      bool
-	PID          int
-	NeedsRestart bool
-	Rebasing     bool
+	Running         bool
+	PID             int
+	NeedsRestart    bool
+	Rebasing        bool
+	PausedOnFailure bool
 }
 
 var currentBinaryFingerprint = sync.OnceValue(func() string {
@@ -88,6 +89,27 @@ func removeDaemonVersion(gitDir string) {
 	_ = os.Remove(versionFilePath(gitDir))
 }
 
+func pausedFilePath(gitDir string) string {
+	return filepath.Join(gitDir, "tillit", "daemon.paused")
+}
+
+func writePausedOnFailure(gitDir string) {
+	path := pausedFilePath(gitDir)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return
+	}
+	_ = os.WriteFile(path, []byte("validation failed\n"), 0o600)
+}
+
+func removePausedOnFailure(gitDir string) {
+	_ = os.Remove(pausedFilePath(gitDir))
+}
+
+func daemonPausedOnFailure(gitDir string) bool {
+	_, err := os.Stat(pausedFilePath(gitDir))
+	return err == nil
+}
+
 // Status reports the daemon state and whether a rebase prevents scheduling.
 func Status(repoPath string) (State, error) {
 	gitDir, err := repository.GitDir(repoPath)
@@ -106,6 +128,7 @@ func StatusAt(gitDir string) (State, error) {
 	state := State{Running: running, PID: pid}
 	if running {
 		state.NeedsRestart = daemonVersionOutOfSync(gitDir)
+		state.PausedOnFailure = daemonPausedOnFailure(gitDir)
 	}
 	state.Rebasing, err = rebaseInProgress(gitDir)
 	return state, err

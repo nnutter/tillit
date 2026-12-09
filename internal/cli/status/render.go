@@ -16,8 +16,9 @@ import (
 )
 
 const (
-	autoPaused   = "auto-paused"
-	rebaseReason = "Git rebase in progress"
+	autoPaused    = "auto-paused"
+	rebaseReason  = "Git rebase in progress"
+	failureReason = "validation failed"
 )
 
 // renderStatic writes the non-interactive status view.
@@ -44,14 +45,28 @@ func statusTitle(daemonState daemon.State, paused bool, theme ui.Theme) string {
 	if daemonState.Rebasing {
 		return title + rebasingBadge(daemonState, theme)
 	}
+	if isPausedOnFailure(daemonState) {
+		return title + autoPausedBadge(daemonState, failureReason, theme)
+	}
 	return title + theme.DaemonBadge(daemonState.Running, daemonState.PID, daemonState.NeedsRestart)
+}
+
+func isPausedOnFailure(state daemon.State) bool {
+	if !state.Running {
+		return false
+	}
+	return state.PausedOnFailure
 }
 
 func rebasingBadge(state daemon.State, theme ui.Theme) string {
 	if !state.Running {
 		return theme.DaemonBadge(false, 0, false) + " (" + rebaseReason + ")"
 	}
-	badge := theme.DaemonPausedBadge(autoPaused + " (" + rebaseReason + ")")
+	return autoPausedBadge(state, rebaseReason, theme)
+}
+
+func autoPausedBadge(state daemon.State, reason string, theme ui.Theme) string {
+	badge := theme.DaemonPausedBadge(autoPaused + " (" + reason + ")")
 	if pidBadge := theme.DaemonPIDBadge(state.PID); pidBadge != "" {
 		badge += " " + pidBadge
 	}
@@ -334,6 +349,9 @@ func daemonStatusLabel(state daemon.State) string {
 		return "stopped"
 	}
 	if state.Rebasing {
+		return autoPaused
+	}
+	if state.PausedOnFailure {
 		return autoPaused
 	}
 	return "running"

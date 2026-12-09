@@ -42,8 +42,13 @@ func TestRenderStaticPlainColorAndRebasing(t *testing.T) {
 	require.NoError(t, renderStatic(&rebasing, validator.BranchResult{}, verifier.BranchResult{}, daemon.State{Running: true, PID: 4242, Rebasing: true, NeedsRestart: true}, "", ui.New(false, false)))
 	assert.Contains(t, rebasing.String(), "auto-paused (Git rebase in progress) (pid 4242) (needs restart)")
 
+	var failedPause bytes.Buffer
+	require.NoError(t, renderStatic(&failedPause, branch, verification, daemon.State{Running: true, PID: 4242, PausedOnFailure: true, NeedsRestart: true}, "change, code", ui.New(false, false)))
+	assert.Contains(t, failedPause.String(), "Tillit auto-paused (validation failed) (pid 4242) (needs restart)")
+	assert.Contains(t, failedPause.String(), "Triggers: change, code")
+
 	assert.Equal(t, "Tillit paused (pid 4242)", statusTitle(daemon.State{Running: true, PID: 4242}, true, ui.New(false, false)))
-	assert.Equal(t, "Tillit stopped", statusTitle(daemon.State{PID: 4242}, false, ui.New(false, false)))
+	assert.Equal(t, "Tillit stopped", statusTitle(daemon.State{PID: 4242, PausedOnFailure: true}, false, ui.New(false, false)))
 }
 
 func TestRenderStaticEmptyBranch(t *testing.T) {
@@ -77,6 +82,13 @@ func TestRenderJSONReportsVerificationErrorAndPending(t *testing.T) {
 	require.Len(t, rep.Commits, 1)
 	assert.Equal(t, "error", rep.Commits[0].Verification.Status)
 	assert.Equal(t, "git failed", rep.Commits[0].Verification.Error)
+
+	var failedPauseJSON bytes.Buffer
+	require.NoError(t, renderJSON(&failedPauseJSON, branch, verification, daemon.State{Running: true, PID: 4242, PausedOnFailure: true}))
+	var failedPauseRep statusReport
+	require.NoError(t, json.Unmarshal(failedPauseJSON.Bytes(), &failedPauseRep))
+	assert.Equal(t, "auto-paused", failedPauseRep.Daemon)
+	assert.Equal(t, 4242, failedPauseRep.DaemonPID)
 
 	var stopped bytes.Buffer
 	require.NoError(t, renderJSON(&stopped, branch, verification, daemon.State{PID: 4242}))

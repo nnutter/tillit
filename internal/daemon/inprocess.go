@@ -14,6 +14,7 @@ import (
 // Controller owns an in-process daemon loop for a worktree.
 type Controller struct {
 	repoPath  string
+	eager     bool
 	lock      *os.File
 	gitDir    string
 	log       io.WriteCloser
@@ -94,7 +95,7 @@ func (c *Controller) runValidation(ctx context.Context, repoPath string) (valida
 	c.mu.Lock()
 	c.valCancel = valCancel
 	c.mu.Unlock()
-	res, err := validator.ValidateBranch(valCtx, repoPath)
+	res, err := validator.ValidateBranchWithOptions(valCtx, repoPath, validator.ValidateOptions{Eager: c.eager})
 	c.mu.Lock()
 	c.valCancel = nil
 	c.mu.Unlock()
@@ -105,6 +106,13 @@ func (c *Controller) runValidation(ctx context.Context, repoPath string) (valida
 // StartInProcess acquires the worktree lock and runs the daemon loop in-process.
 // Call Close to stop any running validation and release the worktree lock.
 func StartInProcess(ctx context.Context, repoPath string) (*Controller, error) {
+	return StartInProcessWithOptions(ctx, repoPath, Options{})
+}
+
+// StartInProcessWithOptions acquires the worktree lock and runs the daemon loop
+// in-process with opts. Call Close to stop any running validation and release
+// the worktree lock.
+func StartInProcessWithOptions(ctx context.Context, repoPath string, opts Options) (*Controller, error) {
 	lock, gitDir, err := acquireWorktreeLock(repoPath)
 	if err != nil {
 		return nil, err
@@ -117,6 +125,7 @@ func StartInProcess(ctx context.Context, repoPath string) (*Controller, error) {
 	runCtx, cancel := context.WithCancel(validator.WithOutput(ctx, log))
 	c := &Controller{
 		repoPath: repoPath,
+		eager:    opts.Eager,
 		lock:     lock,
 		gitDir:   gitDir,
 		log:      log,

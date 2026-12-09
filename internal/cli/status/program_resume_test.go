@@ -21,6 +21,7 @@ func TestBuildProgramResume(t *testing.T) {
 		interactive bool
 		interval    time.Duration
 		noStart     bool
+		eager       bool
 		wantArgs    []string
 	}
 
@@ -36,13 +37,14 @@ func TestBuildProgramResume(t *testing.T) {
 			interactive: true,
 			interval:    time.Second,
 			noStart:     true,
-			wantArgs:    []string{"tillit", "--interactive", "--interval", "1s", "--no-start"},
+			eager:       true,
+			wantArgs:    []string{"tillit", "--interactive", "--interval", "1s", "--no-start", "--eager"},
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := buildProgramResume(dir, tc.interactive, tc.interval, tc.noStart)
+			got := buildProgramResume(dir, tc.interactive, tc.interval, tc.noStart, tc.eager)
 			require.NotNil(t, got)
 			assert.Equal(t, tc.wantArgs, got.Args)
 			assert.Equal(t, dir, got.Dir)
@@ -72,7 +74,7 @@ func TestViewProgramResumeClearsOnQuit(t *testing.T) {
 				daemon.State{Running: true},
 				ui.New(false, true),
 			)
-			m.resume = buildProgramResume(dir, false, defaultRefreshInterval, false)
+			m.resume = buildProgramResume(dir, false, defaultRefreshInterval, false, false)
 
 			pr := m.View().ProgramResume
 			require.NotNil(t, pr)

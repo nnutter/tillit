@@ -56,7 +56,8 @@ Both `tillit --json` and `tillit --simple` imply `--no-start` and do not start t
   - `note`: remediation guidance when present (for example, when the upstream base commit failed and cannot be amended).
   - `evidence`: recorded `command`, `output`, `output_truncated`, and `failures` (`kind`, `package`, `test`, `output`, `reproductions`).
 
-Tillit continues validating branch commits after a failing upstream base commit, and stops validating branch commits on the first failing feature commit stack so later stacks can remain `pending` until earlier failures pass.
+By default, Tillit stops validating pending commits on the first failing stack, including a failing upstream base commit, so later stacks remain `pending` until earlier failures pass or are skipped.
+Passing `--eager` to `tillit` or `tillit start` continues validating pending commits after a failure.
 
 ## Decide whether the failure is resolvable
 
