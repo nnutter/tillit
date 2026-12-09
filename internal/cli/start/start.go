@@ -32,9 +32,9 @@ func (o *options) RunE(cmd *cobra.Command, _ []string) error {
 	}
 	o.foreground = foreground
 	if o.foreground {
-		return daemon.Foreground(cmd.Context(), ".", cmd.ErrOrStderr())
+		return daemon.Foreground(cmd.Context(), ".", cmd.ErrOrStderr(), daemon.Options{})
 	}
-	path, err := daemon.Start(cmd.Context(), ".")
+	path, err := daemon.Start(cmd.Context(), ".", daemon.Options{})
 	if err != nil {
 		return err
 	}

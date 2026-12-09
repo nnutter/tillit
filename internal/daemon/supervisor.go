@@ -36,17 +36,17 @@ func (r stopRequest) respond(message string) {
 }
 
 // Supervise owns the worker process and provides responsive stop control.
-func Supervise(ctx context.Context, repoPath string, startup *os.File) error {
+func Supervise(ctx context.Context, repoPath string, startup *os.File, opts Options) error {
 	defer func() { _ = startup.Close() }()
-	return supervise(ctx, repoPath, startup, nil)
+	return supervise(ctx, repoPath, startup, nil, opts)
 }
 
 // Foreground runs the same supervised daemon attached to the caller.
-func Foreground(ctx context.Context, repoPath string, output io.Writer) error {
-	return supervise(ctx, repoPath, io.Discard, output)
+func Foreground(ctx context.Context, repoPath string, output io.Writer, opts Options) error {
+	return supervise(ctx, repoPath, io.Discard, output, opts)
 }
 
-func supervise(ctx context.Context, repoPath string, startup, output io.Writer) (result error) {
+func supervise(ctx context.Context, repoPath string, startup, output io.Writer, opts Options) (result error) {
 	sent := false
 	defer func() {
 		if !sent {
@@ -88,7 +88,7 @@ func supervise(ctx context.Context, repoPath string, startup, output io.Writer) 
 	if output != nil {
 		logs = io.MultiWriter(log, output)
 	}
-	return superviseWorker(ctx, root, startup, listener, logs, &sent, cleanup)
+	return superviseWorker(ctx, root, startup, listener, logs, &sent, cleanup, opts)
 }
 
 func lockSupervisor(gitDir string) (*os.File, error) {
@@ -124,7 +124,7 @@ func listenControl(socket string) (net.Listener, error) {
 	return listener, nil
 }
 
-func superviseWorker(ctx context.Context, root string, startup io.Writer, listener net.Listener, log io.Writer, sent *bool, cleanup func()) error {
+func superviseWorker(ctx context.Context, root string, startup io.Writer, listener net.Listener, log io.Writer, sent *bool, cleanup func(), opts Options) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -149,7 +149,7 @@ func superviseWorker(ctx context.Context, root string, startup io.Writer, listen
 		return err
 	}
 	defer func() { _ = outputRead.Close(); _ = outputWrite.Close() }()
-	cmd := exec.Command(exe, "__tillit_worker", root)
+	cmd := exec.Command(exe, workerArgs(root, opts)...)
 	cmd.Stdin = zeroReader()
 	cmd.Stdout, cmd.Stderr = outputWrite, outputWrite
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -180,6 +180,13 @@ func superviseWorker(ctx context.Context, root string, startup io.Writer, listen
 	}
 	defer session.finish()
 	return session.run()
+}
+
+func workerArgs(root string, opts Options) []string {
+	if opts.Eager {
+		return []string{"__tillit_worker", "--eager", root}
+	}
+	return []string{"__tillit_worker", root}
 }
 
 type supervisorSession struct {

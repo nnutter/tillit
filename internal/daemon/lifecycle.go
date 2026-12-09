@@ -63,7 +63,7 @@ func daemonSocketPath(gitDir string) string {
 }
 
 // Start launches a detached, supervised daemon and waits for readiness.
-func Start(ctx context.Context, repoPath string) (string, error) {
+func Start(ctx context.Context, repoPath string, opts Options) (string, error) {
 	root, gitDir, _, err := lifecyclePaths(repoPath)
 	if err != nil {
 		return "", err
@@ -77,7 +77,7 @@ func Start(ctx context.Context, repoPath string) (string, error) {
 		return "", err
 	}
 	defer func() { _ = read.Close() }()
-	cmd := exec.Command(exe, "__tillit_supervisor", root)
+	cmd := exec.Command(exe, supervisorArgs(root, opts)...)
 	cmd.Stdin = zeroReader()
 	cmd.Stdout, cmd.Stderr = zeroReader(), zeroReader()
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -98,6 +98,13 @@ func Start(ctx context.Context, repoPath string) (string, error) {
 		return "", err
 	}
 	return filepath.Join(gitDir, "tillit", "daemon.log"), nil
+}
+
+func supervisorArgs(root string, opts Options) []string {
+	if opts.Eager {
+		return []string{"__tillit_supervisor", "--eager", root}
+	}
+	return []string{"__tillit_supervisor", root}
 }
 
 func waitForReady(ctx context.Context, result <-chan string, cmd *exec.Cmd, waited <-chan error) error {

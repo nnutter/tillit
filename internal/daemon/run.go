@@ -198,13 +198,25 @@ func (s *pollState) updateAfterChecks(gitDir string, beforeStamp worktreeStamp, 
 	s.recordError(gitDir)
 }
 
+// Options configures daemon validation behavior.
+type Options struct {
+	// Eager continues validating pending commits after a failure occurs.
+	Eager bool
+}
+
 // Run owns the tillit worktree lock and polls queued requests until cancelled.
 // Only one daemon may hold the lock for a worktree at a time.
 func Run(ctx context.Context, repoPath string) error {
-	return runReady(ctx, repoPath, nil)
+	return RunWithOptions(ctx, repoPath, Options{})
 }
 
-func runReady(ctx context.Context, repoPath string, ready func()) error {
+// RunWithOptions owns the tillit worktree lock and polls queued requests until
+// cancelled using opts.
+func RunWithOptions(ctx context.Context, repoPath string, opts Options) error {
+	return runReady(ctx, repoPath, opts, nil)
+}
+
+func runReady(ctx context.Context, repoPath string, opts Options, ready func()) error {
 	lock, gitDir, err := acquireWorktreeLock(repoPath)
 	if err != nil {
 		return err
@@ -217,8 +229,11 @@ func runReady(ctx context.Context, repoPath string, ready func()) error {
 		ready()
 	}
 	var state pollState
+	validate := func(ctx context.Context, path string) (validator.BranchResult, error) {
+		return validator.ValidateBranchWithOptions(ctx, path, validator.ValidateOptions{Eager: opts.Eager})
+	}
 	pollLoop(ctx, nil, func() {
-		state.runChecks(ctx, repoPath, gitDir, nil, defaultValidate)
+		state.runChecks(ctx, repoPath, gitDir, nil, validate)
 	})
 	return nil
 }
@@ -243,10 +258,6 @@ func pollLoop(ctx context.Context, wake <-chan struct{}, step func()) {
 		case <-timer.C:
 		}
 	}
-}
-
-func defaultValidate(ctx context.Context, repoPath string) (validator.BranchResult, error) {
-	return validator.ValidateBranch(ctx, repoPath)
 }
 
 func isPaused(paused func() bool) bool {
