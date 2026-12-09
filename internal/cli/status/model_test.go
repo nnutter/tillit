@@ -1093,6 +1093,9 @@ func setupPassedFixupRepo(t *testing.T) (string, validator.BranchResult) {
 
 func TestSquashKeyRunsInteractiveAutosquashRebase(t *testing.T) {
 	dir, branch := setupPassedFixupRepo(t)
+	t.Setenv("GIT_SEQUENCE_EDITOR", "")
+	require.NoError(t, os.Unsetenv("GIT_SEQUENCE_EDITOR"))
+	t.Setenv("GIT_EDITOR", "false")
 	m := NewModelWithRepo(branch, verifier.BranchResult{Snapshot: branch.Snapshot}, daemon.State{Running: true}, ui.New(false, true), dir, time.Hour)
 
 	out := new(syncBuffer)

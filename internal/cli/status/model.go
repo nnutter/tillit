@@ -3,6 +3,7 @@ package status
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -1423,6 +1424,7 @@ func squashFixups(m *model) (tea.Model, tea.Cmd) {
 	repo := m.repo
 	cmd := exec.Command("git", "rebase", "--interactive", "--fork-point", "--autostash", "--autosquash")
 	cmd.Dir = repo
+	cmd.Env = append(os.Environ(), "GIT_EDITOR=/usr/bin/true")
 	return *m, tea.ExecProcess(cmd, func(err error) tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
