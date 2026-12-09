@@ -11,6 +11,7 @@ import (
 	"github.com/nnutter/tillit/internal/feedback"
 	"github.com/nnutter/tillit/internal/ui"
 	"github.com/nnutter/tillit/internal/validator"
+	"github.com/nnutter/tillit/internal/xdesignet"
 )
 
 func detailViewportKeyMap() viewport.KeyMap {
@@ -108,12 +109,45 @@ func shouldOverlay(width, height int) bool {
 	return isPositive(width) && isPositive(height)
 }
 
-func detailFooter(colorEnabled bool) string {
-	sep := "  "
-	footer := "gg top  G/end bottom  ^b/^f page  up/down scroll  esc to close"
-	if colorEnabled {
-		sep = "  •  "
-		footer = "gg top  •  G/end bottom  •  ^b/^f page  •  ↑/↓ scroll  •  esc to close"
+func detailButtonItems() []xdesignet.ButtonItem {
+	return []xdesignet.ButtonItem{
+		xdesignet.Button(btnRetry, "Retry"),
+		xdesignet.Button(btnSkip, "Skip"),
+		xdesignet.ButtonSeparator(),
+		xdesignet.Button(btnClose, "Close"),
 	}
-	return "r retry" + sep + "s skip" + sep + footer
+}
+
+type overlayHelpKeyMap struct {
+	columns [][]key.Binding
+}
+
+func (k overlayHelpKeyMap) FullHelp() [][]key.Binding {
+	return k.columns
+}
+
+func (k overlayHelpKeyMap) ShortHelp() []key.Binding {
+	return nil
+}
+
+func detailHelpKeyMap() overlayHelpKeyMap {
+	return overlayHelpKeyMap{
+		columns: [][]key.Binding{
+			{
+				key.NewBinding(key.WithKeys("up", "k"), key.WithHelp("↑/k", "scroll up")),
+				key.NewBinding(key.WithKeys("down", "j"), key.WithHelp("↓/j", "scroll down")),
+				key.NewBinding(key.WithKeys("ctrl+b", "b", "pgup"), key.WithHelp("^b/b/pgup", "page up")),
+				key.NewBinding(key.WithKeys("ctrl+f", "f", "pgdown"), key.WithHelp("^f/f/pgdn", "page down")),
+				key.NewBinding(key.WithKeys("g"), key.WithHelp("gg", "top")),
+				key.NewBinding(key.WithKeys("G", "end"), key.WithHelp("G/end", "bottom")),
+				key.NewBinding(key.WithKeys("tab", "shift+tab"), key.WithHelp("tab/shift+tab", "buttons")),
+			},
+			{
+				key.NewBinding(key.WithKeys("r"), key.WithHelp("r", "retry")),
+				key.NewBinding(key.WithKeys("s"), key.WithHelp("s", "skip")),
+				key.NewBinding(key.WithKeys("?"), key.WithHelp("?", "toggle help")),
+				key.NewBinding(key.WithKeys("esc", "q"), key.WithHelp("esc/q", "close")),
+			},
+		},
+	}
 }

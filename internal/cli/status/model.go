@@ -197,6 +197,8 @@ type model struct {
 	detailHash     string
 	detailOutcome  validator.BranchOutcome
 	detailViewport viewport.Model
+	detailButtons  xdesignet.ButtonBar
+	detailShowHelp bool
 	detailLoading  bool
 	detailLive     bool
 	detailFollow   bool
@@ -208,6 +210,8 @@ type model struct {
 	showProcesses   bool
 	processPID      int
 	processViewport viewport.Model
+	processButtons  xdesignet.ButtonBar
+	processShowHelp bool
 	processLoading  bool
 	processGen      uint64
 }
@@ -266,11 +270,7 @@ func (m model) View() tea.View {
 
 	// Overlay the feedback or process tree pop-over when active.
 	if overlay := m.renderOverlay(); overlay != "" {
-		width := m.width
-		if m.compact {
-			width = m.tableWidth()
-		}
-		content = overlayWith(content, overlay, width, m.height)
+		content = overlayWith(content, overlay, m.overlayContainerWidth(), m.height)
 	}
 
 	v := tea.NewView(content)
@@ -295,7 +295,32 @@ func (m model) detailWidth() int {
 	if m.compact {
 		return max(1, m.tableWidth()-m.theme.DetailBorder.GetHorizontalFrameSize())
 	}
+	if m.width <= 0 {
+		return 70
+	}
 	return max(40, m.width-10)
+}
+
+func (m model) overlayContainerWidth() int {
+	if m.compact {
+		return m.tableWidth()
+	}
+	return m.width
+}
+
+func (m model) overlayViewportHeight(footerHeight int) int {
+	if m.height <= 0 {
+		return max(4, 16-max(0, footerHeight-1))
+	}
+	var frame int
+	if m.theme.ColorEnabled {
+		frame = m.theme.DetailBorder.GetVerticalFrameSize()
+	}
+	const (
+		titleLines = 1
+		margin     = 2
+	)
+	return max(3, m.height-frame-margin-titleLines-footerHeight)
 }
 
 func (m *model) rebuildTableLocked() {
@@ -327,7 +352,11 @@ func (m model) refreshCmd() tea.Cmd {
 }
 
 func (m model) renderDetail() string {
-	// Title for the pop-over.
+	body, _ := m.renderDetailBox()
+	return body
+}
+
+func (m model) renderDetailBox() (string, int) {
 	outcome := m.detailOutcome
 	// Fall back to the branch outcome if feedback not yet loaded.
 	if outcome.Hash == "" && isDetailHashNonEmpty(&m) {
@@ -345,27 +374,8 @@ func (m model) renderDetail() string {
 		title += "  (loading…)"
 	}
 
-	// Build the pop-over body with a scrollable viewport.
-	titleStyle := m.theme.DetailTitle
-	footerStyle := m.theme.DetailFooter
-	footer := detailFooter(m.theme.ColorEnabled)
-	if m.compact {
-		titleStyle = titleStyle.MaxWidth(m.detailWidth())
-		footerStyle = footerStyle.MaxWidth(m.detailWidth())
-		footer = "r retry  s skip  esc close"
-	}
-	inner := strings.Builder{}
-	inner.WriteString(titleStyle.Render(title))
-	inner.WriteString("\n")
-	inner.WriteString(m.detailViewport.View())
-	inner.WriteString("\n")
-	inner.WriteString(footerStyle.Render(footer))
-
-	body := inner.String()
-	if m.theme.ColorEnabled {
-		body = m.theme.DetailBorder.Render(body)
-	}
-	return body
+	footer := renderOverlayFooter(m.detailButtons, m.help, detailHelpKeyMap(), m.detailShowHelp, m.compact, m.detailWidth())
+	return renderOverlayBox(title, m.detailViewport.View(), footer, m.theme, m.detailWidth(), m.compact)
 }
 
 func (m model) renderHelp() string {
@@ -389,7 +399,7 @@ func (m model) renderOverlay() string {
 	return ""
 }
 
-func (m model) renderProcesses() string {
+func (m model) renderProcessBox() (string, int) {
 	title := fmt.Sprintf("Processes — pid %d", m.processPID)
 	if m.processPID <= 0 {
 		title = "Processes"
@@ -397,26 +407,30 @@ func (m model) renderProcesses() string {
 		title += "  (loading…)"
 	}
 
-	titleStyle := m.theme.DetailTitle
-	footerStyle := m.theme.DetailFooter
-	footer := processTreeFooter(m.theme.ColorEnabled)
-	if m.compact {
-		titleStyle = titleStyle.MaxWidth(m.detailWidth())
-		footerStyle = footerStyle.MaxWidth(m.detailWidth())
-		footer = "r refresh  esc close"
-	}
-	var inner strings.Builder
-	inner.WriteString(titleStyle.Render(title))
-	inner.WriteString("\n")
-	inner.WriteString(m.processViewport.View())
-	inner.WriteString("\n")
-	inner.WriteString(footerStyle.Render(footer))
+	footer := renderOverlayFooter(m.processButtons, m.help, processHelpKeyMap(), m.processShowHelp, m.compact, m.detailWidth())
+	return renderOverlayBox(title, m.processViewport.View(), footer, m.theme, m.detailWidth(), m.compact)
+}
 
-	body := inner.String()
-	if m.theme.ColorEnabled {
-		body = m.theme.DetailBorder.Render(body)
-	}
+func (m model) renderProcesses() string {
+	body, _ := m.renderProcessBox()
 	return body
+}
+
+func (m *model) resizeDetailViewport() {
+	w := m.detailWidth()
+	footer := renderOverlayFooter(m.detailButtons, m.help, detailHelpKeyMap(), m.detailShowHelp, m.compact, w)
+	m.detailViewport.SetWidth(w)
+	m.detailViewport.SetHeight(m.overlayViewportHeight(lipgloss.Height(footer)))
+	if isFollowingLiveDetail(m) {
+		m.detailViewport.GotoBottom()
+	}
+}
+
+func (m *model) resizeProcessViewport() {
+	w := m.detailWidth()
+	footer := renderOverlayFooter(m.processButtons, m.help, processHelpKeyMap(), m.processShowHelp, m.compact, w)
+	m.processViewport.SetWidth(w)
+	m.processViewport.SetHeight(m.overlayViewportHeight(lipgloss.Height(footer)))
 }
 
 func (m *model) resizeStatusTable() {
@@ -613,14 +627,16 @@ func NewModelWithRepo(branch validator.BranchResult, verification verifier.Branc
 		interval = defaultRefreshInterval
 	}
 	m := model{
-		theme:        theme,
-		branch:       branch,
-		verification: verification,
-		daemon:       daemonState,
-		repo:         repo,
-		interval:     interval,
-		keys:         defaultKeyMap(),
-		mainButtons:  xdesignet.NewButtonBar(theme.Buttons),
+		theme:          theme,
+		branch:         branch,
+		verification:   verification,
+		daemon:         daemonState,
+		repo:           repo,
+		interval:       interval,
+		keys:           defaultKeyMap(),
+		mainButtons:    xdesignet.NewButtonBar(theme.Buttons),
+		detailButtons:  xdesignet.NewButtonBar(theme.Buttons, detailButtonItems()...),
+		processButtons: xdesignet.NewButtonBar(theme.Buttons, processButtonItems()...),
 	}
 	m.syncProcessKey()
 	m.syncSquashKey()
@@ -988,20 +1004,9 @@ func updateWindowSizeMsg(m *model, msg tea.WindowSizeMsg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 	}
 	m.height = msg.Height
-	h := max(8, msg.Height-12)
 	m.resizeStatusTable()
-	vw := max(40, m.tableWidth()-10)
-	if m.compact {
-		vw = m.detailWidth()
-	}
-	vh := max(8, h-8)
-	m.detailViewport.SetWidth(vw)
-	m.detailViewport.SetHeight(vh)
-	m.processViewport.SetWidth(vw)
-	m.processViewport.SetHeight(vh)
-	if isFollowingLiveDetail(m) {
-		m.detailViewport.GotoBottom()
-	}
+	m.resizeDetailViewport()
+	m.resizeProcessViewport()
 	var cmd tea.Cmd
 	m.table, cmd = m.table.Update(msg)
 	return *m, cmd
@@ -1017,6 +1022,8 @@ func prefersCompact(width int) bool {
 func updateBackgroundMsg(m *model, msg tea.BackgroundColorMsg) (tea.Model, tea.Cmd) {
 	m.theme = ui.New(m.theme.ColorEnabled, msg.IsDark())
 	m.mainButtons.SetStyles(m.theme.Buttons)
+	m.detailButtons.SetStyles(m.theme.Buttons)
+	m.processButtons.SetStyles(m.theme.Buttons)
 	m.table.SetStyles(tableStyles(m.theme, m.compact))
 	if m.compact {
 		m.rebuildTableLocked()
@@ -1065,6 +1072,8 @@ func updateInputMsg(m *model, msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.hashesHeld = false
 		m.syncShowHashes()
 		m.mainButtons.SetHoveredID("")
+		m.detailButtons.SetHoveredID("")
+		m.processButtons.SetHoveredID("")
 	case tea.KeyboardEnhancementsMsg:
 		m.keyReleases = msg.SupportsEventTypes() && msg.SupportsAllKeysAsEscapeCodes()
 		label := "h"
@@ -1166,16 +1175,18 @@ func updateDaemonKey(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
 }
 
 func updateDetailKey(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if next, cmd, ok := updateDetailFocusKey(m, msg); ok {
+		return next, cmd
+	}
 	switch {
-	case key.Matches(msg, m.keys.ForceQuit):
-		m.quitting = true
-		return *m, tea.Quit
 	case key.Matches(msg, m.keys.Quit):
 		closeDetail(m)
 		return *m, nil
 	case key.Matches(msg, m.keys.Detail):
 		closeDetail(m)
 		return *m, nil
+	case key.Matches(msg, m.keys.Help):
+		return toggleDetailHelp(m)
 	case key.Matches(msg, m.keys.Retry):
 		return retryDetail(m)
 	case key.Matches(msg, m.keys.Skip):
@@ -1240,6 +1251,9 @@ func stopValidation(m *model) (tea.Model, tea.Cmd) {
 func closeDetail(m *model) {
 	m.showDetail = false
 	m.detailHash = ""
+	m.detailShowHelp = false
+	m.detailButtons.Blur()
+	m.detailButtons.SetHoveredID("")
 	m.detailLive = false
 	m.detailFollow = false
 	m.detailLiveLog = validator.LiveLog{}
@@ -1273,12 +1287,12 @@ func openDetail(m *model) (tea.Model, tea.Cmd) {
 	m.showDetail = true
 	m.detailHash = outcome.Hash
 	m.detailOutcome = outcome
+	m.detailShowHelp = false
+	m.detailButtons.Blur()
+	m.detailButtons.SetHoveredID("")
 	m.detailGen++
 	m.pendingG = false
-	if m.width > 0 {
-		m.detailViewport.SetWidth(m.detailWidth())
-		m.detailViewport.SetHeight(max(8, m.height-8))
-	}
+	m.resizeDetailViewport()
 	if isRunningOutcome(outcome) {
 		m.detailLive = true
 		m.detailFollow = true

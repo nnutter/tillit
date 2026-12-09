@@ -9,6 +9,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -68,7 +69,10 @@ func TestProcessTreeKeymapAndOverlay(t *testing.T) {
 	assert.Contains(t, view, "Processes — pid 4242")
 	assert.NotContains(t, view, "(loading…)")
 	assert.Contains(t, view, "tillit(4242)───go(9999)")
-	assert.Contains(t, view, "r refresh")
+	assert.Contains(t, view, "[Refresh]")
+	assert.Contains(t, view, "[Close]")
+	assert.NotContains(t, view, "[?]")
+	assert.NotContains(t, view, "r refresh")
 
 	// Manual refresh with r increments generation and returns a fetch command.
 	prevGen := m.processGen
@@ -88,4 +92,53 @@ func TestProcessTreeKeymapAndOverlay(t *testing.T) {
 	closed, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	assert.False(t, closed.(model).showProcesses)
 	assert.Nil(t, cmd)
+}
+
+func TestProcessTreeButtonsTabClickAndHelpToggle(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		colorEnabled bool
+		width        int
+		height       int
+	}{
+		{name: "full color", colorEnabled: true, width: 100, height: 26},
+		{name: "full plain", colorEnabled: false, width: 100, height: 26},
+		{name: "compact color", colorEnabled: true, width: 42, height: 34},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			branch, verification := sampleStatusData()
+			m := NewModelWithRepo(branch, verification, daemon.State{Running: true, PID: 4242}, ui.New(tc.colorEnabled, true), "/tmp/repo", time.Hour)
+			sized, _ := m.Update(tea.WindowSizeMsg{Width: tc.width, Height: tc.height})
+			m = sized.(model)
+
+			opened, _ := m.Update(tea.KeyPressMsg{Code: 'P', Text: "P"})
+			m = opened.(model)
+			require.True(t, m.showProcesses)
+			assert.NotContains(t, stripANSI(m.View().Content), "scroll up")
+
+			// Tab to Refresh and activate with Enter.
+			next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+			m = next.(model)
+			assert.Equal(t, btnRefresh, m.processButtons.FocusedID())
+			prevGen := m.processGen
+			next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+			m = next.(model)
+			assert.Equal(t, prevGen+1, m.processGen)
+			assert.NotNil(t, cmd)
+
+			// Press '?' to reveal process tree key maps.
+			next, _ = m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
+			m = next.(model)
+			expanded := stripANSI(m.View().Content)
+			assert.Contains(t, expanded, "scroll up")
+			assert.Contains(t, expanded, "tab/shift+tab")
+			assert.LessOrEqual(t, lipgloss.Height(expanded), tc.height)
+
+			// Click 'Close' at rendered coordinates to dismiss the pop-over.
+			x, y := findLastRenderedCoords(t, m.View().Content, "Close")
+			next, _ = m.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
+			m = next.(model)
+			assert.False(t, m.showProcesses)
+		})
+	}
 }

@@ -208,7 +208,8 @@ func TestSwitchStatusViewPreservesSelectionAndRefreshes(t *testing.T) {
 	view, _ = view.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	detail := stripANSI(view.View().Content)
 	assert.Contains(t, detail, "Feedback")
-	assert.Contains(t, detail, "esc close")
+	assert.Contains(t, detail, "Close")
+	assert.NotContains(t, detail, "esc close")
 	assert.LessOrEqual(t, lipgloss.Width(detail), 42)
 	view, _ = view.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 
@@ -636,7 +637,8 @@ func TestRetryKeyWorksFromDetailPopover(t *testing.T) {
 	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = next.(model)
 	require.True(t, m.showDetail)
-	assert.Contains(t, stripANSI(m.View().Content), "r retry")
+	assert.Contains(t, stripANSI(m.View().Content), "Retry")
+	assert.NotContains(t, stripANSI(m.View().Content), "r retry")
 
 	// Press r inside the pop-over.
 	next, cmd := m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
@@ -1351,4 +1353,110 @@ func TestHashPushToTalkAndButtonToggleCoexist(t *testing.T) {
 	next, _ = m.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
 	m = next.(model)
 	assert.False(t, m.showHashes)
+}
+
+func TestDetailButtonsTabNavigationAndHelpBehindQuestionMark(t *testing.T) {
+	branch, verification := sampleStatusData()
+	m := NewModelWithRepo(branch, verification, daemon.State{Running: true}, ui.New(false, true), "/tmp/repo", defaultRefreshInterval)
+	sized, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 26})
+	m = sized.(model)
+
+	opened, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = opened.(model)
+	require.True(t, m.showDetail)
+
+	initial := stripANSI(m.View().Content)
+	assert.Contains(t, initial, "[Retry] [Skip] | [Close]")
+	assert.NotContains(t, initial, "[?]")
+	assert.NotContains(t, initial, "gg")
+	assert.NotContains(t, initial, "scroll up")
+
+	// Tab into buttons and move across the separator to Close.
+	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	m = next.(model)
+	assert.Contains(t, m.View().Content, ">[Retry]<")
+
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyRight})
+	next, _ = next.Update(tea.KeyPressMsg{Code: tea.KeyRight})
+	m = next.(model)
+	assert.Contains(t, m.View().Content, ">[Close]<")
+
+	// '?' key toggles key maps while keeping the overlay within terminal height.
+	next, _ = m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
+	m = next.(model)
+	expanded := stripANSI(m.View().Content)
+	assert.Contains(t, expanded, "scroll up")
+	assert.Contains(t, expanded, "tab/shift+tab")
+	assert.LessOrEqual(t, lipgloss.Height(expanded), 26)
+
+	// Esc blurs buttons back to the viewport without closing the pop-over.
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = next.(model)
+	assert.True(t, m.showDetail)
+	assert.NotContains(t, m.View().Content, ">[")
+
+	// Shift+Tab focuses Close; Enter activates it and closes the pop-over.
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
+	m = next.(model)
+	assert.Contains(t, m.View().Content, ">[Close]<")
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(model)
+	assert.False(t, m.showDetail)
+}
+
+func TestDetailButtonsClickAndTapInFullAndCompactLayouts(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		colorEnabled bool
+		width        int
+		height       int
+	}{
+		{name: "full color", colorEnabled: true, width: 100, height: 26},
+		{name: "full plain", colorEnabled: false, width: 100, height: 26},
+		{name: "compact color", colorEnabled: true, width: 42, height: 34},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, branch := setupFailedRepo(t)
+			verification := verifier.BranchResult{Snapshot: branch.Snapshot}
+			m := NewModelWithRepo(branch, verification, daemon.State{Running: true}, ui.New(tc.colorEnabled, true), dir, defaultRefreshInterval)
+			sized, _ := m.Update(tea.WindowSizeMsg{Width: tc.width, Height: tc.height})
+			m = sized.(model)
+
+			// Select the failed commit (cursor 2) and open detail.
+			next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+			next, _ = next.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+			next, _ = next.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+			m = next.(model)
+			require.True(t, m.showDetail)
+
+			// Press '?' to reveal key map info while keeping button hit coords accurate.
+			next, _ = m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
+			m = next.(model)
+			expanded := stripANSI(m.View().Content)
+			assert.Contains(t, expanded, "scroll up")
+			assert.LessOrEqual(t, lipgloss.Height(expanded), tc.height)
+
+			// Hover and click 'Close' at its rendered screen coordinates.
+			x, y := findLastRenderedCoords(t, m.View().Content, "Close")
+			next, _ = m.Update(tea.MouseMotionMsg{X: x, Y: y})
+			m = next.(model)
+			assert.Equal(t, btnClose, m.detailButtons.HoveredID())
+
+			next, _ = m.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
+			m = next.(model)
+			assert.False(t, m.showDetail)
+
+			// Reopen detail and click 'Retry' to reset validation.
+			next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+			m = next.(model)
+			require.True(t, m.showDetail)
+			x, y = findLastRenderedCoords(t, m.View().Content, "Retry")
+			next, cmd := m.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
+			require.NotNil(t, cmd)
+			next, _ = next.Update(cmd())
+			m = next.(model)
+			assert.False(t, m.showDetail)
+			assert.Equal(t, validator.StatePending{}, m.branch.Outcomes[2].State)
+		})
+	}
 }

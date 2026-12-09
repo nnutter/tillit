@@ -12,6 +12,8 @@ import (
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
+
+	"github.com/nnutter/tillit/internal/xdesignet"
 )
 
 const (
@@ -79,14 +81,41 @@ func formatProcessTree(pid int, output string, err error) string {
 	return output
 }
 
-func processTreeFooter(colorEnabled bool) string {
-	sep := "  "
-	footer := "gg top  G/end bottom  ^b/^f page  up/down scroll  esc to close"
-	if colorEnabled {
-		sep = "  •  "
-		footer = "gg top  •  G/end bottom  •  ^b/^f page  •  ↑/↓ scroll  •  esc to close"
+func processButtonItems() []xdesignet.ButtonItem {
+	return []xdesignet.ButtonItem{
+		xdesignet.Button(btnRefresh, "Refresh"),
+		xdesignet.Button(btnClose, "Close"),
 	}
-	return "r refresh" + sep + footer
+}
+
+func processHelpKeyMap() overlayHelpKeyMap {
+	return overlayHelpKeyMap{
+		columns: [][]key.Binding{
+			{
+				key.NewBinding(key.WithKeys("up", "k"), key.WithHelp("↑/k", "scroll up")),
+				key.NewBinding(key.WithKeys("down", "j"), key.WithHelp("↓/j", "scroll down")),
+				key.NewBinding(key.WithKeys("ctrl+b", "b", "pgup"), key.WithHelp("^b/b/pgup", "page up")),
+				key.NewBinding(key.WithKeys("ctrl+f", "f", "pgdown"), key.WithHelp("^f/f/pgdn", "page down")),
+				key.NewBinding(key.WithKeys("g"), key.WithHelp("gg", "top")),
+				key.NewBinding(key.WithKeys("G", "end"), key.WithHelp("G/end", "bottom")),
+				key.NewBinding(key.WithKeys("tab", "shift+tab"), key.WithHelp("tab/shift+tab", "buttons")),
+			},
+			{
+				key.NewBinding(key.WithKeys("r"), key.WithHelp("r", "refresh")),
+				key.NewBinding(key.WithKeys("?"), key.WithHelp("?", "toggle help")),
+				key.NewBinding(key.WithKeys("esc", "q", "P"), key.WithHelp("esc/q/P", "close")),
+			},
+		},
+	}
+}
+
+func refreshProcesses(m *model) (tea.Model, tea.Cmd) {
+	if m.processPID <= 0 {
+		return *m, nil
+	}
+	m.processGen++
+	m.processLoading = true
+	return *m, fetchProcessTreeCmd(m.processPID, m.processGen)
 }
 
 func openProcesses(m *model) (tea.Model, tea.Cmd) {
@@ -98,11 +127,11 @@ func openProcesses(m *model) (tea.Model, tea.Cmd) {
 	m.processPID = pid
 	m.processGen++
 	m.processLoading = true
+	m.processShowHelp = false
+	m.processButtons.Blur()
+	m.processButtons.SetHoveredID("")
 	m.pendingG = false
-	if m.width > 0 {
-		m.processViewport.SetWidth(m.detailWidth())
-		m.processViewport.SetHeight(max(8, m.height-8))
-	}
+	m.resizeProcessViewport()
 	m.processViewport.SetContent("Loading process tree…")
 	m.processViewport.GotoTop()
 	return *m, fetchProcessTreeCmd(pid, m.processGen)
@@ -112,6 +141,9 @@ func closeProcesses(m *model) {
 	m.showProcesses = false
 	m.processPID = 0
 	m.processLoading = false
+	m.processShowHelp = false
+	m.processButtons.Blur()
+	m.processButtons.SetHoveredID("")
 	m.processGen++
 	m.pendingG = false
 }
@@ -162,20 +194,17 @@ func isActiveProcessTree(m *model, gen uint64, pid int) bool {
 }
 
 func updateProcessKey(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if next, cmd, ok := updateProcessFocusKey(m, msg); ok {
+		return next, cmd
+	}
 	switch {
-	case key.Matches(msg, m.keys.ForceQuit):
-		m.quitting = true
-		return *m, tea.Quit
 	case key.Matches(msg, m.keys.Quit), key.Matches(msg, m.keys.Processes):
 		closeProcesses(m)
 		return *m, nil
+	case key.Matches(msg, m.keys.Help):
+		return toggleProcessHelp(m)
 	case key.Matches(msg, m.keys.Retry):
-		if m.processPID <= 0 {
-			return *m, nil
-		}
-		m.processGen++
-		m.processLoading = true
-		return *m, fetchProcessTreeCmd(m.processPID, m.processGen)
+		return refreshProcesses(m)
 	}
 	if msg.String() == "g" {
 		if m.pendingG {
