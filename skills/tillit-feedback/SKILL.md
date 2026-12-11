@@ -15,6 +15,9 @@ Before handing off, commit any remaining completed work.
 ## Delegate to Tillit for validation
 
 Tillit will run validation of commits in order to give the user confidence that every commit passes validation.
+Do not start Tillit.
+Never run `tillit start` or bare `tillit` without `--no-start`, even if validation is unfinished or the daemon is stopped.
+`tillit feedback` never starts the daemon, so it needs no `--no-start` flag.
 Leave full validation to Tillit but run `tillit feedback --json` from the feature worktree to check the current recorded validation state.
 Run targeted tests or reproductions as needed while developing or debugging.
 If you want to wait for validation status, you can run `tillit feedback --wait --json` to wait for Tillit to report the first failure or to finish validating all commits.
@@ -24,7 +27,7 @@ If you want to wait for validation status, you can run `tillit feedback --wait -
 For daemon state or verification details, run:
 
 ```sh
-tillit --json
+tillit --json --no-start
 ```
 
 To wait for validation feedback from Tillit run:
@@ -38,9 +41,11 @@ Check `summary.failed`, `summary.error`, and `summary.skipped` even when the com
 An early failure report can still show pending stacks, and isolated reproduction results can appear in later feedback reports.
 If the branch snapshot changes, rerun from the intended checkout.
 If validation is unfinished and the daemon is stopped, the wait exits with an error.
+Report that state and stop instead of starting Tillit.
 
-Use `tillit feedback` without `--json` for a human-readable failure summary, or `tillit --simple` for plain-text status.
+Use `tillit feedback` without `--json` for a human-readable failure summary, or `tillit --simple --no-start` for plain-text status.
 Both `tillit --json` and `tillit --simple` imply `--no-start` and do not start the daemon.
+Pass `--no-start` explicitly on root `tillit` status commands anyway.
 
 `tillit feedback --json` is read-only and returns recorded evidence without running checks:
 
@@ -57,7 +62,7 @@ Both `tillit --json` and `tillit --simple` imply `--no-start` and do not start t
   - `evidence`: recorded `command`, `output`, `output_truncated`, and `failures` (`kind`, `package`, `test`, `output`, `reproductions`).
 
 By default, Tillit stops validating pending commits on the first failing stack, including a failing upstream base commit, so later stacks remain `pending` until earlier failures pass or are skipped.
-Passing `--eager` to `tillit` or `tillit start` continues validating pending commits after a failure.
+With `--eager`, Tillit continues validating pending commits after a failure.
 
 ## Decide whether the failure is resolvable
 
