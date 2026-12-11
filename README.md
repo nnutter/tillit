@@ -9,20 +9,19 @@ From a feature branch with commits ahead of its base:
 ```sh
 go install ./cmd/tillit
 tillit config set validate.command '["go","test","./..."]'
-tillit start
 tillit
 tillit feedback --json
 ```
 
-Use `tillit start --foreground` to stream daemon output to your terminal.
-Run `tillit stop` to stop the daemon in either mode.
+Run `tillit` to start the daemon in-process and open the TUI.
+Quitting `tillit` stops its in-process daemon.
 
 ## How checks run
 
 The daemon selects commits using the branch's upstream or the default branch's fork point.
 Validation runs a configured command in a separate detached Git worktree.
 By default, validation stops after a failing commit and leaves later commits pending.
-Pass `--eager` to `tillit` or `tillit start` to keep validating pending commits after a failure.
+Pass `--eager` to `tillit` to keep validating pending commits after a failure.
 Tillit reuses the latest pass or failure for the same command when the stack identities selected by `validate.triggers` match.
 The default checks the Change-Id, patch, and commit message.
 Set `validate.triggers` to a nonempty list of `change`, `code`, and `commits` to choose which identities to check.

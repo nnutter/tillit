@@ -331,7 +331,7 @@ func TestRemovedCommandsAreNotAvailable(t *testing.T) {
 	dir := cleanRepo(t)
 	help := execute(t, dir, "--help")
 	require.Contains(t, help, "Available Commands")
-	for _, name := range []string{"status", "gh"} {
+	for _, name := range []string{"status", "gh", "start", "stop"} {
 		t.Run(name, func(t *testing.T) {
 			_, err := runCLI(t, dir, name)
 			require.ErrorContains(t, err, fmt.Sprintf("unknown command %q", name))

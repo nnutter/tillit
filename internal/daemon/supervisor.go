@@ -212,7 +212,7 @@ func (s *supervisorSession) expireGraceful() {
 		if s.gracefulReq.result == nil {
 			s.killGroup(syscall.SIGKILL)
 		} else {
-			s.gracefulReq.respond("daemon did not stop; retry with tillit stop --kill")
+			s.gracefulReq.respond("daemon did not stop")
 		}
 	}
 	s.gracefulReq = nil

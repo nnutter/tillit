@@ -16,7 +16,7 @@ Before handing off, commit any remaining completed work.
 
 Tillit will run validation of commits in order to give the user confidence that every commit passes validation.
 Do not start Tillit.
-Never run `tillit start` or bare `tillit` without `--no-start`, even if validation is unfinished or the daemon is stopped.
+Never run bare `tillit` without `--no-start`, even if validation is unfinished or the daemon is stopped.
 `tillit feedback` never starts the daemon, so it needs no `--no-start` flag.
 Leave full validation to Tillit but run `tillit feedback --json` from the feature worktree to check the current recorded validation state.
 Run targeted tests or reproductions as needed while developing or debugging.

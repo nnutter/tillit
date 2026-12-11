@@ -195,7 +195,7 @@ func Stop(ctx context.Context, repoPath string, kill bool) error {
 	}
 	line, err := bufio.NewReader(conn).ReadString('\n')
 	if err != nil {
-		return fmt.Errorf("daemon did not stop; retry with tillit stop --kill: %w", err)
+		return fmt.Errorf("daemon did not stop: %w", err)
 	}
 	if message := strings.TrimSpace(line); message != "stopped" {
 		return fmt.Errorf("stop daemon: %s", message)
@@ -212,7 +212,7 @@ func stopOrphan(repoPath string, kill bool) error {
 		return errors.New("no supervised daemon available")
 	}
 	if !kill {
-		return errors.New("daemon supervisor is unavailable; retry with tillit stop --kill")
+		return errors.New("daemon supervisor is unavailable")
 	}
 	pid, ok := verifiedWorker(root, gitDir)
 	if !ok {
