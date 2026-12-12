@@ -592,6 +592,13 @@ func (m *model) setShowHashes(show bool) {
 	}
 }
 
+func (m *model) syncMainButtons() {
+	canSquash := canSquashFixups(m.branch, m.daemon)
+	m.keys.Squash.SetEnabled(canSquash)
+	m.mainButtons.SetItems(mainButtonItems(canSquash)...)
+	m.resizeTableHeight()
+}
+
 func (m *model) syncProcessKey() {
 	m.keys.Processes.SetEnabled(runningDaemonPID(m.daemon) > 0)
 }
@@ -624,13 +631,6 @@ func (m *model) syncSelectionIndicator() {
 
 func (m *model) syncShowHashes() {
 	m.setShowHashes(m.hashesToggled != m.hashesHeld)
-}
-
-func (m *model) syncSquashKey() {
-	canSquash := canSquashFixups(m.branch, m.daemon)
-	m.keys.Squash.SetEnabled(canSquash)
-	m.mainButtons.SetItems(mainButtonItems(canSquash)...)
-	m.resizeTableHeight()
 }
 
 func (m model) tableWidth() int {
@@ -738,7 +738,7 @@ func NewModelWithRepo(branch validator.BranchResult, verification verifier.Branc
 		processButtons: xdesignet.NewButtonBar(theme.Buttons, processButtonItems()...),
 	}
 	m.syncProcessKey()
-	m.syncSquashKey()
+	m.syncMainButtons()
 
 	// Build table columns/rows.
 	cols, rows := buildTableData(branch, verification, theme, 0, defaultTableWidth, false)
@@ -878,7 +878,7 @@ func updateRefreshMsg(m *model, msg refreshMsg) (tea.Model, tea.Cmd) {
 	m.daemon = msg.daemon
 	m.triggers = msg.triggers
 	m.syncProcessKey()
-	m.syncSquashKey()
+	m.syncMainButtons()
 	m.rebuildTableLocked()
 	followRunningChange(m)
 	if isShowingDetail(m) {
@@ -1026,7 +1026,7 @@ func updateRetryMsg(m *model, msg retryMsg) (tea.Model, tea.Cmd) {
 		return *m, nil
 	}
 	m.refreshGen++
-	m.syncSquashKey()
+	m.syncMainButtons()
 	m.rebuildTableLocked()
 	return *m, nil
 }
@@ -1045,7 +1045,7 @@ func updateRetryBatchMsg(m *model, msg retryBatchMsg) (tea.Model, tea.Cmd) {
 	}
 	if changed {
 		m.refreshGen++
-		m.syncSquashKey()
+		m.syncMainButtons()
 		m.rebuildTableLocked()
 	} else if errChanged {
 		m.resizeTableHeight()
