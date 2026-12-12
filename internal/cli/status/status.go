@@ -41,6 +41,7 @@ The view switches between full and compact as the terminal resizes.
 Press v to switch manually until the terminal crosses the layout width again.
 Hold h to show commit hashes. In terminals without key releases, h toggles them.
 Press G or End to go to the end of the table or the feedback view.
+After 15 seconds without moving the selection, the table follows the commit that is running validation.
 In the TUI, select a commit and press <enter> to see its feedback in a pop-over
 (scroll with ↑/↓, esc/enter to close). Press s to skip validation and verification
 for the selected change. The skip follows the configured validation triggers.
