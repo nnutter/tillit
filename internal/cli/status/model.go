@@ -19,6 +19,7 @@ import (
 	"github.com/nnutter/commitstack"
 
 	"github.com/nnutter/tillit/internal/daemon"
+	"github.com/nnutter/tillit/internal/pullrequest"
 	statusdata "github.com/nnutter/tillit/internal/status"
 	"github.com/nnutter/tillit/internal/ui"
 	"github.com/nnutter/tillit/internal/validator"
@@ -167,6 +168,7 @@ type model struct {
 	verification verifier.BranchResult
 	daemon       daemon.State
 	triggers     string
+	pullRequest  pullrequest.Status
 
 	repo       string
 	interval   time.Duration
@@ -514,6 +516,10 @@ func (m model) renderStatusHeader() string {
 			b.WriteString(m.theme.BranchInfo.Render(branch))
 			b.WriteByte('\n')
 		}
+		if line := compactPullRequestLine(m.pullRequest, m.theme); line != "" {
+			b.WriteString(line)
+			b.WriteByte('\n')
+		}
 		b.WriteString(compactSummary(m.branch, m.verification, m.theme))
 		return b.String()
 	}
@@ -521,6 +527,10 @@ func (m model) renderStatusHeader() string {
 	b.WriteString(title)
 	b.WriteByte('\n')
 	b.WriteString(styledStatusMetadata(m.triggers, m.branch.Snapshot, m.theme))
+	if line := formatPullRequestLine(m.pullRequest, m.theme); line != "" {
+		b.WriteByte('\n')
+		b.WriteString(line)
+	}
 	b.WriteString("\n\n")
 	b.WriteString(buildSummary(m.branch, m.verification, m.theme))
 	b.WriteByte('\n')
@@ -665,6 +675,7 @@ type refreshMsg struct {
 	verification verifier.BranchResult
 	daemon       daemon.State
 	triggers     string
+	pullRequest  pullrequest.Status
 	fetchErr     error
 }
 
@@ -774,6 +785,7 @@ func fetchStatusMsg(ctx context.Context, repo string) refreshMsg {
 		verification: snap.Verification,
 		daemon:       snap.Daemon,
 		triggers:     snap.Triggers,
+		pullRequest:  snap.PullRequest,
 	}
 }
 
@@ -877,6 +889,7 @@ func updateRefreshMsg(m *model, msg refreshMsg) (tea.Model, tea.Cmd) {
 	m.verification = msg.verification
 	m.daemon = msg.daemon
 	m.triggers = msg.triggers
+	m.pullRequest = msg.pullRequest
 	m.syncProcessKey()
 	m.syncMainButtons()
 	m.rebuildTableLocked()

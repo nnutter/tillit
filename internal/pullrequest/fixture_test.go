@@ -1,0 +1,85 @@
+package pullrequest
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/nnutter/gittest"
+	"github.com/stretchr/testify/require"
+)
+
+// runGit runs a Git command in dir.
+func runGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "git", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "git %v: %s", args, out)
+	return strings.TrimSpace(string(out))
+}
+
+// initRepo creates a worktree on branch feature whose tip is pushed to origin.
+// It returns the worktree path and the branch tip.
+func initRepo(t *testing.T) (string, string) {
+	t.Helper()
+	gittest.WithSetenvEnviron(t)
+	dir := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(dir, "missing"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	runGit(t, dir, "init", "-b", "feature")
+	runGit(t, dir, "config", "user.name", "Test")
+	runGit(t, dir, "config", "user.email", "test@example.com")
+	runGit(t, dir, "config", "commit.gpgsign", "false")
+	runGit(t, dir, "config", "branch.feature.remote", "origin")
+	runGit(t, dir, "config", "branch.feature.merge", "refs/heads/feature")
+	runGit(t, dir, "commit", "--allow-empty", "-m", "initial")
+	head := runGit(t, dir, "rev-parse", "HEAD")
+	runGit(t, dir, "update-ref", "refs/remotes/origin/feature", head)
+	return dir, head
+}
+
+// installGH puts a fake gh first on PATH that prints response and records every
+// call in the returned file.
+func installGH(t *testing.T, response string) string {
+	t.Helper()
+	dir := t.TempDir()
+	responsePath := filepath.Join(dir, "response.json")
+	require.NoError(t, os.WriteFile(responsePath, []byte(response+"\n"), 0o600))
+	recordPath := filepath.Join(dir, "calls")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + recordPath + "'\ncat '" + responsePath + "'\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0o755))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return recordPath
+}
+
+// ghCalls returns the recorded gh invocations.
+func ghCalls(t *testing.T, recordPath string) []string {
+	t.Helper()
+	data, err := os.ReadFile(recordPath)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	require.NoError(t, err)
+	return strings.Split(strings.TrimSpace(string(data)), "\n")
+}
+
+const openPullRequest = `[
+  {
+    "number": 41,
+    "url": "https://github.com/owner/repo/pull/41",
+    "state": "OPEN",
+    "isDraft": false,
+    "mergeable": "MERGEABLE",
+    "mergeStateStatus": "CLEAN",
+    "reviewDecision": "APPROVED",
+    "baseRefName": "main",
+    "statusCheckRollup": [
+      {"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS"},
+      {"__typename": "StatusContext", "state": "SUCCESS"}
+    ]
+  }
+]`

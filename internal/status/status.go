@@ -12,6 +12,7 @@ import (
 
 	"github.com/nnutter/tillit/internal/config"
 	"github.com/nnutter/tillit/internal/daemon"
+	"github.com/nnutter/tillit/internal/pullrequest"
 	"github.com/nnutter/tillit/internal/repository"
 	"github.com/nnutter/tillit/internal/statedb"
 	"github.com/nnutter/tillit/internal/validator"
@@ -38,16 +39,31 @@ var (
 	statusCache = make(map[string]statusCacheEntry)
 )
 
-// Snapshot holds the collected daemon, validation, verification, and trigger status.
+// Snapshot holds the collected daemon, validation, verification, trigger, and
+// pull request status.
 type Snapshot struct {
 	Daemon       daemon.State
 	Branch       validator.BranchResult
 	Verification verifier.BranchResult
 	Triggers     string
+	// PullRequest is observed on every call, including calls that reuse the
+	// cached branch status, because GitHub changes without a local Git change.
+	PullRequest pullrequest.Status
 }
 
-// Collect gathers daemon, validation, verification, and trigger status for repo.
+// Collect gathers daemon, validation, verification, trigger, and pull request
+// status for repo.
 func Collect(ctx context.Context, repo string) (Snapshot, error) {
+	snap, err := collectBranch(ctx, repo)
+	snap.PullRequest = pullrequest.Lookup(ctx, pullrequest.Query{
+		Repo:   repo,
+		Branch: snap.Branch.Snapshot.Branch,
+		Head:   snap.Branch.Snapshot.Head,
+	})
+	return snap, err
+}
+
+func collectBranch(ctx context.Context, repo string) (Snapshot, error) {
 	gitDir, err := repository.GitDir(repo)
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("report daemon: %w", err)
@@ -183,6 +199,9 @@ func lookupStatusCache(gitDir string) (statusCacheEntry, bool) {
 }
 
 func storeStatusCache(gitDir string, entry statusCacheEntry) {
+	// GitHub changes without a local Git change, so the pull request status is
+	// observed outside the cache and never stored in it.
+	entry.snapshot.PullRequest = pullrequest.Status{}
 	statusMu.Lock()
 	if len(statusCache) >= maxStatusCache {
 		clear(statusCache)

@@ -71,6 +71,11 @@ type Theme struct {
 	VerificationPending  lipgloss.Style
 	VerificationError    lipgloss.Style
 
+	// Pull request styles.
+	PullRequestOpen   lipgloss.Style
+	PullRequestMerged lipgloss.Style
+	PullRequestClosed lipgloss.Style
+
 	// Table styles.
 	TableHeader   lipgloss.Style
 	TableCell     lipgloss.Style
@@ -152,6 +157,9 @@ func New(colorEnabled, hasDark bool) Theme {
 		t.VerificationBypassed = lipgloss.NewStyle()
 		t.VerificationPending = lipgloss.NewStyle()
 		t.VerificationError = lipgloss.NewStyle()
+		t.PullRequestOpen = lipgloss.NewStyle()
+		t.PullRequestMerged = lipgloss.NewStyle()
+		t.PullRequestClosed = lipgloss.NewStyle()
 		t.TableHeader = lipgloss.NewStyle()
 		t.TableCell = lipgloss.NewStyle()
 		t.TableSelected = lipgloss.NewStyle()
@@ -256,6 +264,15 @@ func New(colorEnabled, hasDark bool) Theme {
 	t.VerificationError = lipgloss.NewStyle().
 		Bold(true).
 		Foreground(cError)
+
+	// Pull requests reuse the semantic state colors without badges.
+	t.PullRequestOpen = lipgloss.NewStyle().
+		Foreground(cInfo)
+	t.PullRequestMerged = lipgloss.NewStyle().
+		Bold(true).
+		Foreground(cSuccess)
+	t.PullRequestClosed = lipgloss.NewStyle().
+		Foreground(cDanger)
 
 	// Table - keep readable, not noisy.
 	t.TableHeader = lipgloss.NewStyle().
@@ -372,6 +389,27 @@ func (t Theme) FixupBadge(count int) string {
 		return label
 	}
 	return t.FixupMarker.Render(label)
+}
+
+// PullRequestLink renders a pull request URL, clickable where the terminal
+// supports hyperlinks.
+func (t Theme) PullRequestLink(url string) string {
+	if !t.ColorEnabled {
+		return url
+	}
+	return t.PullRequestOpen.Underline(true).Hyperlink(url).Render(url)
+}
+
+// PullRequestStyle returns the style for a pull request state.
+func (t Theme) PullRequestStyle(state string) lipgloss.Style {
+	switch state {
+	case "merged":
+		return t.PullRequestMerged
+	case "closed":
+		return t.PullRequestClosed
+	default:
+		return t.PullRequestOpen
+	}
 }
 
 // SectionTitle renders a section heading.

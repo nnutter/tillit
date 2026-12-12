@@ -23,3 +23,9 @@ The current verifier only establishes this for a one-parent commit modifying one
 It assumes local names have no runtime significance and excludes debug metadata and source position observation.
 Bypassed and rejected changes are not verified, and validation remains separate.
 *Avoid*: Review
+
+**Pull request**:
+The GitHub pull request that proposes a branch to the branch it merges into.
+Tillit reads it through the GitHub CLI only while the branch tip matches what Git last saw on the remote, and it reports merge readiness from GitHub's merge state.
+A merge button merges the pull request with a merge commit, and Tillit then fetches and rebases so the branch follows the upstream it was merged into.
+*Avoid*: PR, merge request
