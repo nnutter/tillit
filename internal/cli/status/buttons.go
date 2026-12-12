@@ -19,6 +19,7 @@ const (
 	btnRetry       = "retry"
 	btnRetryFailed = "retry_failed"
 	btnSkip        = "skip"
+	btnMerge       = "merge"
 	btnSquash      = "squash"
 	btnView        = "view"
 	btnHashes      = "hashes"
@@ -26,13 +27,16 @@ const (
 	btnClose       = "close"
 )
 
-func mainButtonItems(canSquash bool) []xdesignet.ButtonItem {
+func mainButtonItems(canSquash, canMerge bool) []xdesignet.ButtonItem {
 	items := []xdesignet.ButtonItem{
 		xdesignet.Button(btnDetail, "Feedback"),
 		xdesignet.Button(btnRetry, "Retry"),
 		xdesignet.Button(btnSkip, "Skip"),
 		xdesignet.ButtonSeparator(),
 		xdesignet.Button(btnRetryFailed, "Retry Failed"),
+	}
+	if canMerge {
+		items = append(items, xdesignet.Button(btnMerge, "Merge"))
 	}
 	if canSquash {
 		items = append(items, xdesignet.Button(btnSquash, "Squash"))
@@ -64,6 +68,8 @@ func activateMainButton(m *model, id string) (tea.Model, tea.Cmd) {
 		return retryFailed(m)
 	case btnSkip:
 		return skipSelected(m)
+	case btnMerge:
+		return mergePullRequest(m)
 	case btnSquash:
 		return squashFixups(m)
 	}

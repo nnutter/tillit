@@ -43,6 +43,7 @@ type KeyMap struct {
 	Retry       key.Binding
 	RetryFailed key.Binding
 	Skip        key.Binding
+	Merge       key.Binding
 	Squash      key.Binding
 	Pause       key.Binding
 	Stop        key.Binding
@@ -55,13 +56,13 @@ type KeyMap struct {
 func (k KeyMap) FullHelp() [][]key.Binding {
 	return [][]key.Binding{
 		{k.Up, k.Down, k.PageUp, k.PageDown, k.Top, k.Bottom, k.Tab},
-		{k.ToggleView, k.ShowHashes, k.Detail, k.Processes, k.Retry, k.RetryFailed, k.Skip, k.Squash, k.Pause, k.Stop, k.Help},
+		{k.ToggleView, k.ShowHashes, k.Detail, k.Processes, k.Retry, k.RetryFailed, k.Skip, k.Merge, k.Squash, k.Pause, k.Stop, k.Help},
 		{k.Quit, k.QuitAndStop, k.ForceQuit},
 	}
 }
 
 func (k KeyMap) ShortHelp() []key.Binding {
-	return []key.Binding{k.ToggleView, k.Up, k.Down, k.Detail, k.Retry, k.RetryFailed, k.Skip, k.Squash, k.Help}
+	return []key.Binding{k.ToggleView, k.Up, k.Down, k.Detail, k.Retry, k.RetryFailed, k.Skip, k.Merge, k.Squash, k.Help}
 }
 
 func defaultKeyMap() KeyMap {
@@ -122,6 +123,10 @@ func defaultKeyMap() KeyMap {
 			key.WithKeys("s"),
 			key.WithHelp("s", "skip"),
 		),
+		Merge: key.NewBinding(
+			key.WithKeys("m"),
+			key.WithHelp("m", "merge"),
+		),
 		Squash: key.NewBinding(
 			key.WithKeys("A"),
 			key.WithHelp("A", "squash fixups"),
@@ -174,6 +179,8 @@ type model struct {
 	interval   time.Duration
 	fetchErr   error
 	squashErr  error
+	mergeErr   error
+	mergeNote  string
 	stopDaemon bool
 	quitting   bool
 	resume     *tea.ProgramResume
@@ -246,7 +253,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return updateDetailDataMsg(&m, msg)
 	case processTreeMsg:
 		return updateProcessTreeMsg(&m, msg)
-	case retryMsg, retryBatchMsg, skipMsg, squashMsg:
+	case retryMsg, retryBatchMsg, skipMsg, squashMsg, mergeMsg:
 		return updateActionMsg(&m, msg)
 	case exitConfirmExpiredMsg:
 		return updateExitConfirmExpired(&m, msg)
@@ -433,6 +440,12 @@ func (m model) renderMainFooter() string {
 	if m.squashErr != nil {
 		parts = append(parts, m.theme.ValidationError.Render(fmt.Sprintf("squash error: %v", m.squashErr)))
 	}
+	if m.mergeErr != nil {
+		parts = append(parts, m.theme.ValidationError.Render(fmt.Sprintf("merge error: %v", m.mergeErr)))
+	}
+	if m.mergeNote != "" {
+		parts = append(parts, m.theme.Help.Render(m.mergeNote))
+	}
 	if hint := m.exitHint(); hint != "" {
 		parts = append(parts, hint)
 	}
@@ -604,8 +617,10 @@ func (m *model) setShowHashes(show bool) {
 
 func (m *model) syncMainButtons() {
 	canSquash := canSquashFixups(m.branch, m.daemon)
+	canMerge := m.pullRequest.Ready()
 	m.keys.Squash.SetEnabled(canSquash)
-	m.mainButtons.SetItems(mainButtonItems(canSquash)...)
+	m.keys.Merge.SetEnabled(canMerge)
+	m.mainButtons.SetItems(mainButtonItems(canSquash, canMerge)...)
 	m.resizeTableHeight()
 }
 
@@ -723,6 +738,11 @@ type skipMsg struct {
 
 type squashMsg struct {
 	status refreshMsg
+	err    error
+}
+
+type mergeMsg struct {
+	number int
 	err    error
 }
 
@@ -1024,6 +1044,8 @@ func updateActionMsg(m *model, msg tea.Msg) (tea.Model, tea.Cmd) {
 		return updateSkipMsg(m, msg)
 	case squashMsg:
 		return updateSquashMsg(m, msg)
+	case mergeMsg:
+		return updateMergeMsg(m, msg)
 	default:
 		return *m, nil
 	}
@@ -1305,19 +1327,36 @@ func updateTableKey(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return toggleMainHelp(m)
 	case key.Matches(msg, m.keys.Detail):
 		return openDetail(m)
-	case key.Matches(msg, m.keys.Retry):
-		return retrySelected(m)
-	case key.Matches(msg, m.keys.RetryFailed):
-		return retryFailed(m)
-	case key.Matches(msg, m.keys.Skip):
-		return skipSelected(m)
-	case key.Matches(msg, m.keys.Squash):
-		return squashFixups(m)
+	}
+	if next, cmd, ok := updateChangeActionKey(m, msg); ok {
+		return next, cmd
 	}
 	if next, cmd, ok := updateDaemonKey(m, msg); ok {
 		return next, cmd
 	}
 	return *m, updateTable(m, msg)
+}
+
+// updateChangeActionKey handles the keys that act on the selected change.
+func updateChangeActionKey(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
+	switch {
+	case key.Matches(msg, m.keys.Retry):
+		next, cmd := retrySelected(m)
+		return next, cmd, true
+	case key.Matches(msg, m.keys.RetryFailed):
+		next, cmd := retryFailed(m)
+		return next, cmd, true
+	case key.Matches(msg, m.keys.Skip):
+		next, cmd := skipSelected(m)
+		return next, cmd, true
+	case key.Matches(msg, m.keys.Merge):
+		next, cmd := mergePullRequest(m)
+		return next, cmd, true
+	case key.Matches(msg, m.keys.Squash):
+		next, cmd := squashFixups(m)
+		return next, cmd, true
+	}
+	return *m, nil, false
 }
 
 func updateDaemonKey(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
@@ -1573,6 +1612,36 @@ func skipOutcome(m *model, hash string) (tea.Model, tea.Cmd) {
 		}
 		return skipMsg{hash: hash, status: fetchStatusMsg(ctx, repo)}
 	}
+}
+
+// mergePullRequest merges the pull request when GitHub reports it ready.
+func mergePullRequest(m *model) (tea.Model, tea.Cmd) {
+	if m.repo == "" {
+		return *m, nil
+	}
+	if !m.pullRequest.Ready() {
+		return *m, nil
+	}
+	repo := m.repo
+	number := m.pullRequest.Number
+	m.mergeErr = nil
+	return *m, func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		return mergeMsg{number: number, err: pullrequest.Merge(ctx, repo, number)}
+	}
+}
+
+func updateMergeMsg(m *model, msg mergeMsg) (tea.Model, tea.Cmd) {
+	if msg.err != nil {
+		m.mergeErr = fmt.Errorf("pull request #%d: %w", msg.number, msg.err)
+		m.resizeTableHeight()
+		return *m, nil
+	}
+	m.mergeErr = nil
+	m.mergeNote = fmt.Sprintf("PR #%d merge requested", msg.number)
+	m.refreshGen++
+	return *m, m.refreshCmd()
 }
 
 func squashFixups(m *model) (tea.Model, tea.Cmd) {
