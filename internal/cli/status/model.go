@@ -179,6 +179,11 @@ type model struct {
 	paused     bool
 	refreshGen uint64
 
+	// selectionTouchedAt records when the user last changed or acted on
+	// the selected change. The table follows the running change after
+	// followDelay. The zero value means the wait has already elapsed.
+	selectionTouchedAt time.Time
+
 	width  int
 	height int
 
@@ -576,6 +581,10 @@ type refreshMsg struct {
 
 const liveLogRefreshInterval = 200 * time.Millisecond
 
+// followDelay is how long the selection stays where the user left it
+// before the table follows the change that is running validation.
+const followDelay = 15 * time.Second
+
 type feedbackMsg struct {
 	hash    string
 	outcome validator.BranchOutcome
@@ -735,6 +744,34 @@ func liveLogTickCmd(repo, hash string, gen uint64) tea.Cmd {
 	})
 }
 
+// holdSelection records that the user acted on the selected change.
+func holdSelection(m *model) {
+	m.selectionTouchedAt = time.Now()
+}
+
+// followRunningChange moves the selection to the change that is running
+// validation once the user has left the selection alone for followDelay.
+func followRunningChange(m *model) {
+	if m.showDetail {
+		return
+	}
+	if m.showProcesses {
+		return
+	}
+	if time.Since(m.selectionTouchedAt) < followDelay {
+		return
+	}
+	index := slices.IndexFunc(m.branch.Outcomes, isRunningOutcome)
+	if index < 0 {
+		return
+	}
+	if index == m.table.Cursor() {
+		return
+	}
+	m.table.SetCursor(index)
+	m.syncSelectionIndicator()
+}
+
 func updateRefreshMsg(m *model, msg refreshMsg) (tea.Model, tea.Cmd) {
 	if msg.gen < m.refreshGen {
 		return *m, m.refreshCmd()
@@ -751,6 +788,7 @@ func updateRefreshMsg(m *model, msg refreshMsg) (tea.Model, tea.Cmd) {
 		m.syncProcessKey()
 		m.syncSquashKey()
 		m.rebuildTableLocked()
+		followRunningChange(m)
 		if isShowingDetail(m) {
 			if cmd := syncDetailOnRefresh(m); cmd != nil {
 				return *m, tea.Batch(m.refreshCmd(), cmd)
@@ -1060,8 +1098,12 @@ func updateOtherMsg(m *model, msg tea.Msg) (tea.Model, tea.Cmd) {
 // updateTable forwards msg to the main table and syncs the selection
 // indicator. It is the one place that observes a user moving the selection.
 func updateTable(m *model, msg tea.Msg) tea.Cmd {
+	before := m.table.Cursor()
 	var cmd tea.Cmd
 	m.table, cmd = m.table.Update(msg)
+	if m.table.Cursor() != before {
+		holdSelection(m)
+	}
 	m.syncSelectionIndicator()
 	return cmd
 }
@@ -1255,6 +1297,7 @@ func stopValidation(m *model) (tea.Model, tea.Cmd) {
 }
 
 func closeDetail(m *model) {
+	holdSelection(m)
 	m.showDetail = false
 	m.detailHash = ""
 	m.detailShowHelp = false
@@ -1290,6 +1333,7 @@ func openDetail(m *model) (tea.Model, tea.Cmd) {
 		return *m, nil
 	}
 	outcome := m.branch.Outcomes[cursor]
+	holdSelection(m)
 	m.showDetail = true
 	m.detailHash = outcome.Hash
 	m.detailOutcome = outcome

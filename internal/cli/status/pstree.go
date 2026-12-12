@@ -124,6 +124,7 @@ func openProcesses(m *model) (tea.Model, tea.Cmd) {
 		return *m, nil
 	}
 	m.showProcesses = true
+	holdSelection(m)
 	m.processPID = pid
 	m.processGen++
 	m.processLoading = true
@@ -138,6 +139,7 @@ func openProcesses(m *model) (tea.Model, tea.Cmd) {
 }
 
 func closeProcesses(m *model) {
+	holdSelection(m)
 	m.showProcesses = false
 	m.processPID = 0
 	m.processLoading = false

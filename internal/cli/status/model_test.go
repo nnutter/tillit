@@ -1463,3 +1463,127 @@ func TestDetailButtonsClickAndTapInFullAndCompactLayouts(t *testing.T) {
 		})
 	}
 }
+
+func TestSelectionFollowsRunningChangeAtStartup(t *testing.T) {
+	branch, verification := sampleStatusData()
+	branch.Outcomes[1].State = validator.StateRunning{}
+	m := NewModelWithRepo(branch, verification, daemon.State{Running: true}, ui.New(false, true), "/tmp/repo", 250*time.Millisecond)
+	require.Equal(t, 0, m.table.Cursor())
+
+	next, _ := m.Update(refreshMsg{gen: m.refreshGen, branch: branch, verification: verification, daemon: daemon.State{Running: true}})
+	m = next.(model)
+	assert.Equal(t, 1, m.table.Cursor())
+
+	view := stripANSI(m.View().Content)
+	for line := range strings.SplitSeq(view, "\n") {
+		if strings.Contains(line, "Second commit") {
+			assert.Contains(t, line, "▸")
+		}
+		if strings.Contains(line, "First commit") {
+			assert.NotContains(t, line, "▸")
+		}
+	}
+}
+
+func TestSelectionFollowsRunningChangeAsItAdvances(t *testing.T) {
+	branch, verification := sampleStatusData()
+	branch.Outcomes[0].State = validator.StatePassed{}
+	branch.Outcomes[1].State = validator.StateRunning{}
+	m := NewModelWithRepo(branch, verification, daemon.State{Running: true}, ui.New(false, true), "/tmp/repo", 250*time.Millisecond)
+
+	next, _ := m.Update(refreshMsg{gen: m.refreshGen, branch: branch, verification: verification, daemon: daemon.State{Running: true}})
+	m = next.(model)
+	require.Equal(t, 1, m.table.Cursor())
+
+	// A later running outcome moves the selection again.
+	branch.Outcomes[1].State = validator.StatePassed{}
+	branch.Outcomes = append(branch.Outcomes, validator.BranchOutcome{Hash: "ccccccc3333333", Subject: "Third commit", State: validator.StateRunning{}})
+	next, _ = m.Update(refreshMsg{gen: m.refreshGen, branch: branch, verification: verification, daemon: daemon.State{Running: true}})
+	m = next.(model)
+	assert.Equal(t, 2, m.table.Cursor())
+
+	// With no running outcome the selection stays where it is.
+	branch.Outcomes[2].State = validator.StatePassed{}
+	next, _ = m.Update(refreshMsg{gen: m.refreshGen, branch: branch, verification: verification, daemon: daemon.State{Running: true}})
+	m = next.(model)
+	assert.Equal(t, 2, m.table.Cursor())
+}
+
+func TestSelectionManualMoveHoldsFollowing(t *testing.T) {
+	branch, verification := sampleStatusData()
+	branch.Outcomes[0].State = validator.StateRunning{}
+	branch.Outcomes[1].State = validator.StatePassed{}
+	m := NewModelWithRepo(branch, verification, daemon.State{Running: true}, ui.New(false, true), "/tmp/repo", 250*time.Millisecond)
+
+	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m = next.(model)
+	require.Equal(t, 1, m.table.Cursor())
+
+	// The refresh does not take the selection back to the running change.
+	next, _ = m.Update(refreshMsg{gen: m.refreshGen, branch: branch, verification: verification, daemon: daemon.State{Running: true}})
+	m = next.(model)
+	assert.Equal(t, 1, m.table.Cursor())
+
+	// Once the wait has elapsed, the next refresh follows again.
+	m.selectionTouchedAt = time.Now().Add(-followDelay) // simulate an elapsed wait without sleeping
+	next, _ = m.Update(refreshMsg{gen: m.refreshGen, branch: branch, verification: verification, daemon: daemon.State{Running: true}})
+	m = next.(model)
+	assert.Equal(t, 0, m.table.Cursor())
+}
+
+func TestSelectionFollowHoldsWhilePopOverOpen(t *testing.T) {
+	cases := []struct {
+		name        string
+		daemon      daemon.State
+		open, close tea.KeyPressMsg
+		shown       func(model) bool
+	}{
+		{
+			name:   "feedback",
+			daemon: daemon.State{Running: true},
+			open:   tea.KeyPressMsg{Code: tea.KeyEnter},
+			close:  tea.KeyPressMsg{Code: tea.KeyEscape},
+			shown:  func(m model) bool { return m.showDetail },
+		},
+		{
+			name:   "processes",
+			daemon: daemon.State{Running: true, PID: 4242},
+			open:   tea.KeyPressMsg{Code: 'P', Text: "P"},
+			close:  tea.KeyPressMsg{Code: tea.KeyEscape},
+			shown:  func(m model) bool { return m.showProcesses },
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			branch, verification := sampleStatusData()
+			branch.Outcomes[0].State = validator.StatePassed{}
+			branch.Outcomes[1].State = validator.StateRunning{}
+			m := NewModelWithRepo(branch, verification, tc.daemon, ui.New(false, true), "/tmp/repo", 250*time.Millisecond)
+			refresh := func() {
+				next, _ := m.Update(refreshMsg{gen: m.refreshGen, branch: branch, verification: verification, daemon: tc.daemon})
+				m = next.(model)
+			}
+
+			next, _ := m.Update(tc.open)
+			m = next.(model)
+			require.True(t, tc.shown(m))
+
+			// An open pop-over keeps the selection even after the wait elapses.
+			m.selectionTouchedAt = time.Now().Add(-followDelay) // simulate an elapsed wait without sleeping
+			refresh()
+			assert.Equal(t, 0, m.table.Cursor())
+
+			// Closing restarts the wait, so the next refresh still does not move.
+			next, _ = m.Update(tc.close)
+			m = next.(model)
+			require.False(t, tc.shown(m))
+			refresh()
+			assert.Equal(t, 0, m.table.Cursor())
+
+			// After the wait elapses, the next refresh follows the running change.
+			m.selectionTouchedAt = time.Now().Add(-followDelay) // simulate an elapsed wait without sleeping
+			refresh()
+			assert.Equal(t, 1, m.table.Cursor())
+		})
+	}
+}
