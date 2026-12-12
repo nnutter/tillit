@@ -150,10 +150,6 @@ func updateMouseMsg(m *model, msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func updateMainFocusKey(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
-	if key.Matches(msg, m.keys.ForceQuit) {
-		m.quitting = true
-		return *m, tea.Quit, true
-	}
 	handled, id := handleButtonBarFocusKey(&m.mainButtons, msg)
 	if !handled {
 		return *m, nil, false
@@ -166,10 +162,6 @@ func updateMainFocusKey(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bool
 }
 
 func updateDetailFocusKey(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
-	if key.Matches(msg, m.keys.ForceQuit) {
-		m.quitting = true
-		return *m, tea.Quit, true
-	}
 	handled, id := handleButtonBarFocusKey(&m.detailButtons, msg)
 	if !handled {
 		return *m, nil, false
@@ -183,10 +175,6 @@ func updateDetailFocusKey(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bo
 }
 
 func updateProcessFocusKey(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
-	if key.Matches(msg, m.keys.ForceQuit) {
-		m.quitting = true
-		return *m, tea.Quit, true
-	}
 	handled, id := handleButtonBarFocusKey(&m.processButtons, msg)
 	if !handled {
 		return *m, nil, false
