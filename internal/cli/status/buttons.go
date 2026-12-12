@@ -44,18 +44,8 @@ func mainButtonItems(canSquash bool) []xdesignet.ButtonItem {
 }
 
 func mainButtonOrigin(m *model) (int, int) {
-	var prefix strings.Builder
-	m.writeStatus(&prefix)
-	text := prefix.String()
-	if m.compact {
-		wrapped := lipgloss.NewStyle().MaxWidth(m.tableWidth()).Render(text)
-		return 0, strings.Count(wrapped, "\n")
-	}
-	var originX int
-	if m.theme.ColorEnabled {
-		originX = m.theme.Document.GetPaddingLeft()
-	}
-	return originX, strings.Count(text, "\n")
+	_, originX, originY := m.renderMainView()
+	return originX, originY
 }
 
 func mainButtonHitID(m *model, x, y int) string {

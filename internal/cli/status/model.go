@@ -260,28 +260,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m model) View() tea.View {
-	var b strings.Builder
-
-	m.writeStatus(&b)
-
-	// Help footer.
-	b.WriteString(m.renderHelp())
-	if m.fetchErr != nil {
-		b.WriteString("\n")
-		b.WriteString(m.theme.Help.Render(fmt.Sprintf("refresh error: %v", m.fetchErr)))
-	}
-	if m.squashErr != nil {
-		b.WriteString("\n")
-		b.WriteString(m.theme.ValidationError.Render(fmt.Sprintf("squash error: %v", m.squashErr)))
-	}
-
-	// Apply document padding.
-	content := b.String()
-	if m.compact {
-		content = lipgloss.NewStyle().MaxWidth(m.tableWidth()).Render(content)
-	} else if m.theme.ColorEnabled {
-		content = m.theme.Document.PaddingTop(0).Render(content)
-	}
+	content, _, _ := m.renderMainView()
 
 	// Overlay the feedback or process tree pop-over when active.
 	if overlay := m.renderOverlay(); overlay != "" {
@@ -415,6 +394,41 @@ func (m model) renderHelp() string {
 		return bar + "\n" + m.help.FullHelpView([][]key.Binding{slices.Concat(m.keys.FullHelp()...)})
 	}
 	return bar + "\n" + m.help.FullHelpView(m.keys.FullHelp())
+}
+
+func (m model) renderMainView() (string, int, int) {
+	var prefix strings.Builder
+	m.writeStatus(&prefix)
+
+	var b strings.Builder
+	b.WriteString(prefix.String())
+
+	// Help footer.
+	b.WriteString(m.renderHelp())
+	if m.fetchErr != nil {
+		b.WriteString("\n")
+		b.WriteString(m.theme.Help.Render(fmt.Sprintf("refresh error: %v", m.fetchErr)))
+	}
+	if m.squashErr != nil {
+		b.WriteString("\n")
+		b.WriteString(m.theme.ValidationError.Render(fmt.Sprintf("squash error: %v", m.squashErr)))
+	}
+
+	// Apply document padding.
+	content := b.String()
+	var originX, originY int
+	if m.compact {
+		content = lipgloss.NewStyle().MaxWidth(m.tableWidth()).Render(content)
+		wrapped := lipgloss.NewStyle().MaxWidth(m.tableWidth()).Render(prefix.String())
+		originY = strings.Count(wrapped, "\n")
+	} else {
+		if m.theme.ColorEnabled {
+			content = m.theme.Document.PaddingTop(0).Render(content)
+			originX = m.theme.Document.GetPaddingLeft()
+		}
+		originY = strings.Count(prefix.String(), "\n")
+	}
+	return content, originX, originY
 }
 
 func (m model) renderOverlay() string {
