@@ -10,6 +10,7 @@ import (
 	"github.com/nnutter/commitstack"
 
 	"github.com/nnutter/tillit/internal/daemon"
+	statusdata "github.com/nnutter/tillit/internal/status"
 	"github.com/nnutter/tillit/internal/ui"
 	"github.com/nnutter/tillit/internal/validator"
 	"github.com/nnutter/tillit/internal/verifier"
@@ -22,15 +23,15 @@ const (
 )
 
 // renderStatic writes the non-interactive status view.
-func renderStatic(w io.Writer, branch validator.BranchResult, verification verifier.BranchResult, daemonState daemon.State, triggers string, theme ui.Theme) error {
-	if daemonState.Rebasing {
-		_, err := fmt.Fprintln(w, statusTitle(daemonState, false, theme))
+func renderStatic(w io.Writer, snap statusdata.Snapshot, theme ui.Theme) error {
+	if snap.Daemon.Rebasing {
+		_, err := fmt.Fprintln(w, statusTitle(snap.Daemon, false, theme))
 		return err
 	}
 	if theme.ColorEnabled {
-		return renderColor(w, branch, verification, daemonState, triggers, theme)
+		return renderColor(w, snap, theme)
 	}
-	return renderPlain(w, branch, verification, daemonState, triggers, theme)
+	return renderPlain(w, snap, theme)
 }
 
 func statusTitle(daemonState daemon.State, paused bool, theme ui.Theme) string {
@@ -102,7 +103,8 @@ func styledStatusMetadata(triggers string, snapshot commitstack.Snapshot, theme 
 	return theme.BranchInfo.Render(line)
 }
 
-func renderPlain(w io.Writer, branch validator.BranchResult, verification verifier.BranchResult, daemonState daemon.State, triggers string, theme ui.Theme) error {
+func renderPlain(w io.Writer, snap statusdata.Snapshot, theme ui.Theme) error {
+	branch, verification, daemonState, triggers := snap.Branch, snap.Verification, snap.Daemon, snap.Triggers
 	var b strings.Builder
 
 	b.WriteString(statusTitle(daemonState, false, theme))
@@ -212,7 +214,8 @@ func plainVerification(out verifier.BranchOutcome) string {
 // renderColor draws the full styled view (TTY or forced color).
 // It uses bubble's table component for commits, lipgloss for header
 // and daemon badges, and the semantic theme for state colors.
-func renderColor(w io.Writer, branch validator.BranchResult, verification verifier.BranchResult, daemonState daemon.State, triggers string, theme ui.Theme) error {
+func renderColor(w io.Writer, snap statusdata.Snapshot, theme ui.Theme) error {
+	branch, verification, daemonState, triggers := snap.Branch, snap.Verification, snap.Daemon, snap.Triggers
 	var b strings.Builder
 
 	b.WriteString(statusTitle(daemonState, false, theme))
@@ -286,7 +289,8 @@ type statusVerification struct {
 	Error  string `json:"error,omitempty"`
 }
 
-func renderJSON(w io.Writer, branch validator.BranchResult, verification verifier.BranchResult, daemonState daemon.State) error {
+func renderJSON(w io.Writer, snap statusdata.Snapshot) error {
+	branch, verification, daemonState := snap.Branch, snap.Verification, snap.Daemon
 	validCounts := countValidation(branch.Outcomes)
 	verifyCounts := countVerification(verification.Outcomes)
 
