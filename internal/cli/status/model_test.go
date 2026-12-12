@@ -1325,6 +1325,74 @@ func TestMainButtonsClickAndTapInFullAndCompactLayouts(t *testing.T) {
 	}
 }
 
+func TestMainButtonsAnchoredToBottomOfTerminal(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		colorEnabled bool
+		width        int
+		height       int
+	}{
+		{name: "full color", colorEnabled: true, width: 100, height: 30},
+		{name: "full plain", colorEnabled: false, width: 100, height: 30},
+		{name: "compact wrapped", colorEnabled: true, width: 42, height: 40},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			branch, verification := sampleStatusData()
+			m := NewModelWithRepo(branch, verification, daemon.State{Running: true}, ui.New(tc.colorEnabled, true), "/tmp/repo", defaultRefreshInterval)
+			sized, _ := m.Update(tea.WindowSizeMsg{Width: tc.width, Height: tc.height})
+			m = sized.(model)
+
+			assertAnchoredBottom := func(view string) {
+				t.Helper()
+				lines := strings.Split(stripANSI(view), "\n")
+				require.Len(t, lines, tc.height)
+				assert.Contains(t, lines[tc.height-1], "Hashes")
+			}
+
+			assertAnchoredBottom(m.View().Content)
+
+			// Expanding full help keeps the button bar at the bottom and clickable.
+			next, _ := m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
+			m = next.(model)
+			view := m.View().Content
+			assertAnchoredBottom(view)
+			_, helpY := findLastRenderedCoords(t, view, "tab/shift+tab")
+			x, barY := findLastRenderedCoords(t, view, "Hashes")
+			assert.Less(t, helpY, barY)
+			assert.Equal(t, tc.height-1, barY)
+
+			next, _ = m.Update(tea.MouseClickMsg{X: x, Y: barY, Button: tea.MouseLeft})
+			m = next.(model)
+			assert.True(t, m.showHashes)
+
+			// Showing the exit confirmation hint keeps the button bar at the bottom.
+			next, _ = m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+			m = next.(model)
+			view = m.View().Content
+			assertAnchoredBottom(view)
+			_, hintY := findLastRenderedCoords(t, view, "Press ctrl+c again to quit")
+			assert.Less(t, hintY, tc.height-1)
+		})
+	}
+
+	t.Run("overlay keeps exit hint within terminal height", func(t *testing.T) {
+		branch, verification := sampleStatusData()
+		m := NewModelWithRepo(branch, verification, daemon.State{Running: true}, ui.New(true, true), "/tmp/repo", defaultRefreshInterval)
+		sized, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+		m = sized.(model)
+
+		next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		m = next.(model)
+		require.True(t, m.showDetail)
+
+		next, _ = m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+		m = next.(model)
+		lines := strings.Split(stripANSI(m.View().Content), "\n")
+		require.Len(t, lines, 30)
+		assert.Contains(t, lines[29], "Press ctrl+c again to quit")
+	})
+}
+
 func TestHashPushToTalkAndButtonToggleCoexist(t *testing.T) {
 	branch, verification := sampleStatusData()
 	branch.Snapshot.Stacks = []commitstack.Stack{
