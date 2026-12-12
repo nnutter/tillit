@@ -23,10 +23,7 @@ import (
 
 func TestStatusInProcessDaemonStopsChildOnSIGTERM(t *testing.T) {
 	gittest.WithSetenvEnviron(t)
-	bin := filepath.Join(t.TempDir(), "tillit")
-	build := exec.CommandContext(t.Context(), "go", "build", "-buildvcs=false", "-o", bin, ".")
-	buildOut, err := build.CombinedOutput()
-	require.NoError(t, err, "%s", buildOut)
+	bin := buildTillit(t)
 	home := t.TempDir()
 	env := cleanTestEnv(home)
 	repo := newLifecycleRepo(t, env)
@@ -87,6 +84,16 @@ func TestStatusInProcessDaemonStopsChildOnSIGTERM(t *testing.T) {
 	running, err = daemon.Running(repo)
 	require.NoError(t, err)
 	require.False(t, running)
+}
+
+// buildTillit builds the tillit binary that a test drives as a process.
+func buildTillit(t *testing.T) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "tillit")
+	build := exec.CommandContext(t.Context(), "go", "build", "-buildvcs=false", "-o", bin, ".")
+	buildOut, err := build.CombinedOutput()
+	require.NoError(t, err, "%s", buildOut)
+	return bin
 }
 
 func cleanTestEnv(home string) []string {
