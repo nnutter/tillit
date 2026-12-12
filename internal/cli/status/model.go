@@ -175,18 +175,21 @@ type model struct {
 	triggers     string
 	pullRequest  pullrequest.Status
 
-	repo       string
-	interval   time.Duration
-	fetchErr   error
-	squashErr  error
-	mergeErr   error
-	mergeNote  string
-	stopDaemon bool
-	quitting   bool
-	resume     *tea.ProgramResume
-	controller daemonController
-	paused     bool
-	refreshGen uint64
+	repo      string
+	interval  time.Duration
+	fetchErr  error
+	squashErr error
+	mergeErr  error
+	mergeNote string
+	// mergedRebased is the pull request whose merge Tillit already followed
+	// with a fetch and rebase.
+	mergedRebased int
+	stopDaemon    bool
+	quitting      bool
+	resume        *tea.ProgramResume
+	controller    daemonController
+	paused        bool
+	refreshGen    uint64
 
 	// exitKey labels the exit key that waits for a confirming press, and
 	// exitPressedAt records when that key was pressed. exitPressGen makes
@@ -253,7 +256,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return updateDetailDataMsg(&m, msg)
 	case processTreeMsg:
 		return updateProcessTreeMsg(&m, msg)
-	case retryMsg, retryBatchMsg, skipMsg, squashMsg, mergeMsg:
+	case retryMsg, retryBatchMsg, skipMsg, squashMsg, mergeMsg,
+		mergedFetchMsg, mergedRebaseMsg:
 		return updateActionMsg(&m, msg)
 	case exitConfirmExpiredMsg:
 		return updateExitConfirmExpired(&m, msg)
@@ -310,6 +314,42 @@ func (m model) exitHint() string {
 		return ""
 	}
 	return m.theme.Alert.Render(fmt.Sprintf("Press %s again to quit", m.exitKey))
+}
+
+// followMerge fetches and rebases the worktree once the pull request merges so
+// that the branch follows the upstream it merged into. It runs once per pull
+// request, including across restarts.
+func (m *model) followMerge() tea.Cmd {
+	if m.repo == "" {
+		return nil
+	}
+	if m.pullRequest.State != pullrequest.StateMerged {
+		return nil
+	}
+	number := m.pullRequest.Number
+	if number <= 0 {
+		return nil
+	}
+	if m.daemon.Rebasing {
+		return nil
+	}
+	if m.mergedRebased == number {
+		return nil
+	}
+	if pullrequest.MergeRebased(m.repo, number) {
+		m.mergedRebased = number
+		return nil
+	}
+	if err := pullrequest.RecordMergeRebase(m.repo, number); err != nil {
+		m.mergeErr = fmt.Errorf("record merged pull request #%d: %w", number, err)
+		return nil
+	}
+	m.mergedRebased = number
+	m.mergeErr = nil
+	m.mergeNote = fmt.Sprintf("PR #%d merged: fetching and rebasing", number)
+	return tea.ExecProcess(pullrequest.FetchCmd(m.repo), func(err error) tea.Msg {
+		return mergedFetchMsg{number: number, err: err}
+	})
 }
 
 func (m model) formatMainBlock(content string) string {
@@ -746,6 +786,16 @@ type mergeMsg struct {
 	err    error
 }
 
+type mergedFetchMsg struct {
+	number int
+	err    error
+}
+
+type mergedRebaseMsg struct {
+	number int
+	err    error
+}
+
 // NewModel creates a status model.
 func NewModel(branch validator.BranchResult, verification verifier.BranchResult, daemonState daemon.State, theme ui.Theme) model {
 	return NewModelWithRepo(branch, verification, daemonState, theme, "", defaultRefreshInterval)
@@ -904,6 +954,7 @@ func updateRefreshMsg(m *model, msg refreshMsg) (tea.Model, tea.Cmd) {
 	}
 	if shouldClearTransientErrors(m.branch, m.daemon, msg.branch, msg.daemon) {
 		m.squashErr = nil
+		m.mergeErr = nil
 	}
 	m.branch = msg.branch
 	m.verification = msg.verification
@@ -914,6 +965,9 @@ func updateRefreshMsg(m *model, msg refreshMsg) (tea.Model, tea.Cmd) {
 	m.syncMainButtons()
 	m.rebuildTableLocked()
 	followRunningChange(m)
+	if cmd := m.followMerge(); cmd != nil {
+		return *m, tea.Batch(m.refreshCmd(), cmd)
+	}
 	if isShowingDetail(m) {
 		if cmd := syncDetailOnRefresh(m); cmd != nil {
 			return *m, tea.Batch(m.refreshCmd(), cmd)
@@ -1046,6 +1100,10 @@ func updateActionMsg(m *model, msg tea.Msg) (tea.Model, tea.Cmd) {
 		return updateSquashMsg(m, msg)
 	case mergeMsg:
 		return updateMergeMsg(m, msg)
+	case mergedFetchMsg:
+		return updateMergedFetchMsg(m, msg)
+	case mergedRebaseMsg:
+		return updateMergedRebaseMsg(m, msg)
 	default:
 		return *m, nil
 	}
@@ -1612,6 +1670,30 @@ func skipOutcome(m *model, hash string) (tea.Model, tea.Cmd) {
 		}
 		return skipMsg{hash: hash, status: fetchStatusMsg(ctx, repo)}
 	}
+}
+
+func updateMergedFetchMsg(m *model, msg mergedFetchMsg) (tea.Model, tea.Cmd) {
+	if msg.err != nil {
+		m.mergeErr = fmt.Errorf("fetch after the merge of #%d: %w", msg.number, msg.err)
+		m.mergeNote = ""
+		m.resizeTableHeight()
+		return *m, nil
+	}
+	return *m, tea.ExecProcess(pullrequest.RebaseCmd(m.repo), func(err error) tea.Msg {
+		return mergedRebaseMsg{number: msg.number, err: err}
+	})
+}
+
+func updateMergedRebaseMsg(m *model, msg mergedRebaseMsg) (tea.Model, tea.Cmd) {
+	m.mergeNote = ""
+	m.refreshGen++
+	if msg.err != nil {
+		m.mergeErr = fmt.Errorf("rebase after the merge of #%d: %w", msg.number, msg.err)
+		m.resizeTableHeight()
+		return *m, m.refreshCmd()
+	}
+	m.mergeErr = nil
+	return *m, m.refreshCmd()
 }
 
 // mergePullRequest merges the pull request when GitHub reports it ready.

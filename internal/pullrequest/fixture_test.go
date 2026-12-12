@@ -83,3 +83,43 @@ const openPullRequest = `[
     ]
   }
 ]`
+
+// configureRepo sets the identity a clone needs to commit.
+func configureRepo(t *testing.T, dir string) {
+	t.Helper()
+	runGit(t, dir, "config", "user.name", "Test")
+	runGit(t, dir, "config", "user.email", "test@example.com")
+	runGit(t, dir, "config", "commit.gpgsign", "false")
+}
+
+// cloneWithPushedFeature creates a bare origin that holds master, a worktree
+// whose feature branch is pushed to origin, and a second clone that can push
+// to the same feature branch.
+func cloneWithPushedFeature(t *testing.T) (work, other string) {
+	t.Helper()
+	gittest.WithSetenvEnviron(t)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "missing"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	seed := t.TempDir()
+	runGit(t, seed, "init", "-b", "master")
+	configureRepo(t, seed)
+	require.NoError(t, os.WriteFile(filepath.Join(seed, "tracked.txt"), []byte("one\n"), 0o600))
+	runGit(t, seed, "add", "tracked.txt")
+	runGit(t, seed, "commit", "-m", "base")
+	origin := filepath.Join(t.TempDir(), "origin.git")
+	runGit(t, t.TempDir(), "clone", "--bare", seed, origin)
+
+	work = t.TempDir()
+	runGit(t, work, "clone", origin, ".")
+	configureRepo(t, work)
+	runGit(t, work, "checkout", "-b", "feature")
+	runGit(t, work, "commit", "--allow-empty", "-m", "feature work")
+	runGit(t, work, "push", "-u", "origin", "feature")
+
+	other = t.TempDir()
+	runGit(t, other, "clone", origin, ".")
+	configureRepo(t, other)
+	runGit(t, other, "checkout", "feature")
+	return work, other
+}

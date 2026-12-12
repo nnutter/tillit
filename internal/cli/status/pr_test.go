@@ -1,12 +1,15 @@
 package status
 
 import (
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/nnutter/gittest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -98,4 +101,74 @@ func fakeGHCalls(t *testing.T, recordPath string) []string {
 	}
 	require.NoError(t, err)
 	return strings.Split(strings.TrimSpace(string(data)), "\n")
+}
+
+func TestRefreshAfterMergeFollowsTheMergeOnce(t *testing.T) {
+	dir := newMergeRepo(t)
+	m := pullRequestModel(t, dir, readyPullRequest(), ui.New(false, false))
+
+	next, cmd := m.Update(refreshMsg{pullRequest: mergedPullRequest()})
+	require.NotNil(t, cmd)
+	m = next.(model)
+
+	assert.Equal(t, 41, m.mergedRebased)
+	assert.Contains(t, m.mergeNote, "fetching and rebasing")
+	assert.True(t, pullrequest.MergeRebased(dir, 41), "a restart must not rebase again")
+	assert.Nil(t, m.followMerge(), "the same merge is followed once")
+}
+
+func TestRebaseInProgressDefersTheMergeFollow(t *testing.T) {
+	dir := newMergeRepo(t)
+	m := pullRequestModel(t, dir, mergedPullRequest(), ui.New(false, false))
+	m.daemon.Rebasing = true
+
+	assert.Nil(t, m.followMerge())
+	assert.False(t, pullrequest.MergeRebased(dir, 41))
+
+	m.daemon.Rebasing = false
+	assert.NotNil(t, m.followMerge(), "the merge is followed when the rebase ends")
+}
+
+func TestRebaseAfterMergeFailureReachesTheView(t *testing.T) {
+	dir := newMergeRepo(t)
+	m := pullRequestModel(t, dir, readyPullRequest(), ui.New(false, false))
+
+	next, _ := m.Update(mergedFetchMsg{number: 41})
+	m = next.(model)
+	next, _ = m.Update(mergedRebaseMsg{number: 41, err: errors.New("rebase conflict")})
+	m = next.(model)
+
+	require.Error(t, m.mergeErr)
+	assert.Contains(t, stripANSI(m.View().Content), "merge error")
+	assert.Contains(t, stripANSI(m.View().Content), "rebase conflict")
+}
+
+// mergedPullRequest is a pull request GitHub reports merged.
+func mergedPullRequest() pullrequest.Status {
+	return pullrequest.Status{
+		Number: 41,
+		URL:    "https://github.com/owner/repo/pull/41",
+		State:  pullrequest.StateMerged,
+		InSync: true,
+	}
+}
+
+// newMergeRepo creates a Git worktree that can record a followed merge.
+func newMergeRepo(t *testing.T) string {
+	t.Helper()
+	gittest.WithSetenvEnviron(t)
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	for _, args := range [][]string{
+		{"init", "-b", "feature"},
+		{"config", "user.name", "Tillit Test"},
+		{"config", "user.email", "tillit@example.com"},
+		{"commit", "--allow-empty", "-m", "base"},
+	} {
+		cmd := exec.CommandContext(t.Context(), "git", args...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "git %v: %s", args, out)
+	}
+	return dir
 }

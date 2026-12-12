@@ -47,6 +47,10 @@ Press r to retry the selected change, including skipped changes, or R to
 retry all failed commits.
 When all commits have passed or been skipped and fixup commits exist, press A
 to squash fixups with an interactive autosquash rebase.
+The view names the GitHub pull request that proposes the branch and links to it.
+When GitHub reports the pull request clean to merge, press m or use the Merge
+button to merge it with a merge commit. Tillit then fetches and rebases once
+after the merge so the branch follows the upstream it merged into.
 Press P to view the daemon process tree.
 Click or tap footer buttons in the main view and pop-overs, or use Tab / Shift+Tab
 (and Enter or Space) to navigate and activate them. Press ? to toggle key map help.
