@@ -1052,10 +1052,18 @@ func updateOtherMsg(m *model, msg tea.Msg) (tea.Model, tea.Cmd) {
 	} else if m.showProcesses {
 		m.processViewport, cmd = m.processViewport.Update(msg)
 	} else {
-		m.table, cmd = m.table.Update(msg)
-		m.syncSelectionIndicator()
+		cmd = updateTable(m, msg)
 	}
 	return *m, cmd
+}
+
+// updateTable forwards msg to the main table and syncs the selection
+// indicator. It is the one place that observes a user moving the selection.
+func updateTable(m *model, msg tea.Msg) tea.Cmd {
+	var cmd tea.Cmd
+	m.table, cmd = m.table.Update(msg)
+	m.syncSelectionIndicator()
+	return cmd
 }
 
 func updateInputMsg(m *model, msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -1154,10 +1162,7 @@ func updateTableKey(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if next, cmd, ok := updateDaemonKey(m, msg); ok {
 		return next, cmd
 	}
-	var cmd tea.Cmd
-	m.table, cmd = m.table.Update(msg)
-	m.syncSelectionIndicator()
-	return *m, cmd
+	return *m, updateTable(m, msg)
 }
 
 func updateDaemonKey(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
