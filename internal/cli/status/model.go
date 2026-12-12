@@ -902,7 +902,7 @@ func updateRefreshMsg(m *model, msg refreshMsg) (tea.Model, tea.Cmd) {
 		m.resizeTableHeight()
 		return *m, m.refreshCmd()
 	}
-	if shouldClearSquashErr(m.branch, m.daemon, msg.branch, msg.daemon) {
+	if shouldClearTransientErrors(m.branch, m.daemon, msg.branch, msg.daemon) {
 		m.squashErr = nil
 	}
 	m.branch = msg.branch
@@ -1689,7 +1689,7 @@ func hasFixups(stacks []commitstack.Stack) bool {
 	})
 }
 
-func shouldClearSquashErr(prevBranch validator.BranchResult, prevDaemon daemon.State, nextBranch validator.BranchResult, nextDaemon daemon.State) bool {
+func shouldClearTransientErrors(prevBranch validator.BranchResult, prevDaemon daemon.State, nextBranch validator.BranchResult, nextDaemon daemon.State) bool {
 	if prevBranch.Snapshot.Head != nextBranch.Snapshot.Head {
 		return true
 	}
