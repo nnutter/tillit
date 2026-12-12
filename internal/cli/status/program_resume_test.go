@@ -55,14 +55,15 @@ func TestBuildProgramResume(t *testing.T) {
 
 func TestViewProgramResumeClearsOnQuit(t *testing.T) {
 	type testCase struct {
-		name string
-		key  tea.KeyPressMsg
+		name    string
+		key     tea.KeyPressMsg
+		presses int
 	}
 
 	cases := []testCase{
-		{name: "quit", key: tea.KeyPressMsg{Code: 'q', Text: "q"}},
-		{name: "quit and stop", key: tea.KeyPressMsg{Code: 'Q', Text: "Q"}},
-		{name: "force quit", key: tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}},
+		{name: "quit", key: tea.KeyPressMsg{Code: 'q', Text: "q"}, presses: 1},
+		{name: "quit and stop", key: tea.KeyPressMsg{Code: 'Q', Text: "Q"}, presses: 1},
+		{name: "ctrl+c twice", key: tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}, presses: 2},
 	}
 
 	dir := t.TempDir()
@@ -81,7 +82,10 @@ func TestViewProgramResumeClearsOnQuit(t *testing.T) {
 			assert.Equal(t, []string{"tillit"}, pr.Args)
 			assert.Equal(t, dir, pr.Dir)
 
-			next, _ := m.Update(tc.key)
+			var next tea.Model = m
+			for range tc.presses {
+				next, _ = next.Update(tc.key)
+			}
 			assert.Nil(t, next.(model).View().ProgramResume)
 		})
 	}

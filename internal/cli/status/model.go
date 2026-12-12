@@ -146,8 +146,8 @@ func defaultKeyMap() KeyMap {
 			key.WithHelp("?", "full help"),
 		),
 		ForceQuit: key.NewBinding(
-			key.WithKeys("ctrl+c"),
-			key.WithHelp("ctrl+c", "force quit"),
+			key.WithKeys("ctrl+c", "ctrl+d"),
+			key.WithHelp("ctrl+c/ctrl+d", "quit (press twice)"),
 		),
 	}
 }
@@ -178,6 +178,13 @@ type model struct {
 	controller daemonController
 	paused     bool
 	refreshGen uint64
+
+	// exitKey labels the exit key that waits for a confirming press, and
+	// exitPressedAt records when that key was pressed. exitPressGen makes
+	// an expiry from an earlier press a no-op.
+	exitKey       string
+	exitPressedAt time.Time
+	exitPressGen  uint64
 
 	// selectionTouchedAt records when the user last changed or acted on
 	// the selected change. The table follows the running change after
@@ -239,6 +246,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return updateProcessTreeMsg(&m, msg)
 	case retryMsg, retryBatchMsg, skipMsg, squashMsg:
 		return updateActionMsg(&m, msg)
+	case exitConfirmExpiredMsg:
+		return updateExitConfirmExpired(&m, msg)
 	case tea.WindowSizeMsg:
 		return updateWindowSizeMsg(&m, msg)
 	case tea.BackgroundColorMsg:
@@ -279,6 +288,11 @@ func (m model) View() tea.View {
 		content = overlayWith(content, overlay, m.overlayContainerWidth(), m.height)
 	}
 
+	// Keep the exit hint below any pop-over so that it stays visible.
+	if hint := m.exitHint(); hint != "" {
+		content += "\n" + hint
+	}
+
 	v := tea.NewView(content)
 	v.AltScreen = true
 	v.MouseMode = tea.MouseModeAllMotion
@@ -305,6 +319,14 @@ func (m model) detailWidth() int {
 		return 70
 	}
 	return max(40, m.width-10)
+}
+
+// exitHint asks the user for the second exit key press.
+func (m model) exitHint() string {
+	if m.exitKey == "" {
+		return ""
+	}
+	return m.theme.Alert.Render(fmt.Sprintf("Press %s again to quit", m.exitKey))
 }
 
 func (m model) overlayContainerWidth() int {
@@ -1152,6 +1174,9 @@ func matchesShowHashesRelease(msg tea.KeyReleaseMsg, binding key.Binding) bool {
 }
 
 func updateKeyMsg(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if key.Matches(msg, m.keys.ForceQuit) {
+		return confirmExit(m, msg)
+	}
 	if key.Matches(msg, m.keys.QuitAndStop) {
 		m.stopDaemon = true
 		m.quitting = true
