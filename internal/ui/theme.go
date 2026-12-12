@@ -54,6 +54,8 @@ type Theme struct {
 	Section lipgloss.Style
 	// Help is the footer help text.
 	Help lipgloss.Style
+	// Alert is a transient message that needs the user's attention.
+	Alert lipgloss.Style
 
 	// Validation styles.
 	ValidationPassed  lipgloss.Style
@@ -139,6 +141,7 @@ func New(colorEnabled, hasDark bool) Theme {
 		t.Document = lipgloss.NewStyle()
 		t.Section = lipgloss.NewStyle()
 		t.Help = lipgloss.NewStyle().Faint(true)
+		t.Alert = lipgloss.NewStyle().Bold(true)
 		t.ValidationPassed = lipgloss.NewStyle()
 		t.ValidationFailed = lipgloss.NewStyle()
 		t.ValidationPending = lipgloss.NewStyle()
@@ -217,6 +220,11 @@ func New(colorEnabled, hasDark bool) Theme {
 	t.Help = lipgloss.NewStyle().
 		Foreground(cMuted).
 		Italic(true)
+
+	// Alerts stand out from the mutable help text.
+	t.Alert = lipgloss.NewStyle().
+		Bold(true).
+		Foreground(cWarning)
 
 	// Validation - semantic state colors.
 	t.ValidationPassed = lipgloss.NewStyle().
