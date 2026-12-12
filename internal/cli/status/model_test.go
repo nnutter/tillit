@@ -175,7 +175,7 @@ func TestSwitchStatusViewPreservesSelectionAndRefreshes(t *testing.T) {
 	toggle := tea.KeyPressMsg{Code: 'v', Text: "v"}
 	view, _ = view.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	view, _ = view.Update(toggle)
-	assert.Equal(t, 56, lipgloss.Width(view.View().Content))
+	assert.Equal(t, 100, lipgloss.Width(view.View().Content), "compact view uses the terminal width")
 	view, _ = view.Update(tea.WindowSizeMsg{Width: 42, Height: 80})
 	compact := stripANSI(view.View().Content)
 	assert.Contains(t, compact, "feature")
@@ -248,6 +248,25 @@ func TestStatusLayoutFollowsTerminalWidth(t *testing.T) {
 	view, _ = view.Update(tea.WindowSizeMsg{Width: 84, Height: 24})
 	view, _ = view.Update(tea.WindowSizeMsg{Width: 56, Height: 72})
 	assert.Regexp(t, `ID +Va +Ve +CCC +Subject`, stripANSI(view.View().Content))
+}
+
+func TestCompactStatusUsesTerminalWidth(t *testing.T) {
+	branch, verification := sampleStatusData()
+	newModel := func() model {
+		return NewModelWithRepo(branch, verification, daemon.State{}, ui.New(false, true), "/tmp/repo", defaultRefreshInterval)
+	}
+	toggle := tea.KeyPressMsg{Code: 'v', Text: "v"}
+
+	view, _ := newModel().Update(toggle)
+	assert.Equal(t, compactFallbackWidth, lipgloss.Width(view.View().Content), "fallback width until the terminal reports its size")
+
+	for _, width := range []int{42, 100, 160} {
+		view, _ := newModel().Update(tea.WindowSizeMsg{Width: width, Height: 40})
+		if !prefersCompact(width) {
+			view, _ = view.Update(toggle)
+		}
+		assert.Equal(t, width, lipgloss.Width(view.View().Content), "compact view in a %d-column terminal", width)
+	}
 }
 
 func TestHoldHashKeyTemporarilyReplacesChangeIDs(t *testing.T) {

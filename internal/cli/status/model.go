@@ -548,9 +548,9 @@ func (m *model) syncSquashKey() {
 func (m model) tableWidth() int {
 	if m.compact {
 		if m.width <= 0 {
-			return compactMaxWidth
+			return compactFallbackWidth
 		}
-		return min(m.width, compactMaxWidth)
+		return m.width
 	}
 	if m.width <= 0 {
 		return defaultTableWidth
