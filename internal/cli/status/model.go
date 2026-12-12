@@ -260,37 +260,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m model) View() tea.View {
-	var b strings.Builder
-
-	m.writeStatus(&b)
-
-	// Help footer.
-	b.WriteString(m.renderHelp())
-	if m.fetchErr != nil {
-		b.WriteString("\n")
-		b.WriteString(m.theme.Help.Render(fmt.Sprintf("refresh error: %v", m.fetchErr)))
-	}
-	if m.squashErr != nil {
-		b.WriteString("\n")
-		b.WriteString(m.theme.ValidationError.Render(fmt.Sprintf("squash error: %v", m.squashErr)))
-	}
-
-	// Apply document padding.
-	content := b.String()
-	if m.compact {
-		content = lipgloss.NewStyle().MaxWidth(m.tableWidth()).Render(content)
-	} else if m.theme.ColorEnabled {
-		content = m.theme.Document.PaddingTop(0).Render(content)
-	}
-
-	// Overlay the feedback or process tree pop-over when active.
+	var content string
 	if overlay := m.renderOverlay(); overlay != "" {
-		content = overlayWith(content, overlay, m.overlayContainerWidth(), m.height)
-	}
-
-	// Keep the exit hint below any pop-over so that it stays visible.
-	if hint := m.exitHint(); hint != "" {
-		content += "\n" + hint
+		content = m.renderOverlayView(overlay)
+	} else {
+		content, _, _ = m.renderMainView()
 	}
 
 	v := tea.NewView(content)
@@ -327,6 +301,16 @@ func (m model) exitHint() string {
 		return ""
 	}
 	return m.theme.Alert.Render(fmt.Sprintf("Press %s again to quit", m.exitKey))
+}
+
+func (m model) formatMainBlock(content string) string {
+	if m.compact {
+		return lipgloss.NewStyle().MaxWidth(m.tableWidth()).Render(content)
+	}
+	if m.usesDocumentPadding() {
+		return m.theme.Document.PaddingTop(0).PaddingBottom(0).Render(content)
+	}
+	return content
 }
 
 func (m model) overlayContainerWidth() int {
@@ -406,15 +390,76 @@ func (m model) renderDetailBox() (string, int) {
 	return renderOverlayBox(title, m.detailViewport.View(), footer, m.theme, m.detailWidth(), m.compact)
 }
 
-func (m model) renderHelp() string {
-	bar := m.mainButtons.Render(m.tableWidth())
+func (m model) renderFullHelp() string {
 	if !m.help.ShowAll {
-		return bar
+		return ""
 	}
 	if m.compact {
-		return bar + "\n" + m.help.FullHelpView([][]key.Binding{slices.Concat(m.keys.FullHelp()...)})
+		return m.help.FullHelpView([][]key.Binding{slices.Concat(m.keys.FullHelp()...)})
 	}
-	return bar + "\n" + m.help.FullHelpView(m.keys.FullHelp())
+	return m.help.FullHelpView(m.keys.FullHelp())
+}
+
+func (m model) renderMainBody() string {
+	var b strings.Builder
+	b.WriteString(m.renderStatusHeader())
+	b.WriteByte('\n')
+	b.WriteString(m.table.View())
+	if footer := m.renderMainFooter(); footer != "" {
+		b.WriteByte('\n')
+		b.WriteString(footer)
+	}
+	return b.String()
+}
+
+func (m model) renderMainFooter() string {
+	var parts []string
+	if !m.compact {
+		if warn := strings.TrimPrefix(identityWarning(m.branch), "\n"); warn != "" {
+			parts = append(parts, warn)
+		}
+		if note := strings.TrimPrefix(fixupNotice(m.branch), "\n"); note != "" {
+			parts = append(parts, note)
+		}
+	}
+	if helpView := m.renderFullHelp(); helpView != "" {
+		parts = append(parts, helpView)
+	}
+	if m.fetchErr != nil {
+		parts = append(parts, m.theme.Help.Render(fmt.Sprintf("refresh error: %v", m.fetchErr)))
+	}
+	if m.squashErr != nil {
+		parts = append(parts, m.theme.ValidationError.Render(fmt.Sprintf("squash error: %v", m.squashErr)))
+	}
+	if hint := m.exitHint(); hint != "" {
+		parts = append(parts, hint)
+	}
+	return strings.Join(parts, "\n")
+}
+
+func (m model) renderMainView() (string, int, int) {
+	body := m.formatMainBlock(m.renderMainBody())
+	bar := m.formatMainBlock(m.mainButtons.Render(m.tableWidth()))
+
+	var originX int
+	if m.usesDocumentPadding() {
+		originX = m.theme.Document.GetPaddingLeft()
+	}
+
+	bodyHeight := lipgloss.Height(body)
+	barHeight := lipgloss.Height(bar)
+
+	var gap int
+	if !m.compact {
+		gap = 1
+	}
+	if m.height > 0 {
+		gap = max(0, m.height-bodyHeight-barHeight)
+	}
+
+	content := body + strings.Repeat("\n", gap+1) + bar
+	originY := bodyHeight + gap
+	return content, originX, originY
 }
 
 func (m model) renderOverlay() string {
@@ -425,6 +470,21 @@ func (m model) renderOverlay() string {
 		return m.renderProcesses()
 	}
 	return ""
+}
+
+func (m model) renderOverlayView(overlay string) string {
+	hint := m.exitHint()
+	height := m.height
+	if hint != "" {
+		if height > 1 {
+			height--
+		}
+	}
+	content := overlayWith("", overlay, m.overlayContainerWidth(), height)
+	if hint != "" {
+		content += "\n" + hint
+	}
+	return content
 }
 
 func (m model) renderProcessBox() (string, int) {
@@ -442,6 +502,29 @@ func (m model) renderProcessBox() (string, int) {
 func (m model) renderProcesses() string {
 	body, _ := m.renderProcessBox()
 	return body
+}
+
+func (m model) renderStatusHeader() string {
+	var b strings.Builder
+	title := statusTitle(m.daemon, m.paused, m.theme)
+	if m.compact {
+		b.WriteString(title)
+		b.WriteByte('\n')
+		if branch := m.branch.Snapshot.Branch; branch != "" {
+			b.WriteString(m.theme.BranchInfo.Render(branch))
+			b.WriteByte('\n')
+		}
+		b.WriteString(compactSummary(m.branch, m.verification, m.theme))
+		return b.String()
+	}
+
+	b.WriteString(title)
+	b.WriteByte('\n')
+	b.WriteString(styledStatusMetadata(m.triggers, m.branch.Snapshot, m.theme))
+	b.WriteString("\n\n")
+	b.WriteString(buildSummary(m.branch, m.verification, m.theme))
+	b.WriteByte('\n')
+	return b.String()
 }
 
 func (m *model) resizeDetailViewport() {
@@ -470,15 +553,20 @@ func (m *model) resizeStatusTable() {
 }
 
 func (m *model) resizeTableHeight() {
-	if m.height == 0 {
+	if m.height <= 0 {
 		return
 	}
-	extraHelpRows := max(0, lipgloss.Height(m.renderHelp())-1)
-	headerAndFooter := 12
-	if m.compact {
-		headerAndFooter = 6
+	headerHeight := lipgloss.Height(m.formatMainBlock(m.renderStatusHeader()))
+	var footerHeight int
+	if footer := m.renderMainFooter(); footer != "" {
+		footerHeight = lipgloss.Height(m.formatMainBlock(footer))
 	}
-	m.table.SetHeight(max(2, m.height-headerAndFooter-extraHelpRows))
+	barHeight := lipgloss.Height(m.formatMainBlock(m.mainButtons.Render(m.tableWidth())))
+	var spacer int
+	if !m.compact {
+		spacer = 1
+	}
+	m.table.SetHeight(max(2, m.height-headerHeight-footerHeight-barHeight-spacer))
 }
 
 func (m *model) setCompact(compact bool) {
@@ -564,32 +652,11 @@ func (m *model) toggleHashesButton() {
 	m.syncShowHashes()
 }
 
-func (m model) writeStatus(b *strings.Builder) {
-	title := statusTitle(m.daemon, m.paused, m.theme)
+func (m model) usesDocumentPadding() bool {
 	if m.compact {
-		b.WriteString(title)
-		b.WriteByte('\n')
-		if branch := m.branch.Snapshot.Branch; branch != "" {
-			b.WriteString(m.theme.BranchInfo.Render(branch))
-			b.WriteByte('\n')
-		}
-		b.WriteString(compactSummary(m.branch, m.verification, m.theme))
-		b.WriteByte('\n')
-		b.WriteString(m.table.View())
-		b.WriteByte('\n')
-		return
+		return false
 	}
-
-	b.WriteString(title)
-	b.WriteByte('\n')
-	b.WriteString(styledStatusMetadata(m.triggers, m.branch.Snapshot, m.theme))
-	b.WriteString("\n\n")
-	b.WriteString(buildSummary(m.branch, m.verification, m.theme))
-	b.WriteString("\n\n")
-	b.WriteString(m.table.View())
-	b.WriteString(identityWarning(m.branch))
-	b.WriteString(fixupNotice(m.branch))
-	b.WriteString("\n\n")
+	return m.theme.ColorEnabled
 }
 
 type refreshMsg struct {
@@ -799,30 +866,32 @@ func updateRefreshMsg(m *model, msg refreshMsg) (tea.Model, tea.Cmd) {
 		return *m, m.refreshCmd()
 	}
 	m.fetchErr = msg.fetchErr
-	if msg.fetchErr == nil {
-		if shouldClearSquashErr(m.branch, m.daemon, msg.branch, msg.daemon) {
-			m.squashErr = nil
+	if msg.fetchErr != nil {
+		m.resizeTableHeight()
+		return *m, m.refreshCmd()
+	}
+	if shouldClearSquashErr(m.branch, m.daemon, msg.branch, msg.daemon) {
+		m.squashErr = nil
+	}
+	m.branch = msg.branch
+	m.verification = msg.verification
+	m.daemon = msg.daemon
+	m.triggers = msg.triggers
+	m.syncProcessKey()
+	m.syncSquashKey()
+	m.rebuildTableLocked()
+	followRunningChange(m)
+	if isShowingDetail(m) {
+		if cmd := syncDetailOnRefresh(m); cmd != nil {
+			return *m, tea.Batch(m.refreshCmd(), cmd)
 		}
-		m.branch = msg.branch
-		m.verification = msg.verification
-		m.daemon = msg.daemon
-		m.triggers = msg.triggers
-		m.syncProcessKey()
-		m.syncSquashKey()
-		m.rebuildTableLocked()
-		followRunningChange(m)
-		if isShowingDetail(m) {
-			if cmd := syncDetailOnRefresh(m); cmd != nil {
-				return *m, tea.Batch(m.refreshCmd(), cmd)
-			}
-			return *m, m.refreshCmd()
+		return *m, m.refreshCmd()
+	}
+	if m.showProcesses {
+		if cmd := syncProcessesOnRefresh(m); cmd != nil {
+			return *m, tea.Batch(m.refreshCmd(), cmd)
 		}
-		if m.showProcesses {
-			if cmd := syncProcessesOnRefresh(m); cmd != nil {
-				return *m, tea.Batch(m.refreshCmd(), cmd)
-			}
-			return *m, m.refreshCmd()
-		}
+		return *m, m.refreshCmd()
 	}
 	return *m, m.refreshCmd()
 }
@@ -950,6 +1019,7 @@ func updateActionMsg(m *model, msg tea.Msg) (tea.Model, tea.Cmd) {
 func updateRetryMsg(m *model, msg retryMsg) (tea.Model, tea.Cmd) {
 	if msg.err != nil {
 		m.fetchErr = fmt.Errorf("retry validation: %w", msg.err)
+		m.resizeTableHeight()
 		return *m, nil
 	}
 	if !applyRetryResult(m, msg) {
@@ -962,10 +1032,11 @@ func updateRetryMsg(m *model, msg retryMsg) (tea.Model, tea.Cmd) {
 }
 
 func updateRetryBatchMsg(m *model, msg retryBatchMsg) (tea.Model, tea.Cmd) {
-	var changed bool
+	var changed, errChanged bool
 	for _, res := range msg.results {
 		if res.err != nil {
 			m.fetchErr = fmt.Errorf("retry validation: %w", res.err)
+			errChanged = true
 			continue
 		}
 		if applyRetryResult(m, res) {
@@ -976,6 +1047,8 @@ func updateRetryBatchMsg(m *model, msg retryBatchMsg) (tea.Model, tea.Cmd) {
 		m.refreshGen++
 		m.syncSquashKey()
 		m.rebuildTableLocked()
+	} else if errChanged {
+		m.resizeTableHeight()
 	}
 	return *m, nil
 }
@@ -983,6 +1056,7 @@ func updateRetryBatchMsg(m *model, msg retryBatchMsg) (tea.Model, tea.Cmd) {
 func updateSkipMsg(m *model, msg skipMsg) (tea.Model, tea.Cmd) {
 	if msg.err != nil {
 		m.fetchErr = fmt.Errorf("skip checks: %w", msg.err)
+		m.resizeTableHeight()
 		return *m, nil
 	}
 	if m.detailHash == msg.hash {
@@ -1005,6 +1079,7 @@ func updateSquashMsg(m *model, msg squashMsg) (tea.Model, tea.Cmd) {
 	} else {
 		updated.squashErr = nil
 	}
+	updated.resizeTableHeight()
 	// The periodic refresh already has a tick scheduled.
 	return updated, nil
 }

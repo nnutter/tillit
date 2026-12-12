@@ -33,6 +33,7 @@ func confirmExit(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	m.exitKey = msg.String()
 	m.exitPressedAt = time.Now()
 	m.exitPressGen++
+	m.resizeTableHeight()
 	gen := m.exitPressGen
 	return *m, tea.Tick(exitConfirmWindow, func(time.Time) tea.Msg {
 		return exitConfirmExpiredMsg{gen: gen}
@@ -47,5 +48,6 @@ func updateExitConfirmExpired(m *model, msg exitConfirmExpiredMsg) (tea.Model, t
 	}
 	m.exitKey = ""
 	m.exitPressedAt = time.Time{}
+	m.resizeTableHeight()
 	return *m, nil
 }
