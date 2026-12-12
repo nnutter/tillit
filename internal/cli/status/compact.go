@@ -12,7 +12,9 @@ import (
 	"github.com/nnutter/tillit/internal/verifier"
 )
 
-const compactMaxWidth = 56
+// compactFallbackWidth is the compact table width used until the terminal
+// reports its size.
+const compactFallbackWidth = 56
 
 func compactTableData(branch validator.BranchResult, verification verifier.BranchResult, theme ui.Theme, cursor, width int, showHashes bool) ([]table.Column, []table.Row) {
 	const checkWidth = 2
