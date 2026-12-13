@@ -10,6 +10,8 @@ import (
 	"github.com/nnutter/commitstack"
 
 	"github.com/nnutter/tillit/internal/daemon"
+	"github.com/nnutter/tillit/internal/pullrequest"
+	statusdata "github.com/nnutter/tillit/internal/status"
 	"github.com/nnutter/tillit/internal/ui"
 	"github.com/nnutter/tillit/internal/validator"
 	"github.com/nnutter/tillit/internal/verifier"
@@ -22,15 +24,15 @@ const (
 )
 
 // renderStatic writes the non-interactive status view.
-func renderStatic(w io.Writer, branch validator.BranchResult, verification verifier.BranchResult, daemonState daemon.State, triggers string, theme ui.Theme) error {
-	if daemonState.Rebasing {
-		_, err := fmt.Fprintln(w, statusTitle(daemonState, false, theme))
+func renderStatic(w io.Writer, snap statusdata.Snapshot, theme ui.Theme) error {
+	if snap.Daemon.Rebasing {
+		_, err := fmt.Fprintln(w, statusTitle(snap.Daemon, false, theme))
 		return err
 	}
 	if theme.ColorEnabled {
-		return renderColor(w, branch, verification, daemonState, triggers, theme)
+		return renderColor(w, snap, theme)
 	}
-	return renderPlain(w, branch, verification, daemonState, triggers, theme)
+	return renderPlain(w, snap, theme)
 }
 
 func statusTitle(daemonState daemon.State, paused bool, theme ui.Theme) string {
@@ -102,7 +104,104 @@ func styledStatusMetadata(triggers string, snapshot commitstack.Snapshot, theme 
 	return theme.BranchInfo.Render(line)
 }
 
-func renderPlain(w io.Writer, branch validator.BranchResult, verification verifier.BranchResult, daemonState daemon.State, triggers string, theme ui.Theme) error {
+// pullRequestState labels a pull request state in lower case for prose.
+func pullRequestState(pr pullrequest.Status) string {
+	if pr.Draft {
+		return "draft"
+	}
+	switch pr.State {
+	case pullrequest.StateOpen:
+		return "open"
+	case pullrequest.StateMerged:
+		return "merged"
+	case pullrequest.StateClosed:
+		return "closed"
+	default:
+		return ""
+	}
+}
+
+// formatPullRequestLine renders the pull request metadata line, or nothing
+// when the branch has no pull request information to show.
+func formatPullRequestLine(pr pullrequest.Status, theme ui.Theme) string {
+	if pr.Number <= 0 {
+		return formatMissingPullRequest(pr, theme)
+	}
+	state := pullRequestState(pr)
+	parts := []string{
+		fmt.Sprintf("PR #%d", pr.Number),
+		theme.PullRequestStyle(state).Render(state),
+	}
+	if pr.Checks != pullrequest.ChecksNone {
+		parts = append(parts, "checks "+string(pr.Checks))
+	}
+	if pr.Ready() {
+		parts = append(parts, "ready to merge")
+	}
+	if showsUnpushed(pr) {
+		parts = append(parts, "not pushed")
+	}
+	line := theme.BranchInfo.Render(strings.Join(parts, " · "))
+	if pr.URL != "" {
+		line += " · " + theme.PullRequestLink(pr.URL)
+	}
+	return line
+}
+
+// showsUnpushed reports whether the view should warn that the branch has
+// commits the pull request does not include. A merged pull request is final, so
+// a branch that rebased after the merge is not a warning.
+func showsUnpushed(pr pullrequest.Status) bool {
+	if !pr.InSync {
+		return pr.State != pullrequest.StateMerged
+	}
+	return false
+}
+
+// compactPullRequestLine renders a one-line pull request badge for the compact view.
+func compactPullRequestLine(pr pullrequest.Status, theme ui.Theme) string {
+	if pr.Number <= 0 {
+		return ""
+	}
+	state := pullRequestState(pr)
+	line := fmt.Sprintf("#%d %s", pr.Number, theme.PullRequestStyle(state).Render(state))
+	if checks := checkValidationState(pr.Checks); checks != "" {
+		line += " " + theme.ValidationStyle(checks).Render(theme.ValidationIcon(checks))
+	}
+	if showsUnpushed(pr) {
+		line += " " + theme.BaseMarker.Render("(not pushed)")
+	}
+	return theme.BranchInfo.Render(line)
+}
+
+// checkValidationState maps a check summary onto the validation states the
+// theme already styles.
+func checkValidationState(checks pullrequest.Checks) string {
+	switch checks {
+	case pullrequest.ChecksPassing:
+		return "passed"
+	case pullrequest.ChecksFailing:
+		return "failed"
+	case pullrequest.ChecksPending:
+		return "pending"
+	default:
+		return ""
+	}
+}
+
+func formatMissingPullRequest(pr pullrequest.Status, theme ui.Theme) string {
+	switch {
+	case pr.Unavailable != "":
+		return theme.BranchInfo.Render("PR unavailable: " + pr.Unavailable)
+	case pr.InSync:
+		return theme.BranchInfo.Render("PR: none")
+	default:
+		return ""
+	}
+}
+
+func renderPlain(w io.Writer, snap statusdata.Snapshot, theme ui.Theme) error {
+	branch, verification, daemonState, triggers := snap.Branch, snap.Verification, snap.Daemon, snap.Triggers
 	var b strings.Builder
 
 	b.WriteString(statusTitle(daemonState, false, theme))
@@ -119,7 +218,12 @@ func renderPlain(w io.Writer, branch validator.BranchResult, verification verifi
 			fmt.Fprintf(&b, "   base: %s", branch.Snapshot.Base)
 		}
 	}
-	b.WriteString("\n" + strings.Repeat("=", 30) + "\n\n")
+	b.WriteByte('\n')
+	if line := formatPullRequestLine(snap.PullRequest, theme); line != "" {
+		b.WriteString(line)
+		b.WriteByte('\n')
+	}
+	b.WriteString(strings.Repeat("=", 30) + "\n\n")
 
 	// Summary - plain counts, helpful scanning.
 	// This replaces invisible counts previously. Always printed.
@@ -212,13 +316,19 @@ func plainVerification(out verifier.BranchOutcome) string {
 // renderColor draws the full styled view (TTY or forced color).
 // It uses bubble's table component for commits, lipgloss for header
 // and daemon badges, and the semantic theme for state colors.
-func renderColor(w io.Writer, branch validator.BranchResult, verification verifier.BranchResult, daemonState daemon.State, triggers string, theme ui.Theme) error {
+func renderColor(w io.Writer, snap statusdata.Snapshot, theme ui.Theme) error {
+	branch, verification, daemonState, triggers := snap.Branch, snap.Verification, snap.Daemon, snap.Triggers
 	var b strings.Builder
 
 	b.WriteString(statusTitle(daemonState, false, theme))
 	b.WriteByte('\n')
 	b.WriteString(styledStatusMetadata(triggers, branch.Snapshot, theme))
-	b.WriteString("\n\n")
+	b.WriteString("\n")
+	if line := formatPullRequestLine(snap.PullRequest, theme); line != "" {
+		b.WriteString(line)
+		b.WriteString("\n")
+	}
+	b.WriteString("\n")
 
 	b.WriteString(buildSummary(branch, verification, theme))
 	b.WriteString("\n\n")
@@ -251,15 +361,32 @@ func renderColor(w io.Writer, branch validator.BranchResult, verification verifi
 }
 
 type statusReport struct {
-	Version            int            `json:"version"`
-	Daemon             string         `json:"daemon"`
-	DaemonPID          int            `json:"daemon_pid,omitzero"`
-	DaemonNeedsRestart bool           `json:"daemon_needs_restart,omitzero"`
-	Branch             string         `json:"branch"`
-	Tip                string         `json:"tip"`
-	Boundary           string         `json:"boundary"`
-	Summary            statusSummary  `json:"summary"`
-	Commits            []statusCommit `json:"commits"`
+	Version            int                `json:"version"`
+	Daemon             string             `json:"daemon"`
+	DaemonPID          int                `json:"daemon_pid,omitzero"`
+	DaemonNeedsRestart bool               `json:"daemon_needs_restart,omitzero"`
+	Branch             string             `json:"branch"`
+	Tip                string             `json:"tip"`
+	Boundary           string             `json:"boundary"`
+	PullRequest        *statusPullRequest `json:"pull_request,omitzero"`
+	Summary            statusSummary      `json:"summary"`
+	Commits            []statusCommit     `json:"commits"`
+}
+
+// statusPullRequest reports the branch's GitHub pull request.
+type statusPullRequest struct {
+	Number       int    `json:"number"`
+	URL          string `json:"url,omitempty"`
+	State        string `json:"state"`
+	Draft        bool   `json:"draft,omitzero"`
+	Mergeable    string `json:"mergeable,omitempty"`
+	MergeState   string `json:"merge_state,omitempty"`
+	Review       string `json:"review,omitempty"`
+	Checks       string `json:"checks,omitempty"`
+	Base         string `json:"base,omitempty"`
+	InSync       bool   `json:"in_sync"`
+	ReadyToMerge bool   `json:"ready_to_merge,omitzero"`
+	Unavailable  string `json:"unavailable,omitempty"`
 }
 
 type statusSummary struct {
@@ -286,7 +413,8 @@ type statusVerification struct {
 	Error  string `json:"error,omitempty"`
 }
 
-func renderJSON(w io.Writer, branch validator.BranchResult, verification verifier.BranchResult, daemonState daemon.State) error {
+func renderJSON(w io.Writer, snap statusdata.Snapshot) error {
+	branch, verification, daemonState := snap.Branch, snap.Verification, snap.Daemon
 	validCounts := countValidation(branch.Outcomes)
 	verifyCounts := countVerification(verification.Outcomes)
 
@@ -321,6 +449,7 @@ func renderJSON(w io.Writer, branch validator.BranchResult, verification verifie
 		Branch:             branch.Snapshot.Branch,
 		Tip:                branch.Snapshot.Head,
 		Boundary:           branch.Snapshot.Base,
+		PullRequest:        jsonPullRequest(snap.PullRequest),
 		Summary: statusSummary{
 			Validation: map[string]int{
 				"passed":  validCounts.passed,
@@ -342,6 +471,28 @@ func renderJSON(w io.Writer, branch validator.BranchResult, verification verifie
 		Commits: commits,
 	}
 	return json.MarshalWrite(w, rep)
+}
+
+// jsonPullRequest reports the pull request, or nil when the branch has no pull
+// request information to report.
+func jsonPullRequest(pr pullrequest.Status) *statusPullRequest {
+	if !pr.Reportable() {
+		return nil
+	}
+	return &statusPullRequest{
+		Number:       pr.Number,
+		URL:          pr.URL,
+		State:        pullRequestState(pr),
+		Draft:        pr.Draft,
+		Mergeable:    pr.Mergeable,
+		MergeState:   pr.MergeState,
+		Review:       pr.Review,
+		Checks:       string(pr.Checks),
+		Base:         pr.Base,
+		InSync:       pr.InSync,
+		ReadyToMerge: pr.Ready(),
+		Unavailable:  pr.Unavailable,
+	}
 }
 
 func daemonStatusLabel(state daemon.State) string {

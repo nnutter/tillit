@@ -16,8 +16,6 @@ import (
 	"github.com/nnutter/tillit/internal/daemon"
 	statusdata "github.com/nnutter/tillit/internal/status"
 	"github.com/nnutter/tillit/internal/ui"
-	"github.com/nnutter/tillit/internal/validator"
-	"github.com/nnutter/tillit/internal/verifier"
 )
 
 // Configure attaches the status behavior, help text, and flags to cmd.
@@ -49,6 +47,10 @@ Press r to retry the selected change, including skipped changes, or R to
 retry all failed commits.
 When all commits have passed or been skipped and fixup commits exist, press A
 to squash fixups with an interactive autosquash rebase.
+The view names the GitHub pull request that proposes the branch and links to it.
+When GitHub reports the pull request clean to merge, press m or use the Merge
+button to merge it with a merge commit. Tillit then fetches and rebases once
+after the merge so the branch follows the upstream it merged into.
 Press P to view the daemon process tree.
 Click or tap footer buttons in the main view and pop-overs, or use Tab / Shift+Tab
 (and Enter or Space) to navigate and activate them. Press ? to toggle key map help.
@@ -85,10 +87,9 @@ func (o *options) RunE(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	daemonState, branch, verification, triggers := snap.Daemon, snap.Branch, snap.Verification, snap.Triggers
 
 	if o.asJSON {
-		return renderJSON(cmd.OutOrStdout(), branch, verification, daemonState)
+		return renderJSON(cmd.OutOrStdout(), snap)
 	}
 
 	// Determine output mode.
@@ -105,7 +106,7 @@ func (o *options) RunE(cmd *cobra.Command, _ []string) error {
 
 	if o.simple {
 		theme := ui.New(false, false)
-		return renderStatic(cmd.OutOrStdout(), branch, verification, daemonState, triggers, theme)
+		return renderStatic(cmd.OutOrStdout(), snap, theme)
 	}
 
 	if shouldUseInteractive(o.interactive, isTTY) {
@@ -113,14 +114,14 @@ func (o *options) RunE(cmd *cobra.Command, _ []string) error {
 		theme := ui.Default()
 		resume := buildProgramResume(repo, o.interactive, o.interval, o.noStart, o.eager)
 		// Allow bubbletea to update theme on BackgroundColorMsg.
-		return runInteractive(cmd, repo, branch, verification, daemonState, triggers, theme, o.interval, o.noStart, o.eager, resume)
+		return runInteractive(cmd, repo, snap, theme, o.interval, o.noStart, o.eager, resume)
 	}
 
 	// Non-TTY auto plain - but still with improved header/summary (plain theme).
 	// This keeps historic substrings for scripts/tests while adding the
 	// semantic summary and branch info.
 	theme := ui.New(false, false)
-	return renderStatic(cmd.OutOrStdout(), branch, verification, daemonState, triggers, theme)
+	return renderStatic(cmd.OutOrStdout(), snap, theme)
 }
 
 func (o *options) parse(cmd *cobra.Command) error {
@@ -213,7 +214,8 @@ func isTerminal(w io.Writer) bool {
 	return false
 }
 
-func runInteractive(cmd *cobra.Command, repo string, branch validator.BranchResult, verification verifier.BranchResult, daemonState daemon.State, triggers string, theme ui.Theme, interval time.Duration, noStart, eager bool, resume *tea.ProgramResume) error {
+func runInteractive(cmd *cobra.Command, repo string, snap statusdata.Snapshot, theme ui.Theme, interval time.Duration, noStart, eager bool, resume *tea.ProgramResume) error {
+	daemonState, branch, verification := snap.Daemon, snap.Branch, snap.Verification
 	var ctrl *daemon.Controller
 	if shouldStartInProcess(daemonState.Running, noStart) {
 		ctrl, daemonState = startInProcessDaemon(cmd, repo, daemonState, eager)
@@ -226,7 +228,9 @@ func runInteractive(cmd *cobra.Command, repo string, branch validator.BranchResu
 	}
 
 	m := NewModelWithRepo(branch, verification, daemonState, theme, repo, interval)
-	m.triggers = triggers
+	m.triggers = snap.Triggers
+	m.pullRequest = snap.PullRequest
+	m.syncMainButtons()
 	m.resume = resume
 	if ctrl != nil {
 		m.setController(ctrl)
@@ -250,7 +254,7 @@ func runInteractive(cmd *cobra.Command, repo string, branch validator.BranchResu
 		// If Bubble Tea cannot start (e.g., non-TTY piped), fall back to
 		// the lipgloss table rendering so the user still gets a
 		// well-designed output.
-		if fbErr := renderStatic(out, branch, verification, daemonState, triggers, theme); fbErr != nil {
+		if fbErr := renderStatic(out, snap, theme); fbErr != nil {
 			return fmt.Errorf("run TUI and fallback: %w; %v", err, fbErr)
 		}
 		return nil
