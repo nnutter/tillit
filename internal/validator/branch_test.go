@@ -499,3 +499,39 @@ func TestValidateBranchSetsGoMaxProcs(t *testing.T) {
 	require.Equal(t, validator.StatePassed{}, result.Outcomes[1].State)
 	require.Equal(t, []string{"2", "2"}, logLines(t, logPath))
 }
+
+func TestValidateBranchAppliesConfiguredEnv(t *testing.T) {
+	t.Setenv("ANALYSIS_CONTEXT", "local")
+
+	dir := validationRepo(t)
+	logPath := filepath.Join(t.TempDir(), "env.log")
+	script := filepath.Join(t.TempDir(), "check")
+	writeFile(t, script, "#!/bin/sh\nprintf '%s\\n' \"$ANALYSIS_CONTEXT\" >> \""+logPath+"\"\n")
+	configPath := filepath.Join(dir, ".git", "tillit", "config.json")
+	writeFile(t, configPath, validationConfigJSON(t, script, "ci"))
+	writeFile(t, filepath.Join(dir, "file.txt"), "hello\n")
+	runGit(t, dir, "add", "file.txt")
+	runGit(t, dir, "commit", "-m", "configure env")
+
+	result, err := validator.ValidateBranch(t.Context(), dir)
+	require.NoError(t, err)
+	require.Len(t, result.Outcomes, 2)
+	require.Equal(t, validator.StatePassed{}, result.Outcomes[1].State)
+	require.Equal(t, []string{"ci", "ci"}, logLines(t, logPath))
+
+	// A changed environment is a different validation input, so it runs again.
+	writeFile(t, configPath, validationConfigJSON(t, script, "other"))
+	_, err = validator.ValidateBranch(t.Context(), dir)
+	require.NoError(t, err)
+	require.Equal(t, []string{"ci", "ci", "other", "other"}, logLines(t, logPath))
+}
+
+func validationConfigJSON(t *testing.T, script, context string) string {
+	t.Helper()
+	data, err := json.Marshal(map[string]any{"validate": map[string]any{
+		"command": []string{"sh", script},
+		"env":     map[string]string{"ANALYSIS_CONTEXT": context},
+	}})
+	require.NoError(t, err)
+	return string(data)
+}

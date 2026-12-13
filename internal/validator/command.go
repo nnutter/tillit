@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -78,6 +80,7 @@ func addWorktree(ctx context.Context, gitDir, dest, hash string) error {
 type validationEnv struct {
 	baseRef string
 	ref     string
+	vars    map[string]string
 }
 
 func runCommand(ctx context.Context, gitDir string, command []string, collectGoEvents bool, env validationEnv) (bool, commandOutput, error) {
@@ -200,8 +203,12 @@ func commandEnv() []string {
 
 const validationGoMaxProcs = "2"
 
-func validationCommandEnv(gh validationEnv) []string {
-	return setEnvVar(applyGitHubEnv(commandEnv(), gh), "GOMAXPROCS", validationGoMaxProcs)
+func validationCommandEnv(env validationEnv) []string {
+	variables := setEnvVar(applyGitHubEnv(commandEnv(), env), "GOMAXPROCS", validationGoMaxProcs)
+	for _, name := range slices.Sorted(maps.Keys(env.vars)) {
+		variables = setEnvVar(variables, name, env.vars[name])
+	}
+	return variables
 }
 
 //constable:pure

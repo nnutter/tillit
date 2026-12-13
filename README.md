@@ -25,6 +25,8 @@ Pass `--eager` to `tillit` to keep validating pending commits after a failure.
 Tillit reuses the latest pass or failure for the same command when the stack identities selected by `validate.triggers` match.
 The default checks the Change-Id, patch, and commit message.
 Set `validate.triggers` to a nonempty list of `change`, `code`, and `commits` to choose which identities to check.
+Set `validate.env` to a JSON object of variables that every validation command receives, such as `{"ANALYSIS_CONTEXT":"ci"}`.
+The variables override inherited values, and a later config file replaces the whole object.
 The daemon retries infrastructure errors.
 `feedback` reports cached failures and command output without rerunning checks.
 Direct `go test` commands report individual test, subtest, and build failures using Go's JSON events.
