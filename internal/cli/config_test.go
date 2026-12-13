@@ -149,3 +149,18 @@ func worktreeGitDir(t *testing.T, worktree string) string {
 	}
 	return gitDir
 }
+
+func TestConfigCommandsEditEnvironment(t *testing.T) {
+	dir := cleanRepo(t)
+
+	execute(t, dir, "config", "set", "validate.env", `{"ANALYSIS_CONTEXT":"ci","GOFLAGS":"-mod=mod"}`)
+	require.JSONEq(t, `{"ANALYSIS_CONTEXT":"ci","GOFLAGS":"-mod=mod"}`, execute(t, dir, "config", "get", "validate.env"))
+	require.Contains(t, execute(t, dir, "config", "show"), "ANALYSIS_CONTEXT")
+
+	_, err := runCLI(t, dir, "config", "append", "validate.env", "A")
+	require.ErrorContains(t, err, "JSON object")
+	_, err = runCLI(t, dir, "config", "rm", "validate.env", "A")
+	require.ErrorContains(t, err, "element")
+	_, err = runCLI(t, dir, "config", "set", "validate.env", `["A"]`)
+	require.ErrorContains(t, err, "JSON object")
+}

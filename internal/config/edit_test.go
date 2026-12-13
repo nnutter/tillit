@@ -126,3 +126,33 @@ func TestWorktreeRootScopeEditsDotTillitConfig(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "from-worktree\n", command)
 }
+
+func TestEnvironmentEditsRoundTrip(t *testing.T) {
+	gitDir := tempGitDir(t)
+	require.NoError(t, config.Set(gitDir, config.ScopeWorktree, "validate.env", config.Value{Env: map[string]string{
+		"GOFLAGS": "-mod=mod", "ANALYSIS_CONTEXT": "ci",
+	}}))
+
+	text, err := config.Get(gitDir, config.ScopeWorktree, "validate.env")
+	require.NoError(t, err)
+	require.JSONEq(t, `{"ANALYSIS_CONTEXT":"ci","GOFLAGS":"-mod=mod"}`, text)
+	require.Equal(t, map[string]string{"ANALYSIS_CONTEXT": "ci", "GOFLAGS": "-mod=mod"}, load(t, gitDir).Env)
+
+	require.NoError(t, config.Remove(gitDir, config.ScopeWorktree, "validate.env", "", false))
+	_, err = config.Get(gitDir, config.ScopeWorktree, "validate.env")
+	require.ErrorContains(t, err, "unset")
+	require.Empty(t, load(t, gitDir).Env)
+}
+
+func TestEnvironmentRejectsElementsAndInvalidNames(t *testing.T) {
+	gitDir := tempGitDir(t)
+	err := config.Set(gitDir, config.ScopeWorktree, "validate.env", config.Value{Env: map[string]string{"A=B": "x"}})
+	require.ErrorContains(t, err, "name")
+	require.ErrorContains(t, err, "A=B")
+	err = config.Append(gitDir, config.ScopeWorktree, "validate.env", "A")
+	require.ErrorContains(t, err, "JSON object")
+	err = config.Remove(gitDir, config.ScopeWorktree, "validate.env", "A", true)
+	require.ErrorContains(t, err, "element")
+	_, err = os.Stat(filepath.Join(gitDir, "tillit", "config.json"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+}

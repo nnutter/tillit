@@ -9,13 +9,27 @@ import (
 type Value struct {
 	// List holds the elements of a list key.
 	List []string
+	// Env holds the variables of a dictionary key.
+	Env map[string]string
 }
 
 // ParseSetValue reads the JSON text for key into a value.
 func ParseSetValue(key, text string) (Value, error) {
-	if err := checkKey(key); err != nil {
+	kind, err := kindOf(key)
+	if err != nil {
 		return Value{}, err
 	}
+	switch kind {
+	case dictionaryKind:
+		return parseEnvironment(key, text)
+	case listKind:
+		return parseList(key, text)
+	default:
+		return Value{}, fmt.Errorf("config key %q has an unknown shape", key)
+	}
+}
+
+func parseList(key, text string) (Value, error) {
 	values, err := parseJSONList(key, text)
 	if err != nil {
 		return Value{}, err
@@ -26,6 +40,20 @@ func ParseSetValue(key, text string) (Value, error) {
 		}
 	}
 	return Value{List: values}, nil
+}
+
+func parseEnvironment(key, text string) (Value, error) {
+	var values map[string]string
+	if err := json.Unmarshal([]byte(text), &values); err != nil {
+		return Value{}, fmt.Errorf("config key %q needs a JSON object of strings: %w", key, err)
+	}
+	if values == nil {
+		return Value{}, fmt.Errorf("config key %q needs a JSON object of strings", key)
+	}
+	if err := checkEnvironment(values); err != nil {
+		return Value{}, err
+	}
+	return Value{Env: values}, nil
 }
 
 func parseJSONList(key, text string) ([]string, error) {

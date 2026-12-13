@@ -5,6 +5,7 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -33,42 +34,69 @@ func Show(gitDir string, scope Scope) (string, error) {
 	return formatJSON(doc)
 }
 
-// Get prints one list element per line.
+// Get prints one list element per line, or a dictionary as JSON.
 func Get(gitDir string, scope Scope, key string) (string, error) {
-	if err := checkKey(key); err != nil {
+	kind, err := kindOf(key)
+	if err != nil {
 		return "", err
 	}
 	doc, err := documentFor(gitDir, scope)
 	if err != nil {
 		return "", err
 	}
-	command := doc.list(key)
-	if command == nil {
-		return "", unset(key)
+	switch kind {
+	case dictionaryKind:
+		values := doc.environment()
+		if values == nil {
+			return "", unset(key)
+		}
+		return formatEnvironment(*values)
+	case listKind:
+		command := doc.list(key)
+		if command == nil {
+			return "", unset(key)
+		}
+		if len(*command) == 0 {
+			return "", nil
+		}
+		return strings.Join(*command, "\n") + "\n", nil
+	default:
+		return "", fmt.Errorf("config key %q has an unknown shape", key)
 	}
-	if len(*command) == 0 {
-		return "", nil
-	}
-	return strings.Join(*command, "\n") + "\n", nil
 }
 
 // Set replaces a value in one config file.
 func Set(gitDir string, scope Scope, key string, value Value) error {
-	if err := checkKey(key); err != nil {
+	kind, err := kindOf(key)
+	if err != nil {
 		return err
 	}
-	if len(value.List) == 0 {
-		return fmt.Errorf("config key %q needs a value", key)
-	}
 	return update(gitDir, scope, func(doc *document) error {
-		return doc.setList(key, new(slices.Clone(value.List)))
+		switch kind {
+		case dictionaryKind:
+			if value.Env == nil {
+				return fmt.Errorf("config key %q needs a JSON object of strings", key)
+			}
+			return doc.setEnvironment(new(maps.Clone(value.Env)))
+		case listKind:
+			if len(value.List) == 0 {
+				return fmt.Errorf("config key %q needs a value", key)
+			}
+			return doc.setList(key, new(slices.Clone(value.List)))
+		default:
+			return fmt.Errorf("config key %q has an unknown shape", key)
+		}
 	})
 }
 
 // Append adds one list element.
 func Append(gitDir string, scope Scope, key, value string) error {
-	if err := checkKey(key); err != nil {
+	kind, err := kindOf(key)
+	if err != nil {
 		return err
+	}
+	if kind == dictionaryKind {
+		return fmt.Errorf("config key %q takes a JSON object of strings; use set", key)
 	}
 	return update(gitDir, scope, func(doc *document) error {
 		var command []string
@@ -79,10 +107,22 @@ func Append(gitDir string, scope Scope, key, value string) error {
 	})
 }
 
-// Remove deletes a list or all matching elements when hasValue is set.
+// Remove deletes a key or all matching list elements when hasValue is set.
 func Remove(gitDir string, scope Scope, key, value string, hasValue bool) error {
-	if err := checkKey(key); err != nil {
+	kind, err := kindOf(key)
+	if err != nil {
 		return err
+	}
+	if kind == dictionaryKind {
+		if hasValue {
+			return fmt.Errorf("config key %q takes no element values; remove it without a value", key)
+		}
+		return update(gitDir, scope, func(doc *document) error {
+			if doc.environment() == nil {
+				return unset(key)
+			}
+			return doc.setEnvironment(nil)
+		})
 	}
 	return update(gitDir, scope, func(doc *document) error {
 		current := doc.list(key)
@@ -115,6 +155,9 @@ func documentFor(gitDir string, scope Scope) (document, error) {
 	doc := document{Validate: new(validateDocument{Triggers: &triggers})}
 	if len(cfg.Command) > 0 {
 		doc.Validate.Command = &cfg.Command
+	}
+	if cfg.Env != nil {
+		doc.Validate.Env = &cfg.Env
 	}
 	return doc, nil
 }
@@ -161,6 +204,11 @@ func decodeDocument(data []byte, path string) (document, error) {
 			triggers = *values
 		}
 		if err := checkTriggers(triggers); err != nil {
+			return document{}, fmt.Errorf("read tillit config %s: %w", path, err)
+		}
+	}
+	if values := doc.environment(); values != nil {
+		if err := checkEnvironment(*values); err != nil {
 			return document{}, fmt.Errorf("read tillit config %s: %w", path, err)
 		}
 	}
@@ -222,7 +270,15 @@ func repositoryPath(gitDir string) (string, error) {
 }
 
 func formatJSON(doc document) (string, error) {
-	body, err := json.Marshal(&doc, jsontext.WithIndent("  "))
+	body, err := json.Marshal(&doc, jsontext.WithIndent("  "), json.Deterministic(true))
+	if err != nil {
+		return "", err
+	}
+	return string(body) + "\n", nil
+}
+
+func formatEnvironment(values map[string]string) (string, error) {
+	body, err := json.Marshal(values, json.Deterministic(true))
 	if err != nil {
 		return "", err
 	}

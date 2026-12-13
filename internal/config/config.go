@@ -2,6 +2,7 @@
 package config
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +14,7 @@ import (
 type Config struct {
 	Command  []string
 	Triggers []Trigger
+	Env      map[string]string
 }
 
 type document struct {
@@ -21,8 +23,16 @@ type document struct {
 
 type validateDocument struct {
 	// An empty command clears commands inherited from an earlier file.
-	Command  *[]string `json:"command,omitzero"`
-	Triggers *[]string `json:"triggers,omitzero"`
+	Command  *[]string          `json:"command,omitzero"`
+	Triggers *[]string          `json:"triggers,omitzero"`
+	Env      *map[string]string `json:"env,omitzero"`
+}
+
+func (doc document) environment() *map[string]string {
+	if doc.Validate == nil {
+		return nil
+	}
+	return doc.Validate.Env
 }
 
 func (doc document) list(key string) *[]string {
@@ -33,6 +43,22 @@ func (doc document) list(key string) *[]string {
 		return doc.Validate.Triggers
 	}
 	return doc.Validate.Command
+}
+
+func (doc *document) setEnvironment(values *map[string]string) error {
+	if values != nil {
+		if err := checkEnvironment(*values); err != nil {
+			return err
+		}
+	}
+	if doc.Validate == nil {
+		doc.Validate = new(validateDocument)
+	}
+	doc.Validate.Env = values
+	if *doc.Validate == (validateDocument{}) {
+		doc.Validate = nil
+	}
+	return nil
 }
 
 func (doc *document) setList(key string, values *[]string) error {
@@ -137,6 +163,9 @@ func applyDocument(cfg Config, doc document) Config {
 		for _, value := range *doc.Validate.Triggers {
 			cfg.Triggers = append(cfg.Triggers, Trigger(value))
 		}
+	}
+	if doc.Validate.Env != nil {
+		cfg.Env = maps.Clone(*doc.Validate.Env)
 	}
 	return cfg
 }

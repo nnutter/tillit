@@ -29,3 +29,14 @@ func TestParseSetValueReadsJSON(t *testing.T) {
 	_, err = config.ParseSetValue("validate.nope", `["x"]`)
 	require.ErrorContains(t, err, "nope")
 }
+
+func TestParseSetValueReadsJSONObject(t *testing.T) {
+	value, err := config.ParseSetValue("validate.env", `{"ANALYSIS_CONTEXT":"ci"}`)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"ANALYSIS_CONTEXT": "ci"}, value.Env)
+
+	for _, text := range []string{`["A"]`, `"A"`, `null`} {
+		_, err := config.ParseSetValue("validate.env", text)
+		require.ErrorContains(t, err, "JSON object")
+	}
+}
