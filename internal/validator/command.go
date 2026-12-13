@@ -74,12 +74,13 @@ func addWorktree(ctx context.Context, gitDir, dest, hash string) error {
 	return runGit(ctx, common, "--git-dir", common, "worktree", "add", "--detach", dest, hash)
 }
 
-type githubEnv struct {
+// validationEnv holds the values tillit sets for a validation command.
+type validationEnv struct {
 	baseRef string
 	ref     string
 }
 
-func runCommand(ctx context.Context, gitDir string, command []string, collectGoEvents bool, env githubEnv) (bool, commandOutput, error) {
+func runCommand(ctx context.Context, gitDir string, command []string, collectGoEvents bool, env validationEnv) (bool, commandOutput, error) {
 	if len(command) == 0 {
 		return false, commandOutput{}, ErrCommandNotConfigured
 	}
@@ -199,7 +200,7 @@ func commandEnv() []string {
 
 const validationGoMaxProcs = "2"
 
-func validationCommandEnv(gh githubEnv) []string {
+func validationCommandEnv(gh validationEnv) []string {
 	return setEnvVar(applyGitHubEnv(commandEnv(), gh), "GOMAXPROCS", validationGoMaxProcs)
 }
 
@@ -231,7 +232,7 @@ func githubBaseRef(target string) string {
 }
 
 //constable:pure
-func applyGitHubEnv(env []string, gh githubEnv) []string {
+func applyGitHubEnv(env []string, gh validationEnv) []string {
 	kept := make([]string, 0, len(env)+2)
 	for _, entry := range env {
 		key, _, _ := strings.Cut(entry, "=")
@@ -250,7 +251,7 @@ func applyGitHubEnv(env []string, gh githubEnv) []string {
 }
 
 //constable:pure
-func isOverriddenGitHubEnv(key string, gh githubEnv) bool {
+func isOverriddenGitHubEnv(key string, gh validationEnv) bool {
 	switch key {
 	case "GITHUB_BASE_REF":
 		return gh.baseRef != ""

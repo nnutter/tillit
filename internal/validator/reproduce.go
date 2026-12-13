@@ -87,7 +87,7 @@ func (r *reproducer) run(ctx context.Context, failure Failure, pattern string) R
 	if err := prepareBranchCheckout(ctx, r.gitDir, r.dest, r.hash); err != nil {
 		return reproductionError(result, err)
 	}
-	passed, output, err := runCommand(ctx, r.gitDir, args, true, githubEnv{baseRef: r.baseRef, ref: r.hash})
+	passed, output, err := runCommand(ctx, r.gitDir, args, true, validationEnv{baseRef: r.baseRef, ref: r.hash})
 	result.Output, result.OutputTruncated = output.Text, output.Truncated
 	if err != nil {
 		return reproductionError(result, err)

@@ -358,7 +358,7 @@ func runBranchCommand(ctx context.Context, gitDir string, command []string, outc
 		ctx = WithOutput(ctx, io.MultiWriter(outputWriter(ctx), live))
 	}
 	args, goJSON := evidenceCommand(command)
-	passed, output, err := runCommand(ctx, gitDir, args, goJSON, githubEnv{baseRef: baseRef, ref: outcome.Hash})
+	passed, output, err := runCommand(ctx, gitDir, args, goJSON, validationEnv{baseRef: baseRef, ref: outcome.Hash})
 	outcome.Evidence = new(Evidence{
 		Command: args, Output: output.Text, OutputTruncated: output.Truncated,
 		Failures: []Failure{},
