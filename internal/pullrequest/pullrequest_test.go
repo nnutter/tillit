@@ -61,6 +61,43 @@ func TestLookupKeepsTheLastReportForAnUnpushedBranch(t *testing.T) {
 	assert.Len(t, ghCalls(t, record), 1, "an unpushed branch costs no GitHub call")
 }
 
+func TestLookupRefreshesChecksAfterTheMergeRebase(t *testing.T) {
+	dir, head := initRepo(t)
+	record := installGH(t, mergedPullRequestWithPendingChecks)
+	query := Query{Repo: dir, Branch: "feature", Head: head}
+
+	merged := Lookup(t.Context(), query)
+	require.Equal(t, StateMerged, merged.State)
+	require.Equal(t, ChecksPending, merged.Checks)
+	require.Len(t, ghCalls(t, record), 1)
+
+	// The merge rebase moves the branch tip away from the remote tip, and the
+	// fetch can delete the remote-tracking branch.
+	runGit(t, dir, "commit", "--allow-empty", "-m", "rebase onto upstream")
+	query.Head = runGit(t, dir, "rev-parse", "HEAD")
+	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(record), "response.json"),
+		[]byte(mergedPullRequestWithPassingChecks), 0o600))
+
+	frozen := Lookup(t.Context(), query)
+	assert.Equal(t, StateMerged, frozen.State)
+	assert.Equal(t, ChecksPending, frozen.Checks, "a fresh observation is reused")
+	assert.False(t, frozen.InSync)
+	assert.Len(t, ghCalls(t, record), 1, "a fresh observation costs no GitHub call")
+
+	ageCache(t, dir, maxAge+time.Second)
+	settled := Lookup(t.Context(), query)
+	assert.Equal(t, StateMerged, settled.State)
+	assert.Equal(t, ChecksPassing, settled.Checks, "checks settle after the merge")
+	assert.False(t, settled.InSync)
+	calls := ghCalls(t, record)
+	require.Len(t, calls, 2, "an aged pending observation is refreshed")
+	assert.Contains(t, calls[1], "pr view 41", "the refresh asks for the pull request by number")
+
+	ageCache(t, dir, maxAge+time.Second)
+	assert.Equal(t, ChecksPassing, Lookup(t.Context(), query).Checks)
+	assert.Len(t, ghCalls(t, record), 2, "settled checks cost no further GitHub call")
+}
+
 func TestLookupReportsNoPullRequest(t *testing.T) {
 	dir, head := initRepo(t)
 	installGH(t, "[]")

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -56,10 +57,10 @@ func Lookup(ctx context.Context, q Query) Status {
 	}
 	key := cacheKey(q.Repo)
 	if !pushed {
-		return unpublishedStatus(key)
+		return unpublishedStatus(ctx, q.Repo, key)
 	}
 	if remote.Tip != q.Head {
-		return unpublishedStatus(key)
+		return unpublishedStatus(ctx, q.Repo, key)
 	}
 	if cached, hasCached := loadCache(key, remote.Tip); hasCached && isFresh(cached) {
 		return cached.status
@@ -72,14 +73,60 @@ func Lookup(ctx context.Context, q Query) Status {
 
 // unpublishedStatus reports the last observed pull request for a branch that is
 // not pushed. A pull request describes what Git last saw on the remote, so an
-// unpushed branch needs no GitHub call.
-func unpublishedStatus(key string) Status {
+// unpushed branch needs no GitHub call, with one exception: a finished pull
+// request whose checks were still running. The merge rebase moves the branch tip
+// away from the remote tip, so without that refresh the last pending observation
+// would freeze forever.
+func unpublishedStatus(ctx context.Context, repo, key string) Status {
 	cached, ok := loadLatest(key)
 	if !ok {
 		return Status{}
 	}
+	if pendingChecksAfterFinish(cached.status) && !isFresh(cached) {
+		cached.status = refreshChecks(ctx, repo, cached.status)
+		storeCache(key, cached.remoteTip, cached.status)
+	}
 	cached.status.InSync = false
 	return cached.status
+}
+
+// pendingChecksAfterFinish reports whether an observation describes a merged or
+// closed pull request whose checks had not finished.
+func pendingChecksAfterFinish(observed Status) bool {
+	if observed.Checks != ChecksPending {
+		return false
+	}
+	switch observed.State {
+	case StateMerged, StateClosed:
+		return true
+	default:
+		return false
+	}
+}
+
+// refreshChecks asks GitHub again for a known pull request by number. It keeps
+// the observed status when GitHub cannot answer, so that a failing refresh costs
+// one call per maxAge rather than one call per poll.
+func refreshChecks(ctx context.Context, repo string, observed Status) Status {
+	number := observed.Number
+	if number <= 0 {
+		return observed
+	}
+	if _, err := exec.LookPath("gh"); err != nil {
+		return observed
+	}
+	out, err := runGH(ctx, repo, "pr", "view", strconv.Itoa(number), "--json", listFields)
+	if err != nil {
+		return observed
+	}
+	var pr ghPullRequest
+	if err := json.Unmarshal(out, &pr); err != nil {
+		return observed
+	}
+	if pr.Number <= 0 {
+		return observed
+	}
+	return pr.status()
 }
 
 // isFresh reports whether a cached observation is recent enough to reuse.

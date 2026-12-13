@@ -84,6 +84,38 @@ const openPullRequest = `[
   }
 ]`
 
+const mergedPullRequestWithPendingChecks = `[
+  {
+    "number": 41,
+    "url": "https://github.com/owner/repo/pull/41",
+    "state": "MERGED",
+    "isDraft": false,
+    "mergeable": "UNKNOWN",
+    "mergeStateStatus": "UNKNOWN",
+    "reviewDecision": "APPROVED",
+    "baseRefName": "main",
+    "statusCheckRollup": [
+      {"__typename": "CheckRun", "status": "IN_PROGRESS", "conclusion": ""}
+    ]
+  }
+]`
+
+// mergedPullRequestWithPassingChecks is what `gh pr view` reports once the
+// checks of a merged pull request finish.
+const mergedPullRequestWithPassingChecks = `{
+  "number": 41,
+  "url": "https://github.com/owner/repo/pull/41",
+  "state": "MERGED",
+  "isDraft": false,
+  "mergeable": "UNKNOWN",
+  "mergeStateStatus": "UNKNOWN",
+  "reviewDecision": "APPROVED",
+  "baseRefName": "main",
+  "statusCheckRollup": [
+    {"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS"}
+  ]
+}`
+
 // configureRepo sets the identity a clone needs to commit.
 func configureRepo(t *testing.T, dir string) {
 	t.Helper()
