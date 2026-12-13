@@ -12,7 +12,7 @@ import (
 
 func TestAppendAndRemoveListValues(t *testing.T) {
 	gitDir := tempGitDir(t)
-	require.NoError(t, config.Set(gitDir, config.ScopeGlobal, "validate.command", []string{"from-global"}))
+	require.NoError(t, config.Set(gitDir, config.ScopeGlobal, "validate.command", config.Value{List: []string{"from-global"}}))
 	require.NoError(t, config.Append(gitDir, config.ScopeWorktree, "validate.command", "go"))
 	require.NoError(t, config.Append(gitDir, config.ScopeWorktree, "validate.command", "test"))
 	require.NoError(t, config.Append(gitDir, config.ScopeWorktree, "validate.command", "go"))
@@ -47,8 +47,8 @@ func TestAppendAndRemoveListValues(t *testing.T) {
 
 func TestRemoveKeyRestoresTheLowerLayer(t *testing.T) {
 	gitDir := tempGitDir(t)
-	require.NoError(t, config.Set(gitDir, config.ScopeGlobal, "validate.command", []string{"from-global"}))
-	require.NoError(t, config.Set(gitDir, config.ScopeWorktree, "validate.command", []string{"from-worktree"}))
+	require.NoError(t, config.Set(gitDir, config.ScopeGlobal, "validate.command", config.Value{List: []string{"from-global"}}))
+	require.NoError(t, config.Set(gitDir, config.ScopeWorktree, "validate.command", config.Value{List: []string{"from-worktree"}}))
 	require.NoError(t, config.Remove(gitDir, config.ScopeWorktree, "validate.command", "", false))
 
 	command, err := config.Get(gitDir, config.ScopeEffective, "validate.command")
@@ -60,10 +60,10 @@ func TestRemoveKeyRestoresTheLowerLayer(t *testing.T) {
 
 func TestEditRejectsUnknownKeys(t *testing.T) {
 	gitDir := tempGitDir(t)
-	err := config.Set(gitDir, config.ScopeWorktree, "validate.nope", []string{"x"})
+	err := config.Set(gitDir, config.ScopeWorktree, "validate.nope", config.Value{List: []string{"x"}})
 	require.ErrorContains(t, err, "key")
 	require.ErrorContains(t, err, "nope")
-	err = config.Set(gitDir, config.ScopeWorktree, "validate.command", nil)
+	err = config.Set(gitDir, config.ScopeWorktree, "validate.command", config.Value{})
 	require.ErrorContains(t, err, "value")
 	_, err = os.Stat(filepath.Join(gitDir, "tillit", "config.json"))
 	require.ErrorIs(t, err, os.ErrNotExist)
@@ -80,9 +80,9 @@ func TestTriggersReplaceAcrossLayersAndPreserveCommands(t *testing.T) {
 	gitDir := tempGitDir(t)
 	cfg := load(t, gitDir)
 	require.Equal(t, []config.Trigger{config.TriggerChange, config.TriggerCode}, cfg.Triggers)
-	require.NoError(t, config.Set(gitDir, config.ScopeGlobal, "validate.triggers", []string{"change"}))
-	require.NoError(t, config.Set(gitDir, config.ScopeWorktree, "validate.command", []string{"echo", "check"}))
-	require.NoError(t, config.Set(gitDir, config.ScopeWorktree, "validate.triggers", []string{"code"}))
+	require.NoError(t, config.Set(gitDir, config.ScopeGlobal, "validate.triggers", config.Value{List: []string{"change"}}))
+	require.NoError(t, config.Set(gitDir, config.ScopeWorktree, "validate.command", config.Value{List: []string{"echo", "check"}}))
+	require.NoError(t, config.Set(gitDir, config.ScopeWorktree, "validate.triggers", config.Value{List: []string{"code"}}))
 	cfg = load(t, gitDir)
 	require.Equal(t, []string{"echo", "check"}, cfg.Command)
 	require.Equal(t, []config.Trigger{config.TriggerCode}, cfg.Triggers)
@@ -113,8 +113,8 @@ func TestWorktreeRootScopeEditsDotTillitConfig(t *testing.T) {
 	gitDir := filepath.Join(root, ".git")
 	require.NoError(t, os.MkdirAll(gitDir, 0o755))
 
-	require.NoError(t, config.Set(gitDir, config.ScopeWorktree, "validate.command", []string{"from-worktree"}))
-	require.NoError(t, config.Set(gitDir, config.ScopeWorktreeRoot, "validate.command", []string{"from-root"}))
+	require.NoError(t, config.Set(gitDir, config.ScopeWorktree, "validate.command", config.Value{List: []string{"from-worktree"}}))
+	require.NoError(t, config.Set(gitDir, config.ScopeWorktreeRoot, "validate.command", config.Value{List: []string{"from-root"}}))
 	require.FileExists(t, filepath.Join(root, ".tillit", "config.json"))
 
 	command, err := config.Get(gitDir, config.ScopeEffective, "validate.command")
@@ -125,4 +125,34 @@ func TestWorktreeRootScopeEditsDotTillitConfig(t *testing.T) {
 	command, err = config.Get(gitDir, config.ScopeEffective, "validate.command")
 	require.NoError(t, err)
 	require.Equal(t, "from-worktree\n", command)
+}
+
+func TestEnvironmentEditsRoundTrip(t *testing.T) {
+	gitDir := tempGitDir(t)
+	require.NoError(t, config.Set(gitDir, config.ScopeWorktree, "validate.env", config.Value{Env: map[string]string{
+		"GOFLAGS": "-mod=mod", "ANALYSIS_CONTEXT": "ci",
+	}}))
+
+	text, err := config.Get(gitDir, config.ScopeWorktree, "validate.env")
+	require.NoError(t, err)
+	require.JSONEq(t, `{"ANALYSIS_CONTEXT":"ci","GOFLAGS":"-mod=mod"}`, text)
+	require.Equal(t, map[string]string{"ANALYSIS_CONTEXT": "ci", "GOFLAGS": "-mod=mod"}, load(t, gitDir).Env)
+
+	require.NoError(t, config.Remove(gitDir, config.ScopeWorktree, "validate.env", "", false))
+	_, err = config.Get(gitDir, config.ScopeWorktree, "validate.env")
+	require.ErrorContains(t, err, "unset")
+	require.Empty(t, load(t, gitDir).Env)
+}
+
+func TestEnvironmentRejectsElementsAndInvalidNames(t *testing.T) {
+	gitDir := tempGitDir(t)
+	err := config.Set(gitDir, config.ScopeWorktree, "validate.env", config.Value{Env: map[string]string{"A=B": "x"}})
+	require.ErrorContains(t, err, "name")
+	require.ErrorContains(t, err, "A=B")
+	err = config.Append(gitDir, config.ScopeWorktree, "validate.env", "A")
+	require.ErrorContains(t, err, "JSON object")
+	err = config.Remove(gitDir, config.ScopeWorktree, "validate.env", "A", true)
+	require.ErrorContains(t, err, "element")
+	_, err = os.Stat(filepath.Join(gitDir, "tillit", "config.json"))
+	require.ErrorIs(t, err, os.ErrNotExist)
 }

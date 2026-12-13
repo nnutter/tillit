@@ -35,9 +35,9 @@ func TestLoadRejectsLegacyAuditorSettings(t *testing.T) {
 	require.ErrorContains(t, err, "validate")
 	_, err = config.Show(gitDir, config.ScopeWorktree)
 	require.ErrorContains(t, err, "validate")
-	err = config.Set(gitDir, config.ScopeWorktree, "validate.command", []string{"true"})
+	err = config.Set(gitDir, config.ScopeWorktree, "validate.command", config.Value{List: []string{"true"}})
 	require.ErrorContains(t, err, "auditor")
-	err = config.Set(gitDir, config.ScopeWorktree, "auditor.validate.command", []string{"true"})
+	err = config.Set(gitDir, config.ScopeWorktree, "auditor.validate.command", config.Value{List: []string{"true"}})
 	require.ErrorContains(t, err, "auditor")
 	require.ErrorContains(t, err, "validate")
 }
@@ -99,4 +99,30 @@ func TestStampsDetectLayerChanges(t *testing.T) {
 	require.True(t, ok)
 	require.NotEqual(t, ext2, ext3)
 	require.NotEqual(t, all2, all3)
+}
+
+func TestEnvironmentReplacesTheDictionaryAcrossLayers(t *testing.T) {
+	gitDir := tempGitDir(t)
+	home, err := os.UserHomeDir()
+	require.NoError(t, err)
+	writeConfig(t, filepath.Join(home, ".config", "tillit", "config.json"), `{"validate":{"env":{"ANALYSIS_CONTEXT":"ci","GOFLAGS":"-mod=mod"}}}`)
+	writeConfig(t, filepath.Join(gitDir, "tillit", "config.json"), `{"validate":{"env":{"ONLY":"repository"}}}`)
+
+	cfg := load(t, gitDir)
+	require.Equal(t, map[string]string{"ONLY": "repository"}, cfg.Env)
+
+	historical, err := config.LoadHistorical(gitDir, []byte(`{"validate":{"env":{"FROM":"commit"}}}`))
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"FROM": "commit"}, historical.Env)
+}
+
+func TestLoadRejectsInvalidEnvironmentNames(t *testing.T) {
+	gitDir := tempGitDir(t)
+	path := filepath.Join(gitDir, "tillit", "config.json")
+	writeConfig(t, path, `{"validate":{"env":{"A=B":"x"}}}`)
+
+	_, err := config.Load(gitDir)
+	require.ErrorContains(t, err, path)
+	require.ErrorContains(t, err, "validate.env")
+	require.ErrorContains(t, err, "A=B")
 }

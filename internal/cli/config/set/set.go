@@ -38,9 +38,9 @@ func (o *options) RunE(cmd *cobra.Command, args []string) error {
 	o.scope = selected
 	o.key = args[0]
 	o.rawJSON = args[1]
-	values, err := tillitconfig.ParseSetValue(o.key, o.rawJSON)
+	value, err := tillitconfig.ParseSetValue(o.key, o.rawJSON)
 	if err != nil {
 		return err
 	}
-	return tillitconfig.Set(o.gitDir, o.scope, o.key, values)
+	return tillitconfig.Set(o.gitDir, o.scope, o.key, value)
 }

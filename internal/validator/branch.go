@@ -290,17 +290,17 @@ func validateStack(ctx context.Context, db stateDB, repo repoType, gitDir, dest,
 	if err := prepareBranchCheckout(ctx, gitDir, dest, outcome.Hash); err != nil {
 		outcome.State, outcome.Error = StateError{}, err.Error()
 	} else {
-		outcome = runBranchCommand(ctx, gitDir, validation.config.Command, outcome, baseRef, live)
+		outcome = runBranchCommand(ctx, gitDir, validation.config, outcome, baseRef, live)
 	}
 	live.Close()
 	if ctx.Err() != nil {
 		_ = clearRunningOutcome(context.WithoutCancel(ctx), db.DB, validation.commandKey, outcome.Hash)
 		return outcome, ctx.Err()
 	}
-	return finishBranchValidation(ctx, db, gitDir, dest, validation.commandKey, baseRef, stack, outcome)
+	return finishBranchValidation(ctx, db, gitDir, dest, validation.commandKey, baseRef, validation.config.Env, stack, outcome)
 }
 
-func finishBranchValidation(ctx context.Context, db stateDB, gitDir, dest, key, baseRef string, stack commitstack.Stack, outcome BranchOutcome) (BranchOutcome, error) {
+func finishBranchValidation(ctx context.Context, db stateDB, gitDir, dest, key, baseRef string, env map[string]string, stack commitstack.Stack, outcome BranchOutcome) (BranchOutcome, error) {
 	recorded, err := recordBranchOutcome(ctx, db.DB, key, stack, outcome)
 	if err != nil {
 		return outcome, fmt.Errorf("record branch validation: %w", err)
@@ -309,7 +309,7 @@ func finishBranchValidation(ctx context.Context, db stateDB, gitDir, dest, key, 
 		return skippedOutcome(stack, outcome.Base), nil
 	}
 	if isFailedState(outcome.State) {
-		if err := recordReproductions(ctx, db, gitDir, dest, key, baseRef, stack, outcome); err != nil {
+		if err := recordReproductions(ctx, db, gitDir, dest, key, baseRef, env, stack, outcome); err != nil {
 			return outcome, err
 		}
 	}
@@ -328,11 +328,11 @@ func skippedOutcome(stack commitstack.Stack, isBase bool) BranchOutcome {
 	return outcome
 }
 
-func recordReproductions(ctx context.Context, db stateDB, gitDir, dest, key, baseRef string, stack commitstack.Stack, outcome BranchOutcome) error {
+func recordReproductions(ctx context.Context, db stateDB, gitDir, dest, key, baseRef string, env map[string]string, stack commitstack.Stack, outcome BranchOutcome) error {
 	if outcome.Evidence == nil {
 		return nil
 	}
-	if !collectReproductions(ctx, gitDir, dest, outcome.Hash, baseRef, outcome.Evidence) {
+	if !collectReproductions(ctx, gitDir, dest, outcome.Hash, baseRef, env, outcome.Evidence) {
 		return nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -345,7 +345,10 @@ func recordReproductions(ctx context.Context, db stateDB, gitDir, dest, key, bas
 }
 
 func branchConfigKey(cfg config.Config) (string, error) {
-	input, err := json.Marshal(struct{ Command []string }{Command: cfg.Command})
+	input, err := json.Marshal(struct {
+		Command []string
+		Env     map[string]string `json:",omitempty"`
+	}{Command: cfg.Command, Env: cfg.Env}, json.Deterministic(true))
 	if err != nil {
 		return "", err
 	}
@@ -353,12 +356,12 @@ func branchConfigKey(cfg config.Config) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-func runBranchCommand(ctx context.Context, gitDir string, command []string, outcome BranchOutcome, baseRef string, live *liveLogWriter) BranchOutcome {
+func runBranchCommand(ctx context.Context, gitDir string, cfg config.Config, outcome BranchOutcome, baseRef string, live *liveLogWriter) BranchOutcome {
 	if live != nil {
 		ctx = WithOutput(ctx, io.MultiWriter(outputWriter(ctx), live))
 	}
-	args, goJSON := evidenceCommand(command)
-	passed, output, err := runCommand(ctx, gitDir, args, goJSON, githubEnv{baseRef: baseRef, ref: outcome.Hash})
+	args, goJSON := evidenceCommand(cfg.Command)
+	passed, output, err := runCommand(ctx, gitDir, args, goJSON, validationEnv{baseRef: baseRef, ref: outcome.Hash, vars: cfg.Env})
 	outcome.Evidence = new(Evidence{
 		Command: args, Output: output.Text, OutputTruncated: output.Truncated,
 		Failures: []Failure{},
