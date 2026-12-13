@@ -65,7 +65,7 @@ func CheckSnapshot(ctx context.Context, snapshot commitstack.Snapshot) error {
 		return nil
 	}
 	r := commitstack.New(snapshot.Repo, nil)
-	view, _, err := r.BranchView(ctx)
+	view, err := r.BranchView(ctx)
 	if err != nil {
 		return fmt.Errorf("recheck branch snapshot: %w", err)
 	}
