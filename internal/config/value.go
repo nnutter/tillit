@@ -5,19 +5,27 @@ import (
 	"fmt"
 )
 
-// ParseSetValue reads a JSON array of strings.
-func ParseSetValue(key, text string) ([]string, error) {
+// Value is one configuration value in the shape its key stores.
+type Value struct {
+	// List holds the elements of a list key.
+	List []string
+}
+
+// ParseSetValue reads the JSON text for key into a value.
+func ParseSetValue(key, text string) (Value, error) {
 	if err := checkKey(key); err != nil {
-		return nil, err
+		return Value{}, err
 	}
 	values, err := parseJSONList(key, text)
 	if err != nil {
-		return nil, err
+		return Value{}, err
 	}
 	if key == triggersKey {
-		err = checkTriggers(values)
+		if err := checkTriggers(values); err != nil {
+			return Value{}, err
+		}
 	}
-	return values, err
+	return Value{List: values}, nil
 }
 
 func parseJSONList(key, text string) ([]string, error) {

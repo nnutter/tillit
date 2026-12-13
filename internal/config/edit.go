@@ -52,16 +52,16 @@ func Get(gitDir string, scope Scope, key string) (string, error) {
 	return strings.Join(*command, "\n") + "\n", nil
 }
 
-// Set replaces a list in one config file.
-func Set(gitDir string, scope Scope, key string, values []string) error {
+// Set replaces a value in one config file.
+func Set(gitDir string, scope Scope, key string, value Value) error {
 	if err := checkKey(key); err != nil {
 		return err
 	}
-	if len(values) == 0 {
+	if len(value.List) == 0 {
 		return fmt.Errorf("config key %q needs a value", key)
 	}
 	return update(gitDir, scope, func(doc *document) error {
-		return doc.setList(key, new(slices.Clone(values)))
+		return doc.setList(key, new(slices.Clone(value.List)))
 	})
 }
 

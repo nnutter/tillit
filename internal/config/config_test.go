@@ -35,9 +35,9 @@ func TestLoadRejectsLegacyAuditorSettings(t *testing.T) {
 	require.ErrorContains(t, err, "validate")
 	_, err = config.Show(gitDir, config.ScopeWorktree)
 	require.ErrorContains(t, err, "validate")
-	err = config.Set(gitDir, config.ScopeWorktree, "validate.command", []string{"true"})
+	err = config.Set(gitDir, config.ScopeWorktree, "validate.command", config.Value{List: []string{"true"}})
 	require.ErrorContains(t, err, "auditor")
-	err = config.Set(gitDir, config.ScopeWorktree, "auditor.validate.command", []string{"true"})
+	err = config.Set(gitDir, config.ScopeWorktree, "auditor.validate.command", config.Value{List: []string{"true"}})
 	require.ErrorContains(t, err, "auditor")
 	require.ErrorContains(t, err, "validate")
 }

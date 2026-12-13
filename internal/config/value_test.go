@@ -17,7 +17,7 @@ func TestParseSetValueReadsJSON(t *testing.T) {
 		"a\"b"
 	]`)
 	require.NoError(t, err)
-	require.Equal(t, []string{"mise", "run", "all", "hello world", `a"b`}, values)
+	require.Equal(t, []string{"mise", "run", "all", "hello world", `a"b`}, values.List)
 
 	_, err = config.ParseSetValue("validate.command", `"mise run all"`)
 	require.ErrorContains(t, err, "JSON")
