@@ -27,13 +27,17 @@ const (
 	btnClose       = "close"
 )
 
-func mainButtonItems(canSquash, canMerge bool) []xdesignet.ButtonItem {
+func mainButtonItems(hasFailed, canSquash, canMerge bool) []xdesignet.ButtonItem {
 	items := []xdesignet.ButtonItem{
 		xdesignet.Button(btnDetail, "Feedback"),
 		xdesignet.Button(btnRetry, "Retry"),
 		xdesignet.Button(btnSkip, "Skip"),
-		xdesignet.ButtonSeparator(),
-		xdesignet.Button(btnRetryFailed, "Retry Failed"),
+	}
+	if hasFailed {
+		items = append(items,
+			xdesignet.ButtonSeparator(),
+			xdesignet.Button(btnRetryFailed, "Retry Failed"),
+		)
 	}
 	if canMerge {
 		items = append(items, xdesignet.Button(btnMerge, "Merge"))
