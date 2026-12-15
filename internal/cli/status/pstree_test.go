@@ -17,6 +17,38 @@ import (
 	"github.com/nnutter/tillit/internal/ui"
 )
 
+func TestPstreeArgs(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		goos string
+		want []string
+	}{
+		{
+			name: "linux keeps psmisc hide-threads flag",
+			goos: "linux",
+			want: []string{"-p", "4242", "-T"},
+		},
+		{
+			name: "darwin omits hide-threads flag and widens output",
+			goos: "darwin",
+			want: []string{"-p", "4242", "-w"},
+		},
+		{
+			name: "freebsd matches darwin",
+			goos: "freebsd",
+			want: []string{"-p", "4242", "-w"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, pstreeArgs(tc.goos, 4242))
+			if tc.goos != "linux" {
+				// Only the psmisc pstree on Linux knows -T; others reject it.
+				assert.NotContains(t, pstreeArgs(tc.goos, 4242), "-T")
+			}
+		})
+	}
+}
+
 func TestFetchProcessTree(t *testing.T) {
 	if _, err := exec.LookPath("pstree"); err != nil {
 		t.Skip("pstree not installed")

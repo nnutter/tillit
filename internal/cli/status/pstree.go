@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -28,12 +29,24 @@ type processTreeMsg struct {
 	err    error
 }
 
+// pstreeArgs returns the pstree flags for a platform. Two incompatible pstree
+// implementations exist: psmisc on Linux, and FredHucht's pstree on macOS and
+// the BSDs. Only psmisc has -T (hide threads), so a non-Linux pstree rejects
+// it. The non-Linux variant instead gets -w, because it truncates output to
+// the terminal width and this output goes to a pipe into a viewport.
+func pstreeArgs(goos string, pid int) []string {
+	if goos == "linux" {
+		return []string{"-p", strconv.Itoa(pid), "-T"}
+	}
+	return []string{"-p", strconv.Itoa(pid), "-w"}
+}
+
 func fetchProcessTree(ctx context.Context, pid int) (string, error) {
 	if pid <= 0 {
 		return "", errors.New("daemon PID is unavailable")
 	}
 	// #nosec G204 -- pid is a validated positive integer converted with strconv.Itoa.
-	cmd := exec.CommandContext(ctx, "pstree", "-p", strconv.Itoa(pid), "-T")
+	cmd := exec.CommandContext(ctx, "pstree", pstreeArgs(runtime.GOOS, pid)...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
