@@ -29,6 +29,9 @@ Set `validate.env` to a JSON object of variables that every validation command r
 The variables override inherited values, and a later config file replaces the whole object.
 The daemon retries infrastructure errors.
 `feedback` reports cached failures and command output without rerunning checks.
+Run `tillit retry <hash-or-change-id>` to schedule validation again for a commit stack without changing commits.
+An argument that starts with `I` is a Change-Id; any other argument is a commit hash.
+Unique prefixes are accepted for both.
 Direct `go test` commands report individual test, subtest, and build failures using Go's JSON events.
 Other commands report their failures at the command level.
 For supported Go test arguments, the daemon reruns failing tests with an anchored `-run` pattern in one package and records the command, output, and outcome.

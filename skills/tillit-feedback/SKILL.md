@@ -64,6 +64,23 @@ Pass `--no-start` explicitly on root `tillit` status commands anyway.
 By default, Tillit stops validating pending commits on the first failing stack, including a failing upstream base commit, so later stacks remain `pending` until earlier failures pass or are skipped.
 With `--eager`, Tillit continues validating pending commits after a failure.
 
+## Retry validation for an unchanged stack
+
+Use `tillit retry` to ask Tillit to run validation again for a commit stack whose commits did not change, such as after a transient failure or a failure caused by the environment.
+Do not use it to replace a fix: when a fixup changes a stack, Tillit validates the new stack automatically.
+Run it from the feature worktree:
+
+```sh
+tillit retry <hash-or-change-id>
+```
+
+Pass a stack tip hash from `tillit feedback --json` or the stack's Change-Id trailer.
+An argument that starts with `I` is treated as a Change-Id; any other argument is treated as a commit hash.
+Unique prefixes are accepted for both.
+The command only schedules the retry and does not start the daemon.
+If validation is already pending or running, the command reports that without an error.
+To wait for the new result, run `tillit feedback --wait --json` while the daemon is running; if the daemon is stopped, report that state and do not start Tillit.
+
 ## Decide whether the failure is resolvable
 
 Before editing code, inspect the failing commit stack and its neighbors:
