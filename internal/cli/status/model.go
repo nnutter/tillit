@@ -660,7 +660,7 @@ func (m *model) syncMainButtons() {
 	canMerge := m.pullRequest.Ready()
 	m.keys.Squash.SetEnabled(canSquash)
 	m.keys.Merge.SetEnabled(canMerge)
-	m.mainButtons.SetItems(mainButtonItems(canSquash, canMerge)...)
+	m.mainButtons.SetItems(mainButtonItems(hasFailedOutcome(m.branch.Outcomes), canSquash, canMerge)...)
 	m.resizeTableHeight()
 }
 
@@ -1763,6 +1763,13 @@ func canSquashFixups(branch validator.BranchResult, daemonState daemon.State) bo
 		}
 	}
 	return true
+}
+
+func hasFailedOutcome(outcomes []validator.BranchOutcome) bool {
+	return slices.ContainsFunc(outcomes, func(outcome validator.BranchOutcome) bool {
+		_, failed := outcome.State.(validator.StateFailed)
+		return failed
+	})
 }
 
 func hasFixups(stacks []commitstack.Stack) bool {

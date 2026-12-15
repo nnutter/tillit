@@ -643,6 +643,25 @@ func TestRetryFailedKeyResetsOnlyFailedCommits(t *testing.T) {
 	assert.Nil(t, cmd)
 }
 
+func TestRetryFailedButtonAppearsOnlyWhenACommitFailed(t *testing.T) {
+	branch, verification := sampleStatusData()
+	newModel := func(branch validator.BranchResult) model {
+		m := NewModelWithRepo(branch, verification, daemon.State{Running: true}, ui.New(false, true), "/tmp/repo", defaultRefreshInterval)
+		m.pullRequest = readyPullRequest()
+		m.syncMainButtons()
+		next, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+		return next.(model)
+	}
+
+	noFailures := stripANSI(newModel(branch).View().Content)
+	assert.NotContains(t, noFailures, "Retry Failed")
+	assert.Contains(t, noFailures, "[Feedback] [Retry] [Skip] [Merge] [View] [Hashes]")
+
+	branch.Outcomes[1].State = validator.StateFailed{}
+	withFailure := stripANSI(newModel(branch).View().Content)
+	assert.Contains(t, withFailure, "[Skip] | [Retry Failed] [Merge] [View] [Hashes]")
+}
+
 func TestRetryKeyWorksFromDetailPopover(t *testing.T) {
 	dir, branch := setupFailedRepo(t)
 	verification := verifier.BranchResult{Snapshot: branch.Snapshot}
@@ -1234,7 +1253,7 @@ func TestMainButtonsTabNavigationAndHelpBehindQuestionMark(t *testing.T) {
 	view := m.View()
 	assert.Equal(t, tea.MouseModeAllMotion, view.MouseMode)
 	plain := stripANSI(view.Content)
-	assert.Contains(t, plain, "[Feedback] [Retry] [Skip] | [Retry Failed] [View] [Hashes]")
+	assert.Contains(t, plain, "[Feedback] [Retry] [Skip] [View] [Hashes]")
 	assert.NotContains(t, plain, "[?]")
 	assert.NotContains(t, plain, "[Quit]")
 	assert.NotContains(t, plain, "tab/shift+tab")
@@ -1260,9 +1279,8 @@ func TestMainButtonsTabNavigationAndHelpBehindQuestionMark(t *testing.T) {
 	assert.Contains(t, expanded, "tab/shift+tab")
 	assert.Contains(t, expanded, "quit and stop daemon")
 
-	// Moving left across the group boundary skips the separator.
+	// Moving left walks back through the buttons to Skip.
 	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
-	next, _ = next.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
 	next, _ = next.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
 	m = next.(model)
 	assert.Contains(t, m.View().Content, ">[Skip]<")
