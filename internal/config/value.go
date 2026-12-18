@@ -11,6 +11,8 @@ type Value struct {
 	List []string
 	// Env holds the variables of a dictionary key.
 	Env map[string]string
+	// Int holds the value of an integer key.
+	Int *int
 }
 
 // ParseSetValue reads the JSON text for key into a value.
@@ -24,9 +26,25 @@ func ParseSetValue(key, text string) (Value, error) {
 		return parseEnvironment(key, text)
 	case listKind:
 		return parseList(key, text)
+	case integerKind:
+		return parseInteger(key, text)
 	default:
 		return Value{}, fmt.Errorf("config key %q has an unknown shape", key)
 	}
+}
+
+func parseInteger(key, text string) (Value, error) {
+	var value *int
+	if err := json.Unmarshal([]byte(text), &value); err != nil {
+		return Value{}, fmt.Errorf("config key %q needs a positive integer: %w", key, err)
+	}
+	if value == nil {
+		return Value{}, fmt.Errorf("config key %q needs a positive integer", key)
+	}
+	if err := checkMaxValidations(value); err != nil {
+		return Value{}, err
+	}
+	return Value{Int: value}, nil
 }
 
 func parseList(key, text string) (Value, error) {

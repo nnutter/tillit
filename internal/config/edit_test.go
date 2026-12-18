@@ -76,6 +76,45 @@ func configText(t *testing.T, gitDir string, scope config.Scope) string {
 	return text
 }
 
+func TestMaxValidationsEditsGlobalConfig(t *testing.T) {
+	gitDir := tempGitDir(t)
+	const key = "limits.max_validations"
+
+	effective, err := config.Get(gitDir, config.ScopeEffective, key)
+	require.NoError(t, err)
+	require.Equal(t, "2\n", effective)
+	_, err = config.Get(gitDir, config.ScopeGlobal, key)
+	require.ErrorContains(t, err, "unset")
+
+	err = config.Set(gitDir, config.ScopeWorktree, key, config.Value{Int: new(3)})
+	require.ErrorContains(t, err, "global")
+	require.NoFileExists(t, filepath.Join(gitDir, "tillit", "config.json"))
+
+	for _, raw := range []string{"0", "-1", "1.5", `"2"`, "null"} {
+		_, err = config.ParseSetValue(key, raw)
+		require.ErrorContains(t, err, key)
+	}
+
+	value, err := config.ParseSetValue(key, "3")
+	require.NoError(t, err)
+	require.NoError(t, config.Set(gitDir, config.ScopeGlobal, key, value))
+	setGlobal, err := config.Get(gitDir, config.ScopeGlobal, key)
+	require.NoError(t, err)
+	require.Equal(t, "3\n", setGlobal)
+	effective, err = config.Get(gitDir, config.ScopeEffective, key)
+	require.NoError(t, err)
+	require.Equal(t, "3\n", effective)
+	require.Equal(t, 3, load(t, gitDir).MaxValidations)
+
+	require.NoError(t, config.Remove(gitDir, config.ScopeGlobal, key, "", false))
+	_, err = config.Get(gitDir, config.ScopeGlobal, key)
+	require.ErrorContains(t, err, "unset")
+	effective, err = config.Get(gitDir, config.ScopeEffective, key)
+	require.NoError(t, err)
+	require.Equal(t, "2\n", effective)
+	require.Equal(t, 2, load(t, gitDir).MaxValidations)
+}
+
 func TestTriggersReplaceAcrossLayersAndPreserveCommands(t *testing.T) {
 	gitDir := tempGitDir(t)
 	cfg := load(t, gitDir)

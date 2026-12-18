@@ -83,6 +83,16 @@ func TestConfigReadsWorktreeRootFromSubdirectory(t *testing.T) {
 	require.Equal(t, "root\n", execute(t, subdir, "config", "get", "validate.command"))
 }
 
+func TestConfigValidationLimitIsGlobalOnly(t *testing.T) {
+	dir := cleanRepo(t)
+	require.Equal(t, "2\n", execute(t, dir, "config", "get", "limits.max_validations"))
+	_, err := runCLI(t, dir, "config", "set", "limits.max_validations", "3")
+	require.ErrorContains(t, err, "global")
+	execute(t, dir, "config", "set", "--global", "limits.max_validations", "3")
+	require.Equal(t, "3\n", execute(t, dir, "config", "get", "limits.max_validations"))
+	require.Equal(t, "3\n", execute(t, dir, "config", "get", "--global", "limits.max_validations"))
+}
+
 func TestConfigCompletesKeys(t *testing.T) {
 	args := []string{"config", "get", "validate.c"}
 	require.Contains(t, complete(t, args...), "validate.command\n")
