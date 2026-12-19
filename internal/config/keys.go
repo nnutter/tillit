@@ -6,9 +6,10 @@ import (
 )
 
 const (
-	commandKey  = "validate.command"
-	triggersKey = "validate.triggers"
-	envKey      = "validate.env"
+	commandKey        = "validate.command"
+	triggersKey       = "validate.triggers"
+	envKey            = "validate.env"
+	maxValidationsKey = "limits.max_validations"
 )
 
 // valueKind distinguishes the value shape a configuration key stores.
@@ -17,6 +18,7 @@ type valueKind int
 const (
 	listKind valueKind = iota
 	dictionaryKind
+	integerKind
 )
 
 func kindOf(key string) (valueKind, error) {
@@ -25,6 +27,8 @@ func kindOf(key string) (valueKind, error) {
 		return listKind, nil
 	case envKey:
 		return dictionaryKind, nil
+	case maxValidationsKey:
+		return integerKind, nil
 	}
 	if key == "auditor" || strings.HasPrefix(key, "auditor.") {
 		return 0, fmt.Errorf("config key %q was removed; use validate instead of auditor", key)
@@ -66,9 +70,19 @@ func checkTriggers(values []string) error {
 	return nil
 }
 
+func checkMaxValidations(value *int) error {
+	if value == nil {
+		return nil
+	}
+	if *value < 1 {
+		return fmt.Errorf("config key %q must be at least 1", maxValidationsKey)
+	}
+	return nil
+}
+
 // Keys returns the recognized configuration keys.
 func Keys() []string {
-	return []string{commandKey, envKey, triggersKey}
+	return []string{commandKey, envKey, maxValidationsKey, triggersKey}
 }
 
 // checkEnvironment rejects variable names and values that a child process

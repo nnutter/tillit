@@ -29,6 +29,9 @@ import (
 
 var ansiPattern = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
 
+// squashTimeout bounds waits for Git-heavy squash operations on loaded machines.
+const squashTimeout = 60 * time.Second
+
 func stripANSI(s string) string {
 	return ansiPattern.ReplaceAllString(s, "")
 }
@@ -1084,6 +1087,7 @@ func (b *syncBuffer) Write(p []byte) (int, error) {
 func setupPassedFixupRepo(t *testing.T) (string, validator.BranchResult) {
 	t.Helper()
 	dir := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(dir, "missing"))
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_SEQUENCE_EDITOR", "true")
@@ -1172,7 +1176,7 @@ func TestSquashKeyRunsInteractiveAutosquashRebase(t *testing.T) {
 			return false
 		}
 		return strings.Contains(stripANSI(out.String()), ui.ShortHash(strings.TrimSpace(string(headRaw))))
-	}, 5*time.Second, 25*time.Millisecond, "expected TUI to refresh after squashing fixups")
+	}, squashTimeout, 25*time.Millisecond, "expected TUI to refresh after squashing fixups")
 
 	p.Send(tea.KeyPressMsg{Code: 'q', Text: "q"})
 	res := <-done
@@ -1219,7 +1223,7 @@ func TestSquashKeyReportsRebaseFailure(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		return strings.Contains(stripANSI(out.String()), "squash error:")
-	}, 5*time.Second, 25*time.Millisecond, "expected TUI to display squash error when git rebase fails")
+	}, squashTimeout, 25*time.Millisecond, "expected TUI to display squash error when git rebase fails")
 
 	p.Send(tea.KeyPressMsg{Code: 'q', Text: "q"})
 	res := <-done

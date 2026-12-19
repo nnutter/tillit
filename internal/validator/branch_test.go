@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -498,6 +499,66 @@ func TestValidateBranchSetsGoMaxProcs(t *testing.T) {
 	require.Equal(t, validator.StatePassed{}, result.Outcomes[0].State)
 	require.Equal(t, validator.StatePassed{}, result.Outcomes[1].State)
 	require.Equal(t, []string{"2", "2"}, logLines(t, logPath))
+}
+
+func TestValidateBranchHonorsGlobalMaxValidations(t *testing.T) {
+	gittest.WithSetenvEnviron(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, "missing"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	writeFile(t, filepath.Join(home, ".config", "tillit", "config.json"), `{"limits": {"max_validations": 1}}`)
+	release := filepath.Join(t.TempDir(), "release")
+	script := `touch "$1"; while [ ! -f "$2" ]; do sleep 0.02; done`
+	newRepo := func(start string) string {
+		t.Helper()
+		dir := t.TempDir()
+		runGit(t, dir, "init", "-b", "feature")
+		runGit(t, dir, "config", "user.name", "Test")
+		runGit(t, dir, "config", "user.email", "test@example.com")
+		runGit(t, dir, "commit", "--allow-empty", "-m", "base")
+		base := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
+		runGit(t, dir, "update-ref", "refs/remotes/origin/main", base)
+		runGit(t, dir, "config", "branch.feature.remote", ".")
+		runGit(t, dir, "config", "branch.feature.merge", "refs/remotes/origin/main")
+		runGit(t, dir, "commit", "--allow-empty", "-m", "change")
+		data, err := json.Marshal(map[string]any{"validate": map[string]any{
+			"command": []string{"sh", "-c", script, "sh", start, release},
+		}})
+		require.NoError(t, err)
+		writeFile(t, filepath.Join(dir, ".git", "tillit", "config.json"), string(data))
+		return dir
+	}
+
+	firstStart := filepath.Join(t.TempDir(), "first-started")
+	secondStart := filepath.Join(t.TempDir(), "second-started")
+	firstRepo := newRepo(firstStart)
+	secondRepo := newRepo(secondStart)
+
+	firstDone := make(chan error, 1)
+	go func() {
+		_, err := validator.ValidateBranch(t.Context(), firstRepo)
+		firstDone <- err
+	}()
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(firstStart)
+		return err == nil
+	}, 5*time.Second, 10*time.Millisecond, "first validation did not start")
+
+	secondDone := make(chan error, 1)
+	go func() {
+		_, err := validator.ValidateBranch(t.Context(), secondRepo)
+		secondDone <- err
+	}()
+	time.Sleep(250 * time.Millisecond)
+	_, err := os.Stat(secondStart)
+	require.ErrorIs(t, err, os.ErrNotExist, "second validation started while the only slot was held")
+
+	writeFile(t, release, "go\n")
+	require.NoError(t, <-firstDone)
+	require.NoError(t, <-secondDone)
+	_, err = os.Stat(secondStart)
+	require.NoError(t, err, "second validation did not run after the slot was released")
 }
 
 func TestValidateBranchAppliesConfiguredEnv(t *testing.T) {

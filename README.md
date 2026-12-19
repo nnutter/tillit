@@ -27,6 +27,9 @@ The default checks the Change-Id, patch, and commit message.
 Set `validate.triggers` to a nonempty list of `change`, `code`, and `commits` to choose which identities to check.
 Set `validate.env` to a JSON object of variables that every validation command receives, such as `{"ANALYSIS_CONTEXT":"ci"}`.
 The variables override inherited values, and a later config file replaces the whole object.
+Tillit runs at most two validation commands at a time across all worktrees for the current user.
+Set `limits.max_validations` in the global configuration to change the limit, for example `tillit config set --global limits.max_validations 4`.
+The slot lock files live under `~/.cache/tillit/slots` on Linux and `~/Library/Caches/tillit/slots` on macOS, and the slot stays held through the validation's isolated reproductions.
 The daemon retries infrastructure errors.
 `feedback` reports cached failures and command output without rerunning checks.
 Run `tillit retry <hash-or-change-id>` to schedule validation again for a commit stack without changing commits.

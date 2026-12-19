@@ -1726,6 +1726,8 @@ func updateMergeMsg(m *model, msg mergeMsg) (tea.Model, tea.Cmd) {
 	return *m, m.refreshCmd()
 }
 
+const squashRefreshTimeout = 30 * time.Second
+
 func squashFixups(m *model) (tea.Model, tea.Cmd) {
 	if m.repo == "" {
 		return *m, nil
@@ -1739,7 +1741,7 @@ func squashFixups(m *model) (tea.Model, tea.Cmd) {
 	cmd.Dir = repo
 	cmd.Env = append(os.Environ(), "GIT_EDITOR=/usr/bin/true")
 	return *m, tea.ExecProcess(cmd, func(err error) tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), squashRefreshTimeout)
 		defer cancel()
 		return squashMsg{status: fetchStatusMsg(ctx, repo), err: err}
 	})

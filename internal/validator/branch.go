@@ -13,6 +13,7 @@ import (
 
 	"github.com/nnutter/tillit/internal/config"
 	"github.com/nnutter/tillit/internal/repository"
+	"github.com/nnutter/tillit/internal/slots"
 )
 
 type repoType = *git.Repository
@@ -272,6 +273,12 @@ func validateStack(ctx context.Context, db stateDB, repo repoType, gitDir, dest,
 	if len(validation.config.Command) == 0 {
 		return outcome, nil
 	}
+
+	lease, err := slots.Acquire(ctx, validation.config.MaxValidations)
+	if err != nil {
+		return outcome, err
+	}
+	defer lease.Release()
 
 	// Persist a transient "running" state so tillit shows progress
 	// instead of "pending" while the command executes.

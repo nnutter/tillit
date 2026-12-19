@@ -42,6 +42,35 @@ func TestLoadRejectsLegacyAuditorSettings(t *testing.T) {
 	require.ErrorContains(t, err, "validate")
 }
 
+func TestLoadValidationLimitDefaultsAndReadsOnlyGlobalConfig(t *testing.T) {
+	gitDir := tempGitDir(t)
+	cfg := load(t, gitDir)
+	require.Equal(t, 2, config.DefaultMaxValidations)
+	require.Equal(t, config.DefaultMaxValidations, cfg.MaxValidations)
+
+	home, err := os.UserHomeDir()
+	require.NoError(t, err)
+	writeConfig(t, filepath.Join(home, ".config", "tillit", "config.json"), `{
+		"limits": {"max_validations": 4}
+	}`)
+	cfg = load(t, gitDir)
+	require.Equal(t, 4, cfg.MaxValidations)
+	historical, err := config.LoadHistorical(gitDir, nil)
+	require.NoError(t, err)
+	require.Equal(t, 4, historical.MaxValidations)
+}
+
+func TestLoadRejectsValidationLimitOutsideGlobalConfig(t *testing.T) {
+	gitDir := tempGitDir(t)
+	path := filepath.Join(gitDir, "tillit", "config.json")
+	writeConfig(t, path, `{"limits": {"max_validations": 1}}`)
+	_, err := config.Load(gitDir)
+	require.ErrorContains(t, err, path)
+	require.ErrorContains(t, err, "global")
+	_, err = config.LoadHistorical(gitDir, []byte(`{"limits": {"max_validations": 1}}`))
+	require.ErrorContains(t, err, "global")
+}
+
 func tempGitDir(t *testing.T) string {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())

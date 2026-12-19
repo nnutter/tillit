@@ -44,31 +44,66 @@ func Get(gitDir string, scope Scope, key string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return valueText(doc, kind, key)
+}
+
+func valueText(doc document, kind valueKind, key string) (string, error) {
 	switch kind {
 	case dictionaryKind:
-		values := doc.environment()
-		if values == nil {
-			return "", unset(key)
-		}
-		return formatEnvironment(*values)
+		return environmentText(doc, key)
 	case listKind:
-		command := doc.list(key)
-		if command == nil {
-			return "", unset(key)
-		}
-		if len(*command) == 0 {
-			return "", nil
-		}
-		return strings.Join(*command, "\n") + "\n", nil
+		return listText(doc, key)
+	case integerKind:
+		return integerText(doc, key)
 	default:
 		return "", fmt.Errorf("config key %q has an unknown shape", key)
 	}
+}
+
+func environmentText(doc document, key string) (string, error) {
+	values := doc.environment()
+	if values == nil {
+		return "", unset(key)
+	}
+	return formatEnvironment(*values)
+}
+
+func listText(doc document, key string) (string, error) {
+	command := doc.list(key)
+	if command == nil {
+		return "", unset(key)
+	}
+	if len(*command) == 0 {
+		return "", nil
+	}
+	return strings.Join(*command, "\n") + "\n", nil
+}
+
+func integerText(doc document, key string) (string, error) {
+	value := doc.maxValidations()
+	if value == nil {
+		return "", unset(key)
+	}
+	return fmt.Sprintf("%d\n", *value), nil
+}
+
+func checkKeyScope(scope Scope, key string) error {
+	if key != maxValidationsKey {
+		return nil
+	}
+	if scope == ScopeGlobal {
+		return nil
+	}
+	return fmt.Errorf("config key %q can only be edited with --global", key)
 }
 
 // Set replaces a value in one config file.
 func Set(gitDir string, scope Scope, key string, value Value) error {
 	kind, err := kindOf(key)
 	if err != nil {
+		return err
+	}
+	if err := checkKeyScope(scope, key); err != nil {
 		return err
 	}
 	return update(gitDir, scope, func(doc *document) error {
@@ -83,6 +118,11 @@ func Set(gitDir string, scope Scope, key string, value Value) error {
 				return fmt.Errorf("config key %q needs a value", key)
 			}
 			return doc.setList(key, new(slices.Clone(value.List)))
+		case integerKind:
+			if value.Int == nil {
+				return fmt.Errorf("config key %q needs a positive integer", key)
+			}
+			return doc.setMaxValidations(value.Int)
 		default:
 			return fmt.Errorf("config key %q has an unknown shape", key)
 		}
@@ -95,8 +135,14 @@ func Append(gitDir string, scope Scope, key, value string) error {
 	if err != nil {
 		return err
 	}
-	if kind == dictionaryKind {
+	if err := checkKeyScope(scope, key); err != nil {
+		return err
+	}
+	switch kind {
+	case dictionaryKind:
 		return fmt.Errorf("config key %q takes a JSON object of strings; use set", key)
+	case integerKind:
+		return fmt.Errorf("config key %q takes a positive integer; use set", key)
 	}
 	return update(gitDir, scope, func(doc *document) error {
 		var command []string
@@ -113,17 +159,44 @@ func Remove(gitDir string, scope Scope, key, value string, hasValue bool) error 
 	if err != nil {
 		return err
 	}
-	if kind == dictionaryKind {
-		if hasValue {
-			return fmt.Errorf("config key %q takes no element values; remove it without a value", key)
-		}
-		return update(gitDir, scope, func(doc *document) error {
-			if doc.environment() == nil {
-				return unset(key)
-			}
-			return doc.setEnvironment(nil)
-		})
+	if err := checkKeyScope(scope, key); err != nil {
+		return err
 	}
+	switch kind {
+	case dictionaryKind:
+		return removeDictionary(gitDir, scope, key, hasValue)
+	case integerKind:
+		return removeInteger(gitDir, scope, key, hasValue)
+	default:
+		return removeList(gitDir, scope, key, value, hasValue)
+	}
+}
+
+func removeDictionary(gitDir string, scope Scope, key string, hasValue bool) error {
+	if hasValue {
+		return fmt.Errorf("config key %q takes no element values; remove it without a value", key)
+	}
+	return update(gitDir, scope, func(doc *document) error {
+		if doc.environment() == nil {
+			return unset(key)
+		}
+		return doc.setEnvironment(nil)
+	})
+}
+
+func removeInteger(gitDir string, scope Scope, key string, hasValue bool) error {
+	if hasValue {
+		return fmt.Errorf("config key %q takes no element values; remove it without a value", key)
+	}
+	return update(gitDir, scope, func(doc *document) error {
+		if doc.maxValidations() == nil {
+			return unset(key)
+		}
+		return doc.setMaxValidations(nil)
+	})
+}
+
+func removeList(gitDir string, scope Scope, key, value string, hasValue bool) error {
 	return update(gitDir, scope, func(doc *document) error {
 		current := doc.list(key)
 		if current == nil {
@@ -152,7 +225,10 @@ func documentFor(gitDir string, scope Scope) (document, error) {
 	for _, trigger := range cfg.Triggers {
 		triggers = append(triggers, string(trigger))
 	}
-	doc := document{Validate: new(validateDocument{Triggers: &triggers})}
+	doc := document{
+		Validate: new(validateDocument{Triggers: &triggers}),
+		Limits:   new(limitsDocument{MaxValidations: new(cfg.MaxValidations)}),
+	}
 	if len(cfg.Command) > 0 {
 		doc.Validate.Command = &cfg.Command
 	}
@@ -186,6 +262,16 @@ func decodeDocument(data []byte, path string) (document, error) {
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return document{}, fmt.Errorf("read tillit config %s: %w", path, err)
 	}
+	if err := checkDocumentEnvelope(data, doc, path); err != nil {
+		return document{}, err
+	}
+	if err := checkDocumentValues(doc, path); err != nil {
+		return document{}, err
+	}
+	return doc, nil
+}
+
+func checkDocumentEnvelope(data []byte, doc document, path string) error {
 	var envelope struct {
 		Auditor  jsontext.Value `json:"auditor"`
 		Validate struct {
@@ -193,26 +279,36 @@ func decodeDocument(data []byte, path string) (document, error) {
 		} `json:"validate"`
 	}
 	if err := json.Unmarshal(data, &envelope); err != nil {
-		return document{}, fmt.Errorf("read tillit config %s: %w", path, err)
+		return fmt.Errorf("read tillit config %s: %w", path, err)
 	}
 	if len(envelope.Auditor) > 0 {
-		return document{}, fmt.Errorf("read tillit config %s: auditor section was removed; move its settings to validate", path)
+		return fmt.Errorf("read tillit config %s: auditor section was removed; move its settings to validate", path)
 	}
-	if len(envelope.Validate.Triggers) > 0 {
-		var triggers []string
-		if values := doc.list(triggersKey); values != nil {
-			triggers = *values
-		}
-		if err := checkTriggers(triggers); err != nil {
-			return document{}, fmt.Errorf("read tillit config %s: %w", path, err)
-		}
+	if len(envelope.Validate.Triggers) == 0 {
+		return nil
 	}
+	var triggers []string
+	if values := doc.list(triggersKey); values != nil {
+		triggers = *values
+	}
+	if err := checkTriggers(triggers); err != nil {
+		return fmt.Errorf("read tillit config %s: %w", path, err)
+	}
+	return nil
+}
+
+func checkDocumentValues(doc document, path string) error {
 	if values := doc.environment(); values != nil {
 		if err := checkEnvironment(*values); err != nil {
-			return document{}, fmt.Errorf("read tillit config %s: %w", path, err)
+			return fmt.Errorf("read tillit config %s: %w", path, err)
 		}
 	}
-	return doc, nil
+	if value := doc.maxValidations(); value != nil {
+		if err := checkMaxValidations(value); err != nil {
+			return fmt.Errorf("read tillit config %s: %w", path, err)
+		}
+	}
+	return nil
 }
 
 func update(gitDir string, scope Scope, fn func(*document) error) error {
