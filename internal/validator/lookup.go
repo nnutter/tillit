@@ -2,7 +2,6 @@ package validator
 
 import (
 	"context"
-	json "encoding/json/v2"
 	"errors"
 	"fmt"
 
@@ -13,29 +12,40 @@ import (
 	"github.com/nnutter/tillit/internal/config"
 )
 
+type tierValidation struct {
+	tier    config.Tier
+	command []string
+	key     string
+}
+
 type stackValidation struct {
-	outcome    BranchOutcome
-	config     config.Config
-	configErr  error
-	commandKey string
+	outcome   BranchOutcome
+	config    config.Config
+	configErr error
+	tiers     []tierValidation
 }
 
 func (v *stackValidation) readOutcome(ctx context.Context, store validationStore, stack commitstack.Stack, isBase bool) error {
-	if store.db == nil {
-		return nil
+	comparisons := make([]validationRun, len(v.tiers))
+	if store.db != nil {
+		for i, tier := range v.tiers {
+			run, err := readValidationRun(ctx, store, stack, tier.key, tier.tier, v.config.Triggers)
+			if err != nil {
+				return fmt.Errorf("read branch validation: %w", err)
+			}
+			outcome, err := applyTierRun(v.outcome.Tiers[i], run)
+			if err != nil {
+				return fmt.Errorf("decode validation evidence: %w", err)
+			}
+			v.outcome.Tiers[i] = outcome
+			comparison, err := comparisonRun(ctx, store, stack, tier.key, tier.tier, run)
+			if err != nil {
+				return fmt.Errorf("read related branch validation: %w", err)
+			}
+			comparisons[i] = comparison
+		}
 	}
-	run, err := readValidationRun(ctx, store, stack, v.commandKey, v.config.Triggers)
-	if err != nil {
-		return fmt.Errorf("read branch validation: %w", err)
-	}
-	if err := applyValidationRun(&v.outcome, run); err != nil {
-		return err
-	}
-	comparison, err := comparisonRun(ctx, store, stack, v.commandKey, run)
-	if err != nil {
-		return fmt.Errorf("read related branch validation: %w", err)
-	}
-	v.outcome.Identities = compareValidationIdentities(stack, comparison, isBase)
+	v.outcome.Identities = aggregateValidationIdentities(stack, comparisons, isBase)
 	return nil
 }
 
@@ -55,42 +65,24 @@ func lookupStackValidation(ctx context.Context, store validationStore, repo repo
 		validation.outcome.configError = true
 		return validation, nil
 	}
-	validation.commandKey, err = branchConfigKey(validation.config)
+	validation.tiers, err = buildStackTiers(validation.config)
 	if err != nil {
 		return validation, err
+	}
+	validation.outcome.Tiers = make([]TierOutcome, len(validation.tiers))
+	for i, tier := range validation.tiers {
+		validation.outcome.Tiers[i] = TierOutcome{Tier: tier.tier, State: StatePending{}}
+	}
+	if len(validation.tiers) == 0 {
+		validation.outcome.State, validation.outcome.Error = StateError{}, ErrCommandNotConfigured.Error()
+		validation.outcome.configError = true
+		return validation, nil
 	}
 	if err := validation.readOutcome(ctx, store, stack, isBase); err != nil {
 		return validation, err
 	}
-	if _, skipped := validation.outcome.State.(StateSkipped); skipped {
-		return validation, nil
-	}
-	if len(validation.config.Command) == 0 {
-		validation.outcome.State, validation.outcome.Error = StateError{}, ErrCommandNotConfigured.Error()
-		validation.outcome.configError = true
-	}
+	refreshAggregateFields(&validation.outcome)
 	return validation, nil
-}
-
-func applyValidationRun(outcome *BranchOutcome, run validationRun) error {
-	if run.state == nil {
-		return nil
-	}
-	if _, ok := run.state.(StateRetry); ok {
-		return nil
-	}
-	outcome.State, outcome.Error = run.state, run.failure
-	switch run.state.(type) {
-	case StatePassed, StateFailed:
-		outcome.TestedTip = run.tip
-	case StateError, StatePending, StateRetry, StateRunning, StateSkipped:
-	}
-	if run.evidence != "" {
-		if err := json.Unmarshal([]byte(run.evidence), &outcome.Evidence); err != nil {
-			return fmt.Errorf("decode validation evidence: %w", err)
-		}
-	}
-	return nil
 }
 
 func pendingStackOutcome(stack commitstack.Stack, isBase bool) BranchOutcome {

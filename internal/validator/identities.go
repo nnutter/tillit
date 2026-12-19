@@ -1,6 +1,10 @@
 package validator
 
-import "github.com/nnutter/commitstack"
+import (
+	"slices"
+
+	"github.com/nnutter/commitstack"
+)
 
 // IdentityStatus compares the current stack with its validation history.
 type IdentityStatus struct {
@@ -22,6 +26,58 @@ func compareValidationIdentities(stack commitstack.Stack, run validationRun, isB
 		}
 	}
 	return status
+}
+
+func aggregateValidationIdentities(stack commitstack.Stack, runs []validationRun, isBase bool) IdentityStatus {
+	if len(runs) == 0 {
+		return compareValidationIdentities(stack, validationRun{}, isBase)
+	}
+	statuses := make([]IdentityStatus, 0, len(runs))
+	for _, run := range runs {
+		statuses = append(statuses, compareValidationIdentities(stack, run, isBase))
+	}
+	if len(statuses) == 1 {
+		return statuses[0]
+	}
+	return IdentityStatus{
+		Change:  combineIdentityValues(identityValues(statuses, func(status IdentityStatus) string { return status.Change })),
+		Code:    combineIdentityValues(identityValues(statuses, func(status IdentityStatus) string { return status.Code })),
+		Commits: combineIdentityValues(identityValues(statuses, func(status IdentityStatus) string { return status.Commits })),
+		Warning: statuses[0].Warning,
+	}
+}
+
+func identityValues(statuses []IdentityStatus, pick func(IdentityStatus) string) []string {
+	values := make([]string, 0, len(statuses))
+	for _, status := range statuses {
+		values = append(values, pick(status))
+	}
+	return values
+}
+
+func combineIdentityValues(values []string) string {
+	if slices.Contains(values, "stale") {
+		return "stale"
+	}
+	if slices.Contains(values, "new") {
+		return "new"
+	}
+	if slices.Contains(values, "—") {
+		return "—"
+	}
+	if allIdentityValues(values, "ok") {
+		return "ok"
+	}
+	return values[0]
+}
+
+func allIdentityValues(values []string, want string) bool {
+	for _, value := range values {
+		if value != want {
+			return false
+		}
+	}
+	return len(values) > 0
 }
 
 func compareCodeIdentity(stack commitstack.Stack, run validationRun) string {
