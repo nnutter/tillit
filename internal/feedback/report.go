@@ -68,12 +68,37 @@ func WriteText(w io.Writer, report Report) error {
 		if commit.Reused() {
 			_, _ = fmt.Fprintf(&text, "  Tested tip %s\n", commit.TestedTip)
 		}
-		if commit.Evidence != nil {
-			FormatEvidence(&text, commit.Evidence)
-		}
+		printCommitEvidence(&text, commit)
 	}
 	_, err := io.WriteString(w, text.String())
 	return err
+}
+
+func printCommitEvidence(w *strings.Builder, commit CommitReport) {
+	if len(commit.Tiers) > 1 {
+		printTierEvidence(w, commit.Tiers)
+		return
+	}
+	if commit.Evidence != nil {
+		FormatEvidence(w, commit.Evidence)
+	}
+}
+
+func printTierEvidence(w *strings.Builder, tiers []validator.TierOutcome) {
+	for _, tier := range tiers {
+		if tier.Error == "" {
+			if tier.Evidence == nil {
+				continue
+			}
+		}
+		_, _ = fmt.Fprintf(w, "  Tier %d (%s)\n", tier.Tier, tier.State)
+		if tier.Error != "" {
+			_, _ = fmt.Fprintf(w, "  %s\n", tier.Error)
+		}
+		if tier.Evidence != nil {
+			FormatEvidence(w, tier.Evidence)
+		}
+	}
 }
 
 // FormatEvidence appends a plain-text representation of validation evidence

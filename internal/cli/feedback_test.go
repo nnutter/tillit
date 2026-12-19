@@ -200,6 +200,63 @@ func TestFeedbackExplainsFailedBaseCommit(t *testing.T) {
 	require.Contains(t, plain, "first in Git history")
 }
 
+func TestFeedbackReportsEachValidationTier(t *testing.T) {
+	dir := cleanRepo(t)
+	repo, err := git.PlainOpen(dir)
+	require.NoError(t, err)
+	defer func() { _ = repo.Close() }()
+	wt, err := repo.Worktree()
+	require.NoError(t, err)
+	head, err := wt.Commit("feature change", &git.CommitOptions{
+		Author:            new(object.Signature{Name: "Test", Email: "test@example.com", When: time.Now()}),
+		AllowEmptyCommits: true,
+	})
+	require.NoError(t, err)
+	configData, err := json.Marshal(map[string]any{"validate": map[string]any{
+		"tier1": map[string]any{"command": []string{"sh", "-c", "echo tier-one-output"}},
+		"tier2": map[string]any{"command": []string{"sh", "-c", "echo tier-two-output; [ \"$(git rev-parse HEAD)\" != '" + head.String() + "' ]"}},
+	}})
+	require.NoError(t, err)
+	configPath := filepath.Join(dir, ".git", "tillit", "config.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(configPath), 0o755))
+	require.NoError(t, os.WriteFile(configPath, configData, 0o644))
+
+	result, err := validator.ValidateBranch(t.Context(), dir)
+	require.NoError(t, err)
+	require.Equal(t, validator.StatePassed{}, result.Outcomes[0].State)
+	require.Equal(t, validator.StateFailed{}, result.Outcomes[1].State)
+
+	rawJSON := execute(t, dir, "feedback", "--json")
+	var report struct {
+		Commits []struct {
+			Hash  string `json:"commit"`
+			State string `json:"validation"`
+			Tiers []struct {
+				Tier       int                 `json:"tier"`
+				Validation string              `json:"validation"`
+				Evidence   *validator.Evidence `json:"evidence"`
+			} `json:"tiers"`
+		} `json:"commits"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(rawJSON), &report))
+	require.Len(t, report.Commits, 2)
+	feature := report.Commits[1]
+	require.Equal(t, head.String(), feature.Hash)
+	require.Equal(t, "failed", feature.State)
+	require.Len(t, feature.Tiers, 2)
+	require.Equal(t, 1, feature.Tiers[0].Tier)
+	require.Equal(t, "passed", feature.Tiers[0].Validation)
+	require.Equal(t, 2, feature.Tiers[1].Tier)
+	require.Equal(t, "failed", feature.Tiers[1].Validation)
+	require.NotNil(t, feature.Tiers[1].Evidence)
+	require.Contains(t, feature.Tiers[1].Evidence.Output, "tier-two-output")
+
+	plain := execute(t, dir, "feedback")
+	require.Contains(t, plain, "Tier 1 (passed)")
+	require.Contains(t, plain, "Tier 2 (failed)")
+	require.Contains(t, plain, "tier-two-output")
+}
+
 func checkBuildFailure(t *testing.T, failures []validator.Failure) []validator.Failure {
 	t.Helper()
 	var tests []validator.Failure

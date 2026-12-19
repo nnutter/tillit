@@ -397,14 +397,15 @@ type statusSummary struct {
 type statusCommit struct {
 	ID string `json:"id"`
 	validator.IdentityStatus
-	Base         bool               `json:"base,omitzero"`
-	TestedTip    string             `json:"tested_tip,omitempty"`
-	Hash         string             `json:"commit"`
-	Subject      string             `json:"subject"`
-	Fixups       int                `json:"fixups,omitzero"`
-	Validation   string             `json:"validation"`
-	Error        string             `json:"error,omitempty"`
-	Verification statusVerification `json:"verification"`
+	Base         bool                    `json:"base,omitzero"`
+	TestedTip    string                  `json:"tested_tip,omitempty"`
+	Hash         string                  `json:"commit"`
+	Subject      string                  `json:"subject"`
+	Fixups       int                     `json:"fixups,omitzero"`
+	Validation   string                  `json:"validation"`
+	Error        string                  `json:"error,omitempty"`
+	Tiers        []validator.TierOutcome `json:"tiers,omitzero"`
+	Verification statusVerification      `json:"verification"`
 }
 
 type statusVerification struct {
@@ -437,6 +438,7 @@ func renderJSON(w io.Writer, snap statusdata.Snapshot) error {
 			Fixups:         fixups[item.Hash],
 			Validation:     item.State.String(),
 			Error:          item.Error,
+			Tiers:          item.Tiers,
 			Verification:   jsonVerification(byHash[item.Hash]),
 		})
 	}

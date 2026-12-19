@@ -144,3 +144,70 @@ func TestFormatFeedbackIncludesEvidenceAndReproductions(t *testing.T) {
 	assert.Contains(t, rendered, "Rerun (reproduced):")
 	assert.Contains(t, rendered, "Command transcript truncated")
 }
+
+func TestRenderJSONIncludesValidationTiers(t *testing.T) {
+	branch := validator.BranchResult{
+		Snapshot: commitstack.Snapshot{Branch: "feature", Head: "aaaaaaa", Base: "0000000"},
+		Outcomes: []validator.BranchOutcome{
+			{
+				Hash: "aaaaaaa", Subject: "tiered", State: validator.StateFailed{},
+				Tiers: []validator.TierOutcome{
+					{Tier: 1, State: validator.StatePassed{}},
+					{Tier: 2, State: validator.StateFailed{}, Error: "validation command failed"},
+				},
+			},
+		},
+	}
+	var buf bytes.Buffer
+	require.NoError(t, renderJSON(&buf, statusdata.Snapshot{Branch: branch}))
+	var rep struct {
+		Commits []struct {
+			Tiers []struct {
+				Tier       int    `json:"tier"`
+				Validation string `json:"validation"`
+				Error      string `json:"error"`
+			} `json:"tiers"`
+		} `json:"commits"`
+	}
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &rep))
+	require.Len(t, rep.Commits, 1)
+	require.Len(t, rep.Commits[0].Tiers, 2)
+	assert.Equal(t, 1, rep.Commits[0].Tiers[0].Tier)
+	assert.Equal(t, "passed", rep.Commits[0].Tiers[0].Validation)
+	assert.Equal(t, 2, rep.Commits[0].Tiers[1].Tier)
+	assert.Equal(t, "failed", rep.Commits[0].Tiers[1].Validation)
+	assert.Equal(t, "validation command failed", rep.Commits[0].Tiers[1].Error)
+}
+
+func TestFormatFeedbackShowsEachValidationTier(t *testing.T) {
+	outcome := validator.BranchOutcome{
+		Hash:    "aaaaaaa1111111",
+		Subject: "tiered change",
+		State:   validator.StateFailed{},
+		Tiers: []validator.TierOutcome{
+			{
+				Tier:  1,
+				State: validator.StatePassed{},
+				Evidence: &validator.Evidence{
+					Command: []string{"echo", "tier one"},
+					Output:  "tier one output\n",
+				},
+			},
+			{
+				Tier:  2,
+				State: validator.StateFailed{},
+				Error: "validation command failed",
+				Evidence: &validator.Evidence{
+					Command: []string{"echo", "tier two"},
+					Output:  "tier two output\n",
+				},
+			},
+		},
+	}
+
+	rendered := formatFeedback(outcome, ui.New(false, false))
+	assert.Contains(t, rendered, "Tier 1: passed")
+	assert.Contains(t, rendered, "Tier 2: failed")
+	assert.Contains(t, rendered, "tier one output")
+	assert.Contains(t, rendered, "tier two output")
+}
