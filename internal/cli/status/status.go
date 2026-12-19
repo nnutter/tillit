@@ -229,8 +229,10 @@ func runInteractive(cmd *cobra.Command, repo string, snap statusdata.Snapshot, t
 
 	m := NewModelWithRepo(branch, verification, daemonState, theme, repo, interval)
 	m.triggers = snap.Triggers
+	m.triggerList = snap.TriggerList
 	m.pullRequest = snap.PullRequest
 	m.syncMainButtons()
+	m.rebuildTableLocked()
 	m.resume = resume
 	if ctrl != nil {
 		m.setController(ctrl)

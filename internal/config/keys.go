@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -11,6 +12,51 @@ const (
 	envKey            = "validate.env"
 	maxValidationsKey = "limits.max_validations"
 )
+
+// Tier identifies one validation tier. Tier 0 is reserved for pre-commit hooks.
+type Tier int
+
+func (t Tier) String() string { return strconv.Itoa(int(t)) }
+
+func parseTierNumber(value string) (Tier, bool) {
+	if value == "" {
+		return 0, false
+	}
+	for _, r := range value {
+		if !isASCIIDigit(r) {
+			return 0, false
+		}
+	}
+	number, err := strconv.Atoi(value)
+	if err != nil {
+		return 0, false
+	}
+	if number < 0 {
+		return 0, false
+	}
+	return Tier(number), true
+}
+
+func isASCIIDigit(r rune) bool {
+	if r < '0' {
+		return false
+	}
+	return r <= '9'
+}
+
+func parseTierCommandKey(key string) (Tier, bool) {
+	rest, ok := strings.CutPrefix(key, "validate.tier")
+	if !ok {
+		return 0, false
+	}
+	number, ok := strings.CutSuffix(rest, ".command")
+	if !ok {
+		return 0, false
+	}
+	return parseTierNumber(number)
+}
+
+func tierFieldName(tier Tier) string { return "tier" + tier.String() }
 
 // valueKind distinguishes the value shape a configuration key stores.
 type valueKind int
@@ -22,6 +68,9 @@ const (
 )
 
 func kindOf(key string) (valueKind, error) {
+	if _, ok := parseTierCommandKey(key); ok {
+		return listKind, nil
+	}
 	switch key {
 	case commandKey, triggersKey:
 		return listKind, nil
@@ -82,7 +131,10 @@ func checkMaxValidations(value *int) error {
 
 // Keys returns the recognized configuration keys.
 func Keys() []string {
-	return []string{commandKey, envKey, maxValidationsKey, triggersKey}
+	return []string{
+		commandKey, envKey, maxValidationsKey, triggersKey,
+		"validate.tier1.command", "validate.tier2.command", "validate.tier3.command",
+	}
 }
 
 // checkEnvironment rejects variable names and values that a child process

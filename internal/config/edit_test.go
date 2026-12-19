@@ -166,6 +166,43 @@ func TestWorktreeRootScopeEditsDotTillitConfig(t *testing.T) {
 	require.Equal(t, "from-worktree\n", command)
 }
 
+func TestTierCommandsEditAndLayer(t *testing.T) {
+	gitDir := tempGitDir(t)
+	const tier1 = "validate.tier1.command"
+	require.NoError(t, config.Set(gitDir, config.ScopeWorktree, tier1, config.Value{List: []string{"go", "test"}}))
+	require.NoError(t, config.Append(gitDir, config.ScopeWorktree, tier1, "./..."))
+	require.Equal(t, "go\ntest\n./...\n", mustGet(t, gitDir, config.ScopeWorktree, tier1))
+	require.Equal(t, "go\ntest\n./...\n", mustGet(t, gitDir, config.ScopeEffective, tier1))
+	// validate.command remains an effective alias for tier 1.
+	require.Equal(t, "go\ntest\n./...\n", mustGet(t, gitDir, config.ScopeEffective, "validate.command"))
+
+	require.NoError(t, config.Set(gitDir, config.ScopeGlobal, "validate.tier2.command", config.Value{List: []string{"heavy"}}))
+	require.NoError(t, config.Set(gitDir, config.ScopeGlobal, "validate.command", config.Value{List: []string{"legacy"}}))
+	cfg := load(t, gitDir)
+	require.Equal(t, map[config.Tier][]string{
+		config.Tier(1): {"go", "test", "./..."},
+		config.Tier(2): {"heavy"},
+	}, cfg.Tiers)
+	require.Equal(t, []string{"go", "test", "./..."}, cfg.Command)
+
+	// A later explicit tier command overrides the legacy alias.
+	require.NoError(t, config.Set(gitDir, config.ScopeWorktreeRoot, tier1, config.Value{List: []string{"override"}}))
+	require.Equal(t, []string{"override"}, load(t, gitDir).Tiers[1])
+	require.Equal(t, "override\n", mustGet(t, gitDir, config.ScopeEffective, "validate.command"))
+
+	// Show writes nested tier objects for the scope's own document.
+	shown := configText(t, gitDir, config.ScopeWorktree)
+	require.Contains(t, shown, `"tier1"`)
+	require.Contains(t, shown, `"command"`)
+}
+
+func mustGet(t *testing.T, gitDir string, scope config.Scope, key string) string {
+	t.Helper()
+	value, err := config.Get(gitDir, scope, key)
+	require.NoError(t, err)
+	return value
+}
+
 func TestEnvironmentEditsRoundTrip(t *testing.T) {
 	gitDir := tempGitDir(t)
 	require.NoError(t, config.Set(gitDir, config.ScopeWorktree, "validate.env", config.Value{Env: map[string]string{

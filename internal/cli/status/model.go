@@ -18,6 +18,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/nnutter/commitstack"
 
+	"github.com/nnutter/tillit/internal/config"
 	"github.com/nnutter/tillit/internal/daemon"
 	"github.com/nnutter/tillit/internal/pullrequest"
 	statusdata "github.com/nnutter/tillit/internal/status"
@@ -42,6 +43,7 @@ type KeyMap struct {
 	Processes   key.Binding
 	Retry       key.Binding
 	RetryFailed key.Binding
+	RetryAll    key.Binding
 	Skip        key.Binding
 	Merge       key.Binding
 	Squash      key.Binding
@@ -55,9 +57,8 @@ type KeyMap struct {
 
 func (k KeyMap) FullHelp() [][]key.Binding {
 	return [][]key.Binding{
-		{k.Up, k.Down, k.PageUp, k.PageDown, k.Top, k.Bottom, k.Tab},
+		{k.Up, k.Down, k.PageUp, k.PageDown, k.Top, k.Bottom, k.Quit, k.QuitAndStop},
 		{k.ToggleView, k.ShowHashes, k.Detail, k.Processes, k.Retry, k.RetryFailed, k.Skip, k.Merge, k.Squash, k.Pause, k.Stop, k.Help},
-		{k.Quit, k.QuitAndStop, k.ForceQuit},
 	}
 }
 
@@ -119,6 +120,9 @@ func defaultKeyMap() KeyMap {
 			key.WithKeys("R"),
 			key.WithHelp("R", "retry failed"),
 		),
+		RetryAll: key.NewBinding(
+			key.WithKeys("ctrl+r"),
+		),
 		Skip: key.NewBinding(
 			key.WithKeys("s"),
 			key.WithHelp("s", "skip"),
@@ -173,6 +177,7 @@ type model struct {
 	verification verifier.BranchResult
 	daemon       daemon.State
 	triggers     string
+	triggerList  []config.Trigger
 	pullRequest  pullrequest.Status
 
 	repo      string
@@ -385,13 +390,14 @@ func (m model) overlayViewportHeight(footerHeight int) int {
 }
 
 func (m *model) rebuildTableLocked() {
+	triggers := visibleTriggers(m.triggerList, m.triggers)
 	if m.compact {
-		cols, rows := compactTableData(m.branch, m.verification, m.theme, m.table.Cursor(), m.tableWidth(), m.showHashes)
+		cols, rows := compactTableData(m.branch, m.verification, m.theme, triggers, m.table.Cursor(), m.tableWidth(), m.showHashes)
 		m.table.SetColumns(cols)
 		m.table.SetRows(rows)
 		return
 	}
-	cols, rows := buildTableData(m.branch, m.verification, m.theme, m.table.Cursor(), m.tableWidth(), m.showHashes)
+	cols, rows := buildTableData(m.branch, m.verification, m.theme, triggers, m.table.Cursor(), m.tableWidth(), m.showHashes)
 	m.table.SetColumns(cols)
 	m.table.SetRows(rows)
 }
@@ -443,10 +449,7 @@ func (m model) renderFullHelp() string {
 	if !m.help.ShowAll {
 		return ""
 	}
-	if m.compact {
-		return m.help.FullHelpView([][]key.Binding{slices.Concat(m.keys.FullHelp()...)})
-	}
-	return m.help.FullHelpView(m.keys.FullHelp())
+	return renderExpandedHelp(m)
 }
 
 func (m model) renderMainBody() string {
@@ -730,6 +733,7 @@ type refreshMsg struct {
 	verification verifier.BranchResult
 	daemon       daemon.State
 	triggers     string
+	triggerList  []config.Trigger
 	pullRequest  pullrequest.Status
 	fetchErr     error
 }
@@ -822,7 +826,7 @@ func NewModelWithRepo(branch validator.BranchResult, verification verifier.Branc
 	m.syncMainButtons()
 
 	// Build table columns/rows.
-	cols, rows := buildTableData(branch, verification, theme, 0, defaultTableWidth, false)
+	cols, rows := buildTableData(branch, verification, theme, canonicalTriggers(), 0, defaultTableWidth, false)
 	tableKeys := table.DefaultKeyMap()
 	tableKeys.GotoBottom = m.keys.Bottom
 	m.table = table.New(
@@ -855,6 +859,7 @@ func fetchStatusMsg(ctx context.Context, repo string) refreshMsg {
 		verification: snap.Verification,
 		daemon:       snap.Daemon,
 		triggers:     snap.Triggers,
+		triggerList:  snap.TriggerList,
 		pullRequest:  snap.PullRequest,
 	}
 }
@@ -960,6 +965,7 @@ func updateRefreshMsg(m *model, msg refreshMsg) (tea.Model, tea.Cmd) {
 	m.verification = msg.verification
 	m.daemon = msg.daemon
 	m.triggers = msg.triggers
+	m.triggerList = msg.triggerList
 	m.pullRequest = msg.pullRequest
 	m.syncProcessKey()
 	m.syncMainButtons()
@@ -1209,8 +1215,18 @@ func clearValidationOutcome(m *model, hash string) {
 			m.branch.Outcomes[i].Error = ""
 			m.branch.Outcomes[i].Evidence = nil
 			m.branch.Outcomes[i].TestedTip = ""
+			clearTierOutcomes(m.branch.Outcomes[i].Tiers)
 			return
 		}
+	}
+}
+
+func clearTierOutcomes(tiers []validator.TierOutcome) {
+	for i := range tiers {
+		tiers[i].State = validator.StatePending{}
+		tiers[i].Error = ""
+		tiers[i].Evidence = nil
+		tiers[i].TestedTip = ""
 	}
 }
 
@@ -1404,6 +1420,9 @@ func updateChangeActionKey(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd, b
 	case key.Matches(msg, m.keys.RetryFailed):
 		next, cmd := retryFailed(m)
 		return next, cmd, true
+	case key.Matches(msg, m.keys.RetryAll):
+		next, cmd := retryAll(m)
+		return next, cmd, true
 	case key.Matches(msg, m.keys.Skip):
 		next, cmd := skipSelected(m)
 		return next, cmd, true
@@ -1445,8 +1464,8 @@ func updateDetailKey(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return *m, nil
 	case key.Matches(msg, m.keys.Help):
 		return toggleDetailHelp(m)
-	case key.Matches(msg, m.keys.Retry):
-		return retryDetail(m)
+	case key.Matches(msg, m.keys.Retry), key.Matches(msg, m.keys.RetryAll):
+		return detailRetryOrAll(m, msg)
 	case key.Matches(msg, m.keys.Skip):
 		return skipOutcome(m, m.detailHash)
 	}
@@ -1582,16 +1601,32 @@ func retrySelected(m *model) (tea.Model, tea.Cmd) {
 }
 
 func retryFailed(m *model) (tea.Model, tea.Cmd) {
-	if m.repo == "" {
-		return *m, nil
-	}
 	var targets []retryTarget
 	for _, outcome := range m.branch.Outcomes {
 		if _, ok := outcome.State.(validator.StateFailed); !ok {
 			continue
 		}
-		stack, hasStack := stackForHash(m.branch.Snapshot.Stacks, outcome.Hash)
-		targets = append(targets, retryTarget{hash: outcome.Hash, stack: stack, hasStack: hasStack})
+		targets = append(targets, retryTargetFor(m, outcome.Hash))
+	}
+	return scheduleRetryTargets(m, targets)
+}
+
+func retryAll(m *model) (tea.Model, tea.Cmd) {
+	targets := make([]retryTarget, 0, len(m.branch.Outcomes))
+	for _, outcome := range m.branch.Outcomes {
+		targets = append(targets, retryTargetFor(m, outcome.Hash))
+	}
+	return scheduleRetryTargets(m, targets)
+}
+
+func retryTargetFor(m *model, hash string) retryTarget {
+	stack, hasStack := stackForHash(m.branch.Snapshot.Stacks, hash)
+	return retryTarget{hash: hash, stack: stack, hasStack: hasStack}
+}
+
+func scheduleRetryTargets(m *model, targets []retryTarget) (tea.Model, tea.Cmd) {
+	if m.repo == "" {
+		return *m, nil
 	}
 	if len(targets) == 0 {
 		return *m, nil
@@ -1607,6 +1642,13 @@ func retryFailed(m *model) (tea.Model, tea.Cmd) {
 		}
 		return retryBatchMsg{results: results}
 	}
+}
+
+func detailRetryOrAll(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if key.Matches(msg, m.keys.RetryAll) {
+		return retryAll(m)
+	}
+	return retryDetail(m)
 }
 
 func retryDetail(m *model) (tea.Model, tea.Cmd) {

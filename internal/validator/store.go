@@ -6,6 +6,7 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nnutter/commitstack"
@@ -33,10 +34,10 @@ func ensureBranchValidation(ctx context.Context, db *sql.DB) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 	_, err = tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS branch_validation (
-		commit_hash TEXT NOT NULL, input TEXT NOT NULL, state TEXT NOT NULL, error TEXT NOT NULL,
+		commit_hash TEXT NOT NULL, input TEXT NOT NULL, tier INTEGER NOT NULL DEFAULT 1, state TEXT NOT NULL, error TEXT NOT NULL,
 		evidence TEXT NOT NULL DEFAULT '', change_id TEXT NOT NULL DEFAULT '', patch_hash TEXT NOT NULL DEFAULT '',
 		message_hash TEXT NOT NULL DEFAULT '', stack_key TEXT NOT NULL DEFAULT '', completed_at INTEGER NOT NULL DEFAULT 0,
-		PRIMARY KEY (commit_hash, input)
+		PRIMARY KEY (commit_hash, input, tier)
 	)`)
 	if err != nil {
 		return err
@@ -48,6 +49,13 @@ func ensureBranchValidation(ctx context.Context, db *sql.DB) error {
 }
 
 func migrateBranchValidation(ctx context.Context, tx *sql.Tx) error {
+	hasTier, err := branchValidationColumn(ctx, tx, "tier")
+	if err != nil {
+		return err
+	}
+	if !hasTier {
+		return rebuildBranchValidationWithTier(ctx, tx)
+	}
 	columns := []struct {
 		name, definition string
 	}{
@@ -73,6 +81,70 @@ func migrateBranchValidation(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
+func rebuildBranchValidationWithTier(ctx context.Context, tx *sql.Tx) error {
+	existing, err := branchValidationColumns(ctx, tx)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `CREATE TABLE branch_validation_tiered (
+		commit_hash TEXT NOT NULL, input TEXT NOT NULL, tier INTEGER NOT NULL DEFAULT 1, state TEXT NOT NULL, error TEXT NOT NULL,
+		evidence TEXT NOT NULL DEFAULT '', change_id TEXT NOT NULL DEFAULT '', patch_hash TEXT NOT NULL DEFAULT '',
+		message_hash TEXT NOT NULL DEFAULT '', stack_key TEXT NOT NULL DEFAULT '', completed_at INTEGER NOT NULL DEFAULT 0,
+		PRIMARY KEY (commit_hash, input, tier)
+	)`)
+	if err != nil {
+		return err
+	}
+	selectColumns := []string{
+		"commit_hash",
+		"input",
+		"1",
+		"state",
+		"error",
+		columnOrDefault(existing, "evidence", "''"),
+		columnOrDefault(existing, "change_id", "''"),
+		columnOrDefault(existing, "patch_hash", "''"),
+		columnOrDefault(existing, "message_hash", "''"),
+		columnOrDefault(existing, "stack_key", "''"),
+		columnOrDefault(existing, "completed_at", "0"),
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO branch_validation_tiered
+		(commit_hash, input, tier, state, error, evidence, change_id, patch_hash, message_hash, stack_key, completed_at)
+		SELECT `+strings.Join(selectColumns, ", ")+` FROM branch_validation ORDER BY rowid`)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DROP TABLE branch_validation`); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `ALTER TABLE branch_validation_tiered RENAME TO branch_validation`)
+	return err
+}
+
+func branchValidationColumns(ctx context.Context, tx *sql.Tx) (map[string]bool, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT name FROM pragma_table_info('branch_validation')`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	columns := make(map[string]bool)
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		columns[name] = true
+	}
+	return columns, rows.Err()
+}
+
+func columnOrDefault(existing map[string]bool, name, fallback string) string {
+	if existing[name] {
+		return name
+	}
+	return fallback
+}
+
 type validationQuerier interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
@@ -83,26 +155,26 @@ func branchValidationColumn(ctx context.Context, db validationQuerier, name stri
 	return exists, err
 }
 
-func recordBranchOutcome(ctx context.Context, db *sql.DB, key string, stack commitstack.Stack, outcome BranchOutcome) (bool, error) {
+func recordBranchOutcome(ctx context.Context, db *sql.DB, key string, tier config.Tier, stack commitstack.Stack, state State, failure string, evidence *Evidence) (bool, error) {
 	var raw string
-	if outcome.Evidence != nil {
-		data, err := json.Marshal(outcome.Evidence)
+	if evidence != nil {
+		data, err := json.Marshal(evidence)
 		if err != nil {
 			return false, err
 		}
 		raw = string(data)
 	}
 	var completedAt int64
-	if outcome.State.Cached() {
+	if state.Cached() {
 		completedAt = time.Now().UnixNano()
 	}
 	// Keep the last completed identities available for status while the
 	// current attempt is running or has encountered an infrastructure error.
 	// A skip entered while a worker is active takes precedence over its result.
 	result, err := db.ExecContext(ctx, `
-		INSERT INTO branch_validation (commit_hash, input, state, error, evidence, change_id, patch_hash, message_hash, stack_key, completed_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT (commit_hash, input) DO UPDATE SET
+		INSERT INTO branch_validation (commit_hash, input, tier, state, error, evidence, change_id, patch_hash, message_hash, stack_key, completed_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (commit_hash, input, tier) DO UPDATE SET
 			state = excluded.state, error = excluded.error, evidence = excluded.evidence,
 			change_id = CASE WHEN excluded.completed_at = 0 THEN branch_validation.change_id ELSE excluded.change_id END,
 			patch_hash = CASE WHEN excluded.completed_at = 0 THEN branch_validation.patch_hash ELSE excluded.patch_hash END,
@@ -112,7 +184,7 @@ func recordBranchOutcome(ctx context.Context, db *sql.DB, key string, stack comm
 				WHEN excluded.completed_at = 0 OR branch_validation.state = excluded.state
 				THEN branch_validation.completed_at ELSE excluded.completed_at END
 		WHERE excluded.state = 'skipped' OR branch_validation.state <> 'skipped'
-	`, stack.Tip, key, outcome.State.String(), outcome.Error, raw, stack.ChangeID, stack.PatchHash, stack.MessageHash, stack.Key, completedAt)
+	`, stack.Tip, key, int(tier), state.String(), failure, raw, stack.ChangeID, stack.PatchHash, stack.MessageHash, stack.Key, completedAt)
 	if err != nil {
 		return false, err
 	}
@@ -120,11 +192,11 @@ func recordBranchOutcome(ctx context.Context, db *sql.DB, key string, stack comm
 	return n > 0, err
 }
 
-func clearRunningOutcome(ctx context.Context, db *sql.DB, key, hash string) error {
+func clearRunningOutcome(ctx context.Context, db *sql.DB, key string, tier config.Tier, hash string) error {
 	_, err := db.ExecContext(ctx, `
 		DELETE FROM branch_validation
-		WHERE commit_hash = ? AND input = ? AND state = 'running'
-	`, hash, key)
+		WHERE commit_hash = ? AND input = ? AND tier = ? AND state = 'running'
+	`, hash, key, int(tier))
 	return err
 }
 
@@ -133,13 +205,17 @@ type validationStore struct {
 	hasEvidence    bool
 	hasIdentities  bool
 	hasMessageHash bool
+	hasTier        bool
 }
 
 func (s validationStore) needsMigration() bool {
 	if !s.hasIdentities {
 		return true
 	}
-	return !s.hasMessageHash
+	if !s.hasMessageHash {
+		return true
+	}
+	return !s.hasTier
 }
 
 func readValidationStore(ctx context.Context, db validationQuerier, includeEvidence bool) (validationStore, error) {
@@ -148,6 +224,10 @@ func readValidationStore(ctx context.Context, db validationQuerier, includeEvide
 		return store, nil
 	}
 	var err error
+	store.hasTier, err = branchValidationColumn(ctx, db, "tier")
+	if err != nil {
+		return store, err
+	}
 	store.hasIdentities, err = branchValidationColumn(ctx, db, "stack_key")
 	if err != nil {
 		return store, err
@@ -170,7 +250,38 @@ type validationRun struct {
 	changeID, patchHash, messageHash, stackKey string
 }
 
-func readValidationRun(ctx context.Context, store validationStore, stack commitstack.Stack, key string, triggers []config.Trigger) (validationRun, error) {
+func readValidationRun(ctx context.Context, store validationStore, stack commitstack.Stack, key string, tier config.Tier, triggers []config.Trigger) (validationRun, error) {
+	if !store.hasTier {
+		return readLegacyValidationRun(ctx, store, stack, key, tier, triggers)
+	}
+	change := slices.Contains(triggers, config.TriggerChange)
+	code := slices.Contains(triggers, config.TriggerCode)
+	commits := slices.Contains(triggers, config.TriggerCommits)
+	switch {
+	case commits, selectedIdentity(change, stack.ChangeID), selectedIdentity(code, stack.PatchHash):
+	default:
+		change, code, commits = false, false, true
+	}
+	messageHash := messageHashExpr(store)
+	return scanValidationRun(store.db.QueryRowContext(ctx, `
+		SELECT commit_hash, state, error, `+evidenceExpr(store)+`, change_id, patch_hash, `+messageHash+`, stack_key
+		FROM branch_validation
+		WHERE input = ?1 AND tier = ?10 AND (
+			(commit_hash = ?2 AND (state IN ('retry', 'running', 'error') OR stack_key = ''))
+			OR (state IN ('passed', 'failed', 'skipped') AND stack_key <> ''
+				AND (NOT ?3 OR change_id = ?4)
+				AND (NOT ?5 OR (patch_hash = ?6 AND (?7 = '' OR `+messageHash+` = ?7)))
+				AND (NOT ?8 OR stack_key = ?9))
+		)
+		ORDER BY (state IN ('retry', 'running', 'error')) DESC, completed_at DESC, rowid DESC
+		LIMIT 1
+	`, key, stack.Tip, change, stack.ChangeID, code, stack.PatchHash, stack.MessageHash, commits, stack.Key, int(tier)))
+}
+
+func readLegacyValidationRun(ctx context.Context, store validationStore, stack commitstack.Stack, key string, tier config.Tier, triggers []config.Trigger) (validationRun, error) {
+	if tier != 1 {
+		return validationRun{}, nil
+	}
 	if !store.hasIdentities {
 		return scanValidationRun(store.db.QueryRowContext(ctx, `
 			SELECT commit_hash, state, error, `+evidenceExpr(store)+`, '', '', '', ''
@@ -201,13 +312,33 @@ func readValidationRun(ctx context.Context, store validationStore, stack commits
 	`, key, stack.Tip, change, stack.ChangeID, code, stack.PatchHash, stack.MessageHash, commits, stack.Key))
 }
 
-func comparisonRun(ctx context.Context, store validationStore, stack commitstack.Stack, key string, displayed validationRun) (validationRun, error) {
+func comparisonRun(ctx context.Context, store validationStore, stack commitstack.Stack, key string, tier config.Tier, displayed validationRun) (validationRun, error) {
 	if displayed.state != nil {
 		if displayed.state.Cached() {
 			return displayed, nil
 		}
 	}
 	if !store.hasIdentities {
+		return validationRun{}, nil
+	}
+	if !store.hasTier {
+		return legacyComparisonRun(ctx, store, stack, key, tier)
+	}
+	return scanValidationRun(store.db.QueryRowContext(ctx, `
+		SELECT commit_hash, state, error, '', change_id, patch_hash, `+messageHashExpr(store)+`, stack_key
+		FROM branch_validation
+		WHERE input = ?1 AND tier = ?5 AND completed_at > 0 AND (
+			(stack_key <> '' AND stack_key = ?2)
+			OR (change_id <> '' AND change_id = ?3)
+			OR (patch_hash <> '' AND patch_hash = ?4)
+		)
+		ORDER BY completed_at DESC, rowid DESC
+		LIMIT 1
+	`, key, stack.Key, stack.ChangeID, stack.PatchHash, int(tier)))
+}
+
+func legacyComparisonRun(ctx context.Context, store validationStore, stack commitstack.Stack, key string, tier config.Tier) (validationRun, error) {
+	if tier != 1 {
 		return validationRun{}, nil
 	}
 	return scanValidationRun(store.db.QueryRowContext(ctx, `
@@ -275,14 +406,14 @@ func openExistingState(ctx context.Context, gitDir string) (stateDB, bool, error
 	return stateDB{DB: db}, true, nil
 }
 
-func requestValidationRetry(ctx context.Context, db *sql.DB, stack commitstack.Stack, key string) (bool, error) {
+func requestValidationRetry(ctx context.Context, db *sql.DB, stack commitstack.Stack, key string, tier config.Tier) (bool, error) {
 	res, err := db.ExecContext(ctx, `
-		INSERT INTO branch_validation (commit_hash, input, state, error, change_id, patch_hash, message_hash, stack_key)
-		VALUES (?, ?, 'retry', '', ?, ?, ?, ?)
-		ON CONFLICT (commit_hash, input) DO UPDATE SET
+		INSERT INTO branch_validation (commit_hash, input, tier, state, error, change_id, patch_hash, message_hash, stack_key)
+		VALUES (?, ?, ?, 'retry', '', ?, ?, ?, ?)
+		ON CONFLICT (commit_hash, input, tier) DO UPDATE SET
 			state = excluded.state, error = '', evidence = ''
 		WHERE branch_validation.state IN ('passed', 'failed', 'skipped', 'error')
-	`, stack.Tip, key, stack.ChangeID, stack.PatchHash, stack.MessageHash, stack.Key)
+	`, stack.Tip, key, int(tier), stack.ChangeID, stack.PatchHash, stack.MessageHash, stack.Key)
 	if err != nil {
 		return false, err
 	}

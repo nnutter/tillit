@@ -44,7 +44,32 @@ func Get(gitDir string, scope Scope, key string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if scope == ScopeEffective {
+		if text, ok := effectiveCommandAlias(doc, key); ok {
+			return text, nil
+		}
+	}
 	return valueText(doc, kind, key)
+}
+
+func effectiveCommandAlias(doc document, key string) (string, bool) {
+	if key != commandKey {
+		return "", false
+	}
+	if doc.list(key) != nil {
+		return "", false
+	}
+	if doc.Validate == nil {
+		return "", false
+	}
+	command := doc.Validate.tierCommand(1)
+	if command == nil {
+		return "", false
+	}
+	if len(*command) == 0 {
+		return "", false
+	}
+	return strings.Join(*command, "\n") + "\n", true
 }
 
 func valueText(doc document, kind valueKind, key string) (string, error) {
@@ -226,11 +251,16 @@ func documentFor(gitDir string, scope Scope) (document, error) {
 		triggers = append(triggers, string(trigger))
 	}
 	doc := document{
-		Validate: new(validateDocument{Triggers: &triggers}),
+		Validate: new(validateDocument),
 		Limits:   new(limitsDocument{MaxValidations: new(cfg.MaxValidations)}),
 	}
-	if len(cfg.Command) > 0 {
-		doc.Validate.Command = &cfg.Command
+	doc.Validate.Triggers = &triggers
+	for tier, command := range cfg.Tiers {
+		if len(command) == 0 {
+			continue
+		}
+		commands := slices.Clone(command)
+		doc.Validate.setTierCommand(tier, &commands)
 	}
 	if cfg.Env != nil {
 		doc.Validate.Env = &cfg.Env

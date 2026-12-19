@@ -30,14 +30,38 @@ func detailViewportKeyMap() viewport.KeyMap {
 func formatFeedback(outcome validator.BranchOutcome, theme ui.Theme) string {
 	var b strings.Builder
 	b.WriteString(formatFeedbackHeader(outcome, theme))
+	b.WriteString("\n")
+	if len(outcome.Tiers) > 1 {
+		writeTierFeedback(&b, outcome.Tiers)
+		return b.String()
+	}
 	if outcome.Evidence == nil {
-		b.WriteString("\n")
 		b.WriteString("No feedback recorded for this commit.\n")
 		return b.String()
 	}
-	b.WriteString("\n")
 	feedback.FormatEvidence(&b, outcome.Evidence)
 	return b.String()
+}
+
+func writeTierFeedback(b *strings.Builder, tiers []validator.TierOutcome) {
+	wrote := false
+	for _, tier := range tiers {
+		fmt.Fprintf(b, "Tier %d: %s\n", tier.Tier, tier.State)
+		if tier.Error != "" {
+			b.WriteString(tier.Error)
+			b.WriteByte('\n')
+		}
+		if tier.Evidence != nil {
+			feedback.FormatEvidence(b, tier.Evidence)
+			wrote = true
+		}
+		if tier.Error != "" {
+			wrote = true
+		}
+	}
+	if !wrote {
+		b.WriteString("No feedback recorded for this commit.\n")
+	}
 }
 
 func formatLiveLog(outcome validator.BranchOutcome, live validator.LiveLog, theme ui.Theme) string {

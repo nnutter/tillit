@@ -17,6 +17,12 @@ Tillit validates and verifies each commit stack as a unit, at its tip.
 Tillit's recorded result of running a configured operational check on a commit.
 Passing tests can provide empirical confidence that a refactor preserves behavior, but a passing check is not semantic verification.
 
+**Validation tier**:
+An ordered group of validation commands identified by a positive integer, configured through `validate.tierN.command`.
+Tillit runs tiers in ascending order across every commit stack before moving to the next tier.
+Tier 0 is reserved for pre-commit hooks and is not run by Tillit.
+*Avoid*: Phase, stage
+
 **Verification**:
 Conditional formal confidence that a refactor preserves behavior because checked language-semantic conditions imply behavior preservation under stated assumptions.
 The current verifier only establishes this for a one-parent commit modifying one existing singleton, import-free Go file: an explicit local variable and its references are renamed while other tokens and bindings remain unchanged.

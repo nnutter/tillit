@@ -34,6 +34,17 @@ func TestConfigCommandsEditTheWorktreeRootFile(t *testing.T) {
 	require.Equal(t, "go\ntest\nhello world\n-race\n", execute(t, dir, "config", "get", "validate.command"))
 }
 
+func TestConfigCommandsEditTierCommands(t *testing.T) {
+	dir := cleanRepo(t)
+	execute(t, dir, "config", "set", "validate.tier1.command", `["go","test","./..."]`)
+	require.Equal(t, "go\ntest\n./...\n", execute(t, dir, "config", "get", "validate.tier1.command"))
+	require.Equal(t, "go\ntest\n./...\n", execute(t, dir, "config", "get", "validate.command"))
+	execute(t, dir, "config", "append", "validate.tier1.command", "-race")
+	require.Equal(t, "go\ntest\n./...\n-race\n", execute(t, dir, "config", "get", "validate.tier1.command"))
+	execute(t, dir, "config", "rm", "validate.tier1.command", "-race")
+	require.Equal(t, "go\ntest\n./...\n", execute(t, dir, "config", "get", "validate.tier1.command"))
+}
+
 func TestConfigScopeFlagsChooseTheFile(t *testing.T) {
 	dir := cleanRepo(t)
 	execute(t, dir, "config", "set", "--global", "validate.command", `["from-global"]`)
@@ -96,6 +107,7 @@ func TestConfigValidationLimitIsGlobalOnly(t *testing.T) {
 func TestConfigCompletesKeys(t *testing.T) {
 	args := []string{"config", "get", "validate.c"}
 	require.Contains(t, complete(t, args...), "validate.command\n")
+	require.Contains(t, complete(t, "config", "get", "validate.tier"), "validate.tier1.command\n")
 	require.Contains(t, completeErr(t, args...), "ShellCompDirectiveNoFileComp")
 	require.NotContains(t, complete(t, "config", "set", "validate.command", ""), "validate.command")
 }

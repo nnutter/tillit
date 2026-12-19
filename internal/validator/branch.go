@@ -2,9 +2,6 @@ package validator
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	json "encoding/json/v2"
 	"fmt"
 	"io"
 
@@ -29,6 +26,7 @@ type BranchOutcome struct {
 	State       State          `json:"validation"`
 	Error       string         `json:"error,omitempty"`
 	Identities  IdentityStatus `json:"-"`
+	Tiers       []TierOutcome  `json:"tiers,omitzero"`
 	Evidence    *Evidence      `json:"evidence,omitzero"`
 	configError bool
 }
@@ -156,8 +154,13 @@ func SkipStackValidation(ctx context.Context, repoPath string, stack commitstack
 	if err := ensureBranchValidation(ctx, db.DB); err != nil {
 		return err
 	}
-	_, err = recordBranchOutcome(ctx, db.DB, validation.commandKey, stack, BranchOutcome{State: StateSkipped{}})
-	return err
+	for _, tier := range validation.tiers {
+		_, err = recordBranchOutcome(ctx, db.DB, tier.key, tier.tier, stack, StateSkipped{}, "", nil)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func resetStackValidation(ctx context.Context, repo repoType, gitDir string, stack commitstack.Stack) (bool, error) {
@@ -188,7 +191,21 @@ func resetStackValidation(ctx context.Context, repo repoType, gitDir string, sta
 			return false, err
 		}
 	}
-	return requestValidationRetry(ctx, db.DB, stack, validation.commandKey)
+	return resetStackTiers(ctx, db, validation, stack)
+}
+
+func resetStackTiers(ctx context.Context, db stateDB, validation stackValidation, stack commitstack.Stack) (bool, error) {
+	changed := false
+	for _, tier := range validation.tiers {
+		reset, err := requestValidationRetry(ctx, db.DB, stack, tier.key, tier.tier)
+		if err != nil {
+			return false, err
+		}
+		if reset {
+			changed = true
+		}
+	}
+	return changed, nil
 }
 
 func openValidation(ctx context.Context, repoPath string) (commitstack.Snapshot, repoType, string, string, stateDB, error) {
@@ -218,161 +235,223 @@ func openValidation(ctx context.Context, repoPath string) (commitstack.Snapshot,
 	return snapshot, repo, gitDir, dest, db, nil
 }
 
+type tierWorkKey struct {
+	stack int
+	tier  config.Tier
+}
+
+type tierWork struct {
+	key        tierWorkKey
+	stackIndex int
+	tierIndex  int
+}
+
 func validateSnapshot(ctx context.Context, snapshot commitstack.Snapshot, repo repoType, gitDir, dest string, db stateDB, opts ValidateOptions) (BranchResult, error) {
-	result := BranchResult{Snapshot: snapshot}
+	validations, err := loadStackValidations(ctx, snapshot, repo, gitDir, db)
+	if err != nil {
+		return BranchResult{Snapshot: snapshot}, err
+	}
 	baseRef := githubBaseRef(snapshot.Target)
-	for i, stack := range snapshot.Stacks {
+	attempted := make(map[tierWorkKey]bool)
+	for {
 		if err := ctx.Err(); err != nil {
-			return result, err
+			return buildBranchResult(snapshot, validations, opts), err
 		}
-		isBase := stack.Tip == snapshot.Base
-		outcome, err := validateStack(ctx, db, repo, gitDir, dest, baseRef, stack, isBase)
-		if err != nil {
-			return result, err
-		}
-		result.Outcomes = append(result.Outcomes, outcome)
-		if stopOnFailure(opts, outcome.State) {
-			result.stoppedOnFailure = true
-			fillRemainingPending(snapshot, i, &result)
+		work, ok := nextTierWork(validations, attempted, opts.Eager)
+		if !ok {
 			break
 		}
+		attempted[work.key] = true
+		validation := &validations[work.stackIndex]
+		outcome, skipped, err := validateTier(ctx, db, gitDir, dest, baseRef, snapshot.Stacks[work.stackIndex], validation, work.tierIndex)
+		if err != nil {
+			return buildBranchResult(snapshot, validations, opts), err
+		}
+		applyTierResult(validation, work.tierIndex, outcome, skipped, snapshot.Stacks[work.stackIndex])
 	}
-	return result, nil
+	return buildBranchResult(snapshot, validations, opts), nil
 }
 
-func isFailedState(s State) bool {
-	_, ok := s.(StateFailed)
-	return ok
+func loadStackValidations(ctx context.Context, snapshot commitstack.Snapshot, repo repoType, gitDir string, db stateDB) ([]stackValidation, error) {
+	store := validationStore{db: db.DB, hasIdentities: true, hasMessageHash: true, hasTier: true}
+	validations := make([]stackValidation, len(snapshot.Stacks))
+	for i, stack := range snapshot.Stacks {
+		validation, err := lookupStackValidation(ctx, store, repo, gitDir, stack, stack.Tip == snapshot.Base)
+		if err != nil {
+			return nil, err
+		}
+		validations[i] = validation
+	}
+	return validations, nil
 }
 
-func stopOnFailure(opts ValidateOptions, state State) bool {
-	if opts.Eager {
+func nextTierWork(validations []stackValidation, attempted map[tierWorkKey]bool, eager bool) (tierWork, bool) {
+	frontier := validationFrontier(validations, eager)
+	for _, tier := range sortedValidationTiers(validations) {
+		for stackIndex := range frontier {
+			work, ok := runnableTierWork(validations, attempted, stackIndex, tier)
+			if ok {
+				return work, true
+			}
+		}
+	}
+	return tierWork{}, false
+}
+
+func validationFrontier(validations []stackValidation, eager bool) int {
+	if eager {
+		return len(validations)
+	}
+	for i := range validations {
+		if isFailedState(validations[i].outcome.State) {
+			return i
+		}
+	}
+	return len(validations)
+}
+
+func runnableTierWork(validations []stackValidation, attempted map[tierWorkKey]bool, stackIndex int, tier config.Tier) (tierWork, bool) {
+	validation := &validations[stackIndex]
+	tierIndex, ok := tierIndexAt(validation, tier)
+	if !ok {
+		return tierWork{}, false
+	}
+	key := tierWorkKey{stack: stackIndex, tier: tier}
+	if attempted[key] {
+		return tierWork{}, false
+	}
+	if !isTierRunnable(validation, tierIndex) {
+		return tierWork{}, false
+	}
+	return tierWork{key: key, stackIndex: stackIndex, tierIndex: tierIndex}, true
+}
+
+func tierIndexAt(validation *stackValidation, tier config.Tier) (int, bool) {
+	for i, candidate := range validation.tiers {
+		if candidate.tier == tier {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+func isTierRunnable(validation *stackValidation, tierIndex int) bool {
+	if isFailedState(validation.outcome.State) {
 		return false
 	}
-	return isFailedState(state)
+	if _, skipped := validation.outcome.State.(StateSkipped); skipped {
+		return false
+	}
+	tier := validation.outcome.Tiers[tierIndex]
+	if tier.State == nil {
+		return true
+	}
+	if tier.State.Cached() {
+		return false
+	}
+	return lowerTiersPassed(validation, tier.Tier)
 }
 
-func fillRemainingPending(snapshot commitstack.Snapshot, index int, result *BranchResult) {
-	for _, remaining := range snapshot.Stacks[index+1:] {
-		result.Outcomes = append(result.Outcomes, pendingStackOutcome(remaining, remaining.Tip == snapshot.Base))
+func lowerTiersPassed(validation *stackValidation, tier config.Tier) bool {
+	for _, candidate := range validation.outcome.Tiers {
+		if candidate.Tier >= tier {
+			continue
+		}
+		if _, passed := candidate.State.(StatePassed); !passed {
+			return false
+		}
 	}
+	return true
 }
 
-func validateStack(ctx context.Context, db stateDB, repo repoType, gitDir, dest, baseRef string, stack commitstack.Stack, isBase bool) (BranchOutcome, error) {
-	validation, err := lookupStackValidation(ctx, validationStore{db: db.DB, hasIdentities: true, hasMessageHash: true}, repo, gitDir, stack, isBase)
-	outcome := validation.outcome
-	if err != nil {
-		return outcome, err
+func validateTier(ctx context.Context, db stateDB, gitDir, dest, baseRef string, stack commitstack.Stack, validation *stackValidation, tierIndex int) (TierOutcome, bool, error) {
+	tier := validation.tiers[tierIndex]
+	outcome := validation.outcome.Tiers[tierIndex]
+	if outcome.State != nil {
+		if outcome.State.Cached() {
+			return outcome, false, nil
+		}
 	}
-	if validation.commandKey == "" {
-		return outcome, nil
-	}
-	if outcome.State.Cached() {
-		return outcome, nil
-	}
-	if len(validation.config.Command) == 0 {
-		return outcome, nil
-	}
-
 	lease, err := slots.Acquire(ctx, validation.config.MaxValidations)
 	if err != nil {
-		return outcome, err
+		return outcome, false, err
 	}
 	defer lease.Release()
 
-	// Persist a transient "running" state so tillit shows progress
-	// instead of "pending" while the command executes.
 	outcome.State = StateRunning{}
 	outcome.Error = ""
 	outcome.Evidence = nil
-	started, err := recordBranchOutcome(ctx, db.DB, validation.commandKey, stack, outcome)
+	started, err := recordBranchOutcome(ctx, db.DB, tier.key, tier.tier, stack, outcome.State, outcome.Error, nil)
 	if err != nil {
-		return outcome, fmt.Errorf("record running validation: %w", err)
+		return outcome, false, fmt.Errorf("record running validation: %w", err)
 	}
 	if !started {
-		return skippedOutcome(stack, isBase), nil
+		return TierOutcome{Tier: tier.tier, State: StateSkipped{}}, true, nil
 	}
-	live := openLiveLog(gitDir, outcome.Hash)
+	live := openLiveLog(gitDir, stack.Tip)
 	defer live.Remove()
-	if err := prepareBranchCheckout(ctx, gitDir, dest, outcome.Hash); err != nil {
+	if err := prepareBranchCheckout(ctx, gitDir, dest, stack.Tip); err != nil {
 		outcome.State, outcome.Error = StateError{}, err.Error()
 	} else {
-		outcome = runBranchCommand(ctx, gitDir, validation.config, outcome, baseRef, live)
+		outcome = runTierCommand(ctx, gitDir, tier.tier, tier.command, validation.config.Env, stack, baseRef, live)
 	}
 	live.Close()
 	if ctx.Err() != nil {
-		_ = clearRunningOutcome(context.WithoutCancel(ctx), db.DB, validation.commandKey, outcome.Hash)
-		return outcome, ctx.Err()
+		_ = clearRunningOutcome(context.WithoutCancel(ctx), db.DB, tier.key, tier.tier, stack.Tip)
+		return outcome, false, ctx.Err()
 	}
-	return finishBranchValidation(ctx, db, gitDir, dest, validation.commandKey, baseRef, validation.config.Env, stack, outcome)
+	return finishTierValidation(ctx, db, gitDir, dest, validation, tierIndex, baseRef, stack, outcome)
 }
 
-func finishBranchValidation(ctx context.Context, db stateDB, gitDir, dest, key, baseRef string, env map[string]string, stack commitstack.Stack, outcome BranchOutcome) (BranchOutcome, error) {
-	recorded, err := recordBranchOutcome(ctx, db.DB, key, stack, outcome)
+func finishTierValidation(ctx context.Context, db stateDB, gitDir, dest string, validation *stackValidation, tierIndex int, baseRef string, stack commitstack.Stack, outcome TierOutcome) (TierOutcome, bool, error) {
+	tier := validation.tiers[tierIndex]
+	recorded, err := recordBranchOutcome(ctx, db.DB, tier.key, tier.tier, stack, outcome.State, outcome.Error, outcome.Evidence)
 	if err != nil {
-		return outcome, fmt.Errorf("record branch validation: %w", err)
+		return outcome, false, fmt.Errorf("record branch validation: %w", err)
 	}
 	if !recorded {
-		return skippedOutcome(stack, outcome.Base), nil
+		return TierOutcome{Tier: tier.tier, State: StateSkipped{}}, true, nil
 	}
 	if isFailedState(outcome.State) {
-		if err := recordReproductions(ctx, db, gitDir, dest, key, baseRef, env, stack, outcome); err != nil {
-			return outcome, err
+		if err := recordTierReproductions(ctx, db, gitDir, dest, validation, tier, baseRef, stack, &outcome); err != nil {
+			return outcome, false, err
 		}
 	}
 	outcome.Evidence = nil
 	if outcome.State.Cached() {
 		outcome.TestedTip = stack.Tip
-		outcome.Identities = compareValidationIdentities(stack, validationRun{changeID: stack.ChangeID, patchHash: stack.PatchHash, messageHash: stack.MessageHash, stackKey: stack.Key}, outcome.Base)
 	}
-	return outcome, nil
+	return outcome, false, nil
 }
 
-func skippedOutcome(stack commitstack.Stack, isBase bool) BranchOutcome {
-	outcome := pendingStackOutcome(stack, isBase)
-	outcome.State = StateSkipped{}
-	outcome.Identities = compareValidationIdentities(stack, validationRun{changeID: stack.ChangeID, patchHash: stack.PatchHash, messageHash: stack.MessageHash, stackKey: stack.Key}, isBase)
-	return outcome
-}
-
-func recordReproductions(ctx context.Context, db stateDB, gitDir, dest, key, baseRef string, env map[string]string, stack commitstack.Stack, outcome BranchOutcome) error {
+func recordTierReproductions(ctx context.Context, db stateDB, gitDir, dest string, validation *stackValidation, tier tierValidation, baseRef string, stack commitstack.Stack, outcome *TierOutcome) error {
 	if outcome.Evidence == nil {
 		return nil
 	}
-	if !collectReproductions(ctx, gitDir, dest, outcome.Hash, baseRef, env, outcome.Evidence) {
+	if !collectReproductions(ctx, gitDir, dest, stack.Tip, baseRef, validation.config.Env, outcome.Evidence) {
 		return nil
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if _, err := recordBranchOutcome(ctx, db.DB, key, stack, outcome); err != nil {
+	if _, err := recordBranchOutcome(ctx, db.DB, tier.key, tier.tier, stack, outcome.State, outcome.Error, outcome.Evidence); err != nil {
 		return fmt.Errorf("record isolated reproductions: %w", err)
 	}
 	return nil
 }
 
-func branchConfigKey(cfg config.Config) (string, error) {
-	input, err := json.Marshal(struct {
-		Command []string
-		Env     map[string]string `json:",omitempty"`
-	}{Command: cfg.Command, Env: cfg.Env}, json.Deterministic(true))
-	if err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(input)
-	return hex.EncodeToString(sum[:]), nil
-}
-
-func runBranchCommand(ctx context.Context, gitDir string, cfg config.Config, outcome BranchOutcome, baseRef string, live *liveLogWriter) BranchOutcome {
+func runTierCommand(ctx context.Context, gitDir string, tier config.Tier, command []string, env map[string]string, stack commitstack.Stack, baseRef string, live *liveLogWriter) TierOutcome {
 	if live != nil {
 		ctx = WithOutput(ctx, io.MultiWriter(outputWriter(ctx), live))
 	}
-	args, goJSON := evidenceCommand(cfg.Command)
-	passed, output, err := runCommand(ctx, gitDir, args, goJSON, validationEnv{baseRef: baseRef, ref: outcome.Hash, vars: cfg.Env})
-	outcome.Evidence = new(Evidence{
-		Command: args, Output: output.Text, OutputTruncated: output.Truncated,
-		Failures: []Failure{},
-	})
+	args, goJSON := evidenceCommand(command)
+	passed, output, err := runCommand(ctx, gitDir, args, goJSON, validationEnv{baseRef: baseRef, ref: stack.Tip, vars: env})
+	evidence := new(Evidence)
+	evidence.Command = args
+	evidence.Output = output.Text
+	evidence.OutputTruncated = output.Truncated
+	evidence.Failures = []Failure{}
+	outcome := TierOutcome{Tier: tier, Evidence: evidence}
 	outcome.State = StatePassed{}
 	if err != nil {
 		outcome.State, outcome.Error = StateError{}, err.Error()
@@ -381,6 +460,71 @@ func runBranchCommand(ctx context.Context, gitDir string, cfg config.Config, out
 		outcome.Evidence.Failures = evidenceFailures(output)
 	}
 	return outcome
+}
+
+func applyTierResult(validation *stackValidation, tierIndex int, outcome TierOutcome, skipped bool, stack commitstack.Stack) {
+	if skipped {
+		markStackSkipped(validation, stack)
+		return
+	}
+	validation.outcome.Tiers[tierIndex] = outcome
+	refreshAggregateFields(&validation.outcome)
+	if validation.outcome.State.Cached() {
+		validation.outcome.Identities = currentIdentities(stack, validation.outcome.Base)
+	}
+}
+
+func markStackSkipped(validation *stackValidation, stack commitstack.Stack) {
+	for i := range validation.outcome.Tiers {
+		validation.outcome.Tiers[i].State = StateSkipped{}
+		validation.outcome.Tiers[i].Error = ""
+		validation.outcome.Tiers[i].Evidence = nil
+		validation.outcome.Tiers[i].TestedTip = ""
+	}
+	refreshAggregateFields(&validation.outcome)
+	validation.outcome.Identities = currentIdentities(stack, validation.outcome.Base)
+}
+
+func buildBranchResult(snapshot commitstack.Snapshot, validations []stackValidation, opts ValidateOptions) BranchResult {
+	result := BranchResult{Snapshot: snapshot}
+	for _, validation := range validations {
+		result.Outcomes = append(result.Outcomes, validation.outcome)
+	}
+	if opts.Eager {
+		return result
+	}
+	failedIndex := firstFailedOutcome(result.Outcomes)
+	if failedIndex < 0 {
+		return result
+	}
+	result.stoppedOnFailure = true
+	for i := failedIndex + 1; i < len(result.Outcomes); i++ {
+		result.Outcomes[i] = pendingOutcomeFor(validations[i], snapshot.Stacks[i], snapshot.Stacks[i].Tip == snapshot.Base)
+	}
+	return result
+}
+
+func firstFailedOutcome(outcomes []BranchOutcome) int {
+	for i := range outcomes {
+		if isFailedState(outcomes[i].State) {
+			return i
+		}
+	}
+	return -1
+}
+
+func pendingOutcomeFor(validation stackValidation, stack commitstack.Stack, isBase bool) BranchOutcome {
+	outcome := pendingStackOutcome(stack, isBase)
+	outcome.Tiers = make([]TierOutcome, len(validation.tiers))
+	for i, tier := range validation.tiers {
+		outcome.Tiers[i] = TierOutcome{Tier: tier.tier, State: StatePending{}}
+	}
+	return outcome
+}
+
+func isFailedState(s State) bool {
+	_, ok := s.(StateFailed)
+	return ok
 }
 
 func prepareBranchCheckout(ctx context.Context, gitDir, dest, hash string) error {

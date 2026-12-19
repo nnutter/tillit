@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/nnutter/tillit/internal/config"
 	"github.com/nnutter/tillit/internal/daemon"
 	"github.com/nnutter/tillit/internal/status"
 	"github.com/nnutter/tillit/internal/validator"
@@ -48,6 +49,7 @@ func TestCollectCachesUnchangedStatusAndInvalidates(t *testing.T) {
 	reconfigured, err := status.Collect(t.Context(), dir)
 	require.NoError(t, err)
 	assert.Equal(t, "commits", reconfigured.Triggers)
+	assert.Equal(t, []config.Trigger{config.TriggerCommits}, reconfigured.TriggerList)
 
 	// Starting the daemon invalidates the cached daemon state.
 	ctrl, err := daemon.StartInProcess(t.Context(), dir)

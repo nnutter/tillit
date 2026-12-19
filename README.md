@@ -8,7 +8,7 @@ From a feature branch with commits ahead of its base:
 
 ```sh
 go install ./cmd/tillit
-tillit config set validate.command '["go","test","./..."]'
+tillit config set validate.tier1.command '["go","test","./..."]'
 tillit
 tillit feedback --json
 ```
@@ -19,10 +19,15 @@ Quitting `tillit` stops its in-process daemon.
 ## How checks run
 
 The daemon selects commits using the branch's upstream or the default branch's fork point.
-Validation runs a configured command in a separate detached Git worktree.
-By default, validation stops after a failing commit and leaves later commits pending.
+Validation runs each configured tier command in a separate detached Git worktree.
+Configure ordered validation tiers with `validate.tierN.command`, where `N` is a positive integer.
+Tillit runs tier 1 across all commits before starting tier 2, and so on.
+Tier 0 is reserved for pre-commit hooks and is not run by Tillit.
+`validate.command` remains an alias for tier 1.
+By default, a failing commit leaves later commits pending, though Tillit may still run higher tiers for commits up to the failing change.
 Pass `--eager` to `tillit` to keep validating pending commits after a failure.
-Tillit reuses the latest pass or failure for the same command when the stack identities selected by `validate.triggers` match.
+Retrying a change restores priority to its earlier tiers.
+Tillit reuses the latest pass or failure independently for each tier when the stack identities selected by `validate.triggers` match.
 The default checks the Change-Id, patch, and commit message.
 Set `validate.triggers` to a nonempty list of `change`, `code`, and `commits` to choose which identities to check.
 Set `validate.env` to a JSON object of variables that every validation command receives, such as `{"ANALYSIS_CONTEXT":"ci"}`.
@@ -40,6 +45,9 @@ Other commands report their failures at the command level.
 For supported Go test arguments, the daemon reruns failing tests with an anchored `-run` pattern in one package and records the command, output, and outcome.
 If the isolated run passes, Tillit may rerun the original test selection in just that package.
 Reruns are bounded and never change the original validation result.
+
+The status table shows one symbol per configured validation tier, hides the Change, Code, and Commits columns disabled by `validate.triggers`, and uses symbols for statuses.
+Press `?` in the TUI to show the legend for symbols and abbreviated column headings.
 
 ## Pull requests
 
