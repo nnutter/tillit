@@ -56,9 +56,8 @@ type KeyMap struct {
 
 func (k KeyMap) FullHelp() [][]key.Binding {
 	return [][]key.Binding{
-		{k.Up, k.Down, k.PageUp, k.PageDown, k.Top, k.Bottom, k.Tab},
+		{k.Up, k.Down, k.PageUp, k.PageDown, k.Top, k.Bottom, k.Quit, k.QuitAndStop},
 		{k.ToggleView, k.ShowHashes, k.Detail, k.Processes, k.Retry, k.RetryFailed, k.Skip, k.Merge, k.Squash, k.Pause, k.Stop, k.Help},
-		{k.Quit, k.QuitAndStop, k.ForceQuit},
 	}
 }
 
@@ -446,10 +445,7 @@ func (m model) renderFullHelp() string {
 	if !m.help.ShowAll {
 		return ""
 	}
-	if m.compact {
-		return m.help.FullHelpView([][]key.Binding{slices.Concat(m.keys.FullHelp()...)})
-	}
-	return m.help.FullHelpView(m.keys.FullHelp())
+	return renderExpandedHelp(m)
 }
 
 func (m model) renderMainBody() string {

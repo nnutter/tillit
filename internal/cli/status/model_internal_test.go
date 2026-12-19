@@ -370,6 +370,42 @@ func TestViewOmitsAutoRefreshFooter(t *testing.T) {
 	assert.NotContains(t, plain, "last updated")
 }
 
+func TestHelpShowsSymbolAndColumnLegends(t *testing.T) {
+	branch, verification := sampleStatusData()
+	theme := ui.New(true, true)
+	m := NewModelWithRepo(branch, verification, daemon.State{}, theme, "/tmp/repo", defaultRefreshInterval)
+	m.triggers = "change, code, commits"
+	view, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	view, _ = view.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
+	rawHelp := view.View().Content
+	assert.Contains(t, rawHelp, theme.ValidationPassed.Render("✓"))
+	assert.Contains(t, rawHelp, theme.ValidationFailed.Render("✗"))
+	assert.Contains(t, rawHelp, theme.ValidationRunning.Render("▶"))
+	assert.Contains(t, rawHelp, theme.VerificationBypassed.Render("↷"))
+	help := stripANSI(rawHelp)
+	for _, want := range []string{
+		"passed/verified", "failed/rejected", "↷ skipped/bypassed",
+		"change id", "validation tier n", "validation", "verification",
+		"change", "code", "commits",
+	} {
+		assert.Contains(t, help, want)
+	}
+	assert.Regexp(t, `(?m).*↑/k.*up.*view.*ID.*change id.*passed/verified`, help)
+	assert.NotContains(t, help, "tab/shift+tab")
+	assert.NotContains(t, help, "quit (press twice)")
+	assert.LessOrEqual(t, lipgloss.Width(help), 120)
+	assert.LessOrEqual(t, lipgloss.Height(help), 30)
+
+	view, _ = view.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
+	view, _ = view.Update(tea.WindowSizeMsg{Width: 42, Height: 80})
+	view, _ = view.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
+	compact := stripANSI(view.View().Content)
+	assert.Contains(t, compact, "Symbols:")
+	assert.Contains(t, compact, "Columns:")
+	assert.LessOrEqual(t, lipgloss.Width(compact), 42)
+	assert.LessOrEqual(t, lipgloss.Height(compact), 80)
+}
+
 func TestDaemonControlsAppearOnlyInExpandedHelp(t *testing.T) {
 	branch, verification := sampleStatusData()
 	m := NewModel(branch, verification, daemon.State{Running: true}, ui.New(true, true))
@@ -1336,7 +1372,7 @@ func TestMainButtonsTabNavigationAndHelpBehindQuestionMark(t *testing.T) {
 	next, _ = m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
 	m = next.(model)
 	expanded := stripANSI(m.View().Content)
-	assert.Contains(t, expanded, "tab/shift+tab")
+	assert.NotContains(t, expanded, "tab/shift+tab")
 	assert.Contains(t, expanded, "quit and stop daemon")
 
 	// Moving left walks back through the buttons to Skip.
@@ -1434,7 +1470,7 @@ func TestMainButtonsAnchoredToBottomOfTerminal(t *testing.T) {
 			m = next.(model)
 			view := m.View().Content
 			assertAnchoredBottom(view)
-			_, helpY := findLastRenderedCoords(t, view, "tab/shift+tab")
+			_, helpY := findLastRenderedCoords(t, view, "quit and stop daemon")
 			x, barY := findLastRenderedCoords(t, view, "Hashes")
 			assert.Less(t, helpY, barY)
 			assert.Equal(t, tc.height-1, barY)
