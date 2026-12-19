@@ -334,7 +334,7 @@ func renderColor(w io.Writer, snap statusdata.Snapshot, theme ui.Theme) error {
 	b.WriteString("\n\n")
 
 	// Table for commits - bubbles/table.
-	cols, rows := buildTableData(branch, verification, theme, -1, defaultTableWidth, false)
+	cols, rows := buildTableData(branch, verification, theme, visibleTriggers(snap.TriggerList, triggers), -1, defaultTableWidth, false)
 	t := table.New(
 		table.WithColumns(cols),
 		table.WithRows(rows),

@@ -118,11 +118,11 @@ func New(colorEnabled, hasDark bool) Theme {
 		SymPassed:            "✓",
 		SymFailed:            "✗",
 		SymPending:           "○",
-		SymRunningValidation: ">",
-		SymError:             "⚠",
+		SymRunningValidation: "▶",
+		SymError:             "▲",
 		SymVerified:          "✓",
 		SymRejected:          "✗",
-		SymBypassed:          "○",
+		SymBypassed:          "↷",
 		SymRunning:           "▶",
 		SymStopped:           "○",
 		SymSelected:          "▸",
@@ -180,7 +180,6 @@ func New(colorEnabled, hasDark bool) Theme {
 	cWarning := ld(lipgloss.Color("#92400E"), lipgloss.Color("#FBBF24"))
 	cMuted := ld(lipgloss.Color("#6B7280"), lipgloss.Color("#9CA3AF"))
 	cPrimary := ld(lipgloss.Color("#6D28D9"), lipgloss.Color("#A78BFA"))
-	cError := ld(lipgloss.Color("#DC2626"), lipgloss.Color("#EF4444"))
 	cInfo := ld(lipgloss.Color("#0369A1"), lipgloss.Color("#38BDF8"))
 
 	t.Title = lipgloss.NewStyle().
@@ -196,7 +195,7 @@ func New(colorEnabled, hasDark bool) Theme {
 
 	t.DaemonRunning = lipgloss.NewStyle().
 		Bold(true).
-		Foreground(cSuccess)
+		Foreground(cInfo)
 
 	t.DaemonPaused = lipgloss.NewStyle().
 		Bold(true).
@@ -248,7 +247,7 @@ func New(colorEnabled, hasDark bool) Theme {
 		Foreground(cInfo)
 	t.ValidationError = lipgloss.NewStyle().
 		Bold(true).
-		Foreground(cError)
+		Foreground(cDanger)
 
 	// Verification - distinct hues so validation vs verification are scannable.
 	t.VerificationVerified = lipgloss.NewStyle().
@@ -258,12 +257,12 @@ func New(colorEnabled, hasDark bool) Theme {
 		Bold(true).
 		Foreground(cDanger)
 	t.VerificationBypassed = lipgloss.NewStyle().
-		Foreground(cWarning)
+		Foreground(cMuted)
 	t.VerificationPending = lipgloss.NewStyle().
 		Foreground(cMuted)
 	t.VerificationError = lipgloss.NewStyle().
 		Bold(true).
-		Foreground(cError)
+		Foreground(cDanger)
 
 	// Pull requests reuse the semantic state colors without badges.
 	t.PullRequestOpen = lipgloss.NewStyle().
@@ -454,7 +453,7 @@ func (t Theme) ValidationIcon(state string) string {
 	case "running":
 		return t.SymRunningValidation
 	case "skipped":
-		return "↷"
+		return t.SymBypassed
 	case "pending":
 		fallthrough
 	default:
@@ -506,7 +505,7 @@ func (t Theme) VerificationIcon(status string) string {
 	case "bypassed":
 		return t.SymBypassed
 	case "skipped":
-		return "↷"
+		return t.SymBypassed
 	case "error":
 		return t.SymError
 	case "pending":

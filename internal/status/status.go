@@ -46,6 +46,7 @@ type Snapshot struct {
 	Branch       validator.BranchResult
 	Verification verifier.BranchResult
 	Triggers     string
+	TriggerList  []config.Trigger
 	// PullRequest is observed on every call, including calls that reuse the
 	// cached branch status, because GitHub changes without a local Git change.
 	PullRequest pullrequest.Status
@@ -88,11 +89,13 @@ func collectBranch(ctx context.Context, repo string) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{Daemon: daemonState, Branch: branch}, fmt.Errorf("report verification: %w", err)
 	}
+	triggers, triggerList := validationTriggersAt(gitDir)
 	snap := Snapshot{
 		Daemon:       daemonState,
 		Branch:       branch,
 		Verification: verification,
-		Triggers:     validationTriggersAt(gitDir),
+		Triggers:     triggers,
+		TriggerList:  triggerList,
 	}
 	maybeStoreStatusSnapshot(gitDir, daemonState, before, beforeOK, snap)
 	return snap, nil
@@ -110,6 +113,11 @@ func NormalizeValidationRunning(branch *validator.BranchResult, daemonRunning bo
 		if _, ok := branch.Outcomes[i].State.(validator.StateRunning); ok {
 			branch.Outcomes[i].State = validator.StatePending{}
 		}
+		for j := range branch.Outcomes[i].Tiers {
+			if _, ok := branch.Outcomes[i].Tiers[j].State.(validator.StateRunning); ok {
+				branch.Outcomes[i].Tiers[j].State = validator.StatePending{}
+			}
+		}
 	}
 }
 
@@ -125,16 +133,16 @@ func StopExternalDaemon(ctx context.Context, repo string) error {
 	return daemon.Stop(ctx, repo, false)
 }
 
-func validationTriggersAt(gitDir string) string {
+func validationTriggersAt(gitDir string) (string, []config.Trigger) {
 	cfg, err := config.Load(gitDir)
 	if err != nil {
-		return ""
+		return "", nil
 	}
 	values := make([]string, 0, len(cfg.Triggers))
 	for _, trigger := range cfg.Triggers {
 		values = append(values, string(trigger))
 	}
-	return strings.Join(values, ", ")
+	return strings.Join(values, ", "), slices.Clone(cfg.Triggers)
 }
 
 func cachedStatusSnapshot(gitDir string, daemonState daemon.State) (Snapshot, bool) {
@@ -212,6 +220,7 @@ func storeStatusCache(gitDir string, entry statusCacheEntry) {
 
 func cloneStatusSnapshot(snap Snapshot) Snapshot {
 	cloned := snap
+	cloned.TriggerList = slices.Clone(snap.TriggerList)
 	cloned.Branch.Snapshot = cloneCommitstackSnapshot(snap.Branch.Snapshot)
 	cloned.Branch.Outcomes = slices.Clone(snap.Branch.Outcomes)
 	cloned.Verification.Snapshot = cloneCommitstackSnapshot(snap.Verification.Snapshot)

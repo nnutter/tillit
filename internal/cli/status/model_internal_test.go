@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/nnutter/tillit/internal/config"
 	"github.com/nnutter/tillit/internal/daemon"
 	"github.com/nnutter/tillit/internal/ui"
 	"github.com/nnutter/tillit/internal/validator"
@@ -104,12 +105,52 @@ func TestTableShowsOnlyStatusBadgesWithoutDescriptions(t *testing.T) {
 	m := NewModelWithRepo(branch, verification, daemon.State{Running: true}, ui.New(true, true), "/tmp/repo", 250*time.Millisecond)
 
 	view := m.View().Content
-	assert.Contains(t, view, "✓ passed")
-	assert.Contains(t, view, "⚠ error")
-	assert.Contains(t, view, "✓ verified")
-	assert.Contains(t, view, "○ bypassed")
+	assert.Contains(t, view, "✓")
+	assert.Contains(t, view, "▲")
+	assert.Contains(t, view, "↷")
+	assert.NotContains(t, view, "○ bypassed")
 	assert.NotContains(t, view, "validate command is not configured")
 	assert.NotContains(t, view, "commit must modify exactly one file")
+}
+
+func TestTableShowsEnabledTriggersAndValidationTiers(t *testing.T) {
+	branch, verification := sampleStatusData()
+	branch.Outcomes[0].Tiers = []validator.TierOutcome{
+		{Tier: 1, State: validator.StatePassed{}},
+		{Tier: 3, State: validator.StateFailed{}},
+	}
+	branch.Outcomes[1].Tiers = []validator.TierOutcome{
+		{Tier: 1, State: validator.StateFailed{}},
+		{Tier: 3, State: validator.StatePassed{}},
+	}
+
+	m := NewModelWithRepo(branch, verification, daemon.State{}, ui.New(true, true), "/tmp/repo", defaultRefreshInterval)
+	m.triggerList = []config.Trigger{config.TriggerCode, config.TriggerCommits}
+	m.triggers = "code, commits"
+	view, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	full := stripANSI(view.View().Content)
+	var header string
+	for line := range strings.SplitSeq(full, "\n") {
+		if strings.Contains(line, "Subject") {
+			header = line
+			break
+		}
+	}
+	require.NotEmpty(t, header)
+	assert.Regexp(t, `ID +T1 +T3 +Ve +Code +Cmt +Subject`, header)
+	assert.NotContains(t, header, "Chg")
+	assert.NotContains(t, header, "Change")
+	assert.Regexp(t, `aaaaaaa\s+✓\s+✗\s+✓`, full)
+	assert.Regexp(t, `bbbbbbb\s+✗\s+✓\s+↷`, full)
+
+	view, _ = view.Update(tea.KeyPressMsg{Code: 'v', Text: "v"})
+	view, _ = view.Update(tea.WindowSizeMsg{Width: 42, Height: 80})
+	compact := stripANSI(view.View().Content)
+	assert.Regexp(t, `ID +T1 +T3 +Ve +Code +Cmt +Subject`, compact)
+	assert.NotContains(t, compact, "Chg")
+	assert.LessOrEqual(t, lipgloss.Width(compact), 42)
+	assert.NotContains(t, compact, "passed")
+	assert.NotContains(t, compact, "bypassed")
 }
 
 func TestSelectedRowShowsIndicatorWithoutIndenting(t *testing.T) {
@@ -166,11 +207,11 @@ func TestSwitchStatusViewPreservesSelectionAndRefreshes(t *testing.T) {
 		Hash: "ccccccc4444444", Subject: "Active change", State: validator.StateRunning{},
 	})
 	m := NewModelWithRepo(branch, verification, daemon.State{Running: true}, ui.New(true, true), "/tmp/repo", defaultRefreshInterval)
-	m.triggers = "commit"
+	m.triggers = "change, code, commits"
 	view, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
 	initial := stripANSI(view.View().Content)
-	assert.Contains(t, initial, "Commits")
-	assert.Contains(t, initial, "Triggers: commit")
+	assert.Regexp(t, `ID +Va +Ve +Chg +Code +Cmt +Subject`, initial)
+	assert.Contains(t, initial, "Triggers: change, code, commits")
 	assert.Contains(t, initial, "RF: Second commit")
 	assert.Contains(t, initial, "View")
 	assert.NotContains(t, initial, "v view")
@@ -185,14 +226,13 @@ func TestSwitchStatusViewPreservesSelectionAndRefreshes(t *testing.T) {
 	assert.NotContains(t, compact, "Triggers:")
 	assert.NotContains(t, compact, "Head:")
 	assert.NotContains(t, compact, "Base:")
-	assert.NotContains(t, compact, "Commits")
-	assert.Regexp(t, `ID +Va +Ve +CCC +Subject`, compact)
-	assert.Contains(t, compact, "Va ✓ 1 > 1 ⚠ 1 ↷ 1")
-	assert.Contains(t, compact, "Ve ✓ 1 – 1")
-	assert.Regexp(t, `(?m)^  aaa  ✓  ✓ ✓ ~ ~ First commit`, compact)
-	assert.Regexp(t, `▸ aab  ⚠  – — \+ \+ RF: Second commit`, compact)
-	assert.Regexp(t, `(?m)^  b    ↷  ○ ═ ═ ═ Upstream`, compact)
-	assert.Regexp(t, `(?m)^  c    >  ○ — — — Active change`, compact)
+	assert.Regexp(t, `ID +Va +Ve +Chg +Code +Cmt +Subject`, compact)
+	assert.Contains(t, compact, "Va ✓ 1 ▶ 1 ▲ 1 ↷ 1")
+	assert.Contains(t, compact, "Ve ✓ 1 ↷ 1")
+	assert.Regexp(t, `(?m)^\s+aaa\s+✓\s+✓\s+✓\s+~\s+~\s+First commit`, compact)
+	assert.Regexp(t, `(?m)^▸ aab\s+▲\s+↷\s+—\s+\+\s+\+\s+RF: Second`, compact)
+	assert.Regexp(t, `(?m)^\s+b\s+↷\s+○\s+═\s+═\s+═\s+Upstream`, compact)
+	assert.Regexp(t, `(?m)^\s+c\s+▶\s+○\s+—\s+—\s+—\s+Active change`, compact)
 	assert.LessOrEqual(t, lipgloss.Width(compact), 42)
 	assert.LessOrEqual(t, lipgloss.Height(compact), 80)
 
@@ -206,7 +246,7 @@ func TestSwitchStatusViewPreservesSelectionAndRefreshes(t *testing.T) {
 
 	branch.Outcomes[1].State = validator.StatePassed{}
 	view, _ = view.Update(refreshMsg{branch: branch, verification: verification, daemon: daemon.State{Running: true}})
-	assert.Regexp(t, `▸ aab  ✓  – — \+ \+ RF: Second commit`, stripANSI(view.View().Content))
+	assert.Regexp(t, `(?m)^▸ aab\s+✓\s+↷\s+—\s+\+\s+\+\s+RF: Second`, stripANSI(view.View().Content))
 
 	view, _ = view.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	detail := stripANSI(view.View().Content)
@@ -219,27 +259,27 @@ func TestSwitchStatusViewPreservesSelectionAndRefreshes(t *testing.T) {
 	view, _ = view.Update(toggle)
 	view, _ = view.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
 	full := stripANSI(view.View().Content)
-	assert.Contains(t, full, "Commits")
-	assert.Regexp(t, `▸[^\n]+aabbbbb[^\n]+passed[^\n]+RF: Second commit`, full)
-	assert.Regexp(t, `ccccccc +> running[^\n]+Active change`, full)
+	assert.Regexp(t, `ID +Va +Ve +Chg +Code +Cmt +Subject`, full)
+	assert.Regexp(t, `▸[^\n]+aabbbbb[^\n]+RF: Second commit`, full)
+	assert.Regexp(t, `ccccccc +▶[^\n]+Active change`, full)
 }
 
 func TestStatusLayoutFollowsTerminalWidth(t *testing.T) {
 	branch, verification := sampleStatusData()
 	m := NewModel(branch, verification, daemon.State{}, ui.New(true, true))
 	view, _ := m.Update(tea.WindowSizeMsg{Width: 83, Height: 24})
-	assert.Regexp(t, `ID +Va +Ve +CCC +Subject`, stripANSI(view.View().Content))
+	assert.Regexp(t, `ID +Va +Ve +Chg +Code +Cmt +Subject`, stripANSI(view.View().Content))
 
 	view, _ = view.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	view, _ = view.Update(tea.WindowSizeMsg{Width: 84, Height: 24})
 	full := stripANSI(view.View().Content)
-	assert.Regexp(t, `Change +Code +Commits +Subject`, full)
-	assert.Regexp(t, `▸ +bbbbbbb +⚠`, full)
+	assert.Regexp(t, `ID +Va +Ve +Chg +Code +Cmt +Subject`, full)
+	assert.Regexp(t, `▸ +bbbbbbb +▲`, full)
 
 	view, _ = view.Update(tea.WindowSizeMsg{Width: 42, Height: 80})
 	compact := stripANSI(view.View().Content)
-	assert.Regexp(t, `ID +Va +Ve +CCC +Subject`, compact)
-	assert.Regexp(t, `▸ +b +⚠`, compact)
+	assert.Regexp(t, `ID +Va +Ve +Chg +Code +Cmt +Subject`, compact)
+	assert.Regexp(t, `▸ +b +▲`, compact)
 	assert.LessOrEqual(t, lipgloss.Width(compact), 42)
 
 	view, _ = view.Update(tea.KeyPressMsg{Code: 'v', Text: "v"})
@@ -250,7 +290,7 @@ func TestStatusLayoutFollowsTerminalWidth(t *testing.T) {
 
 	view, _ = view.Update(tea.WindowSizeMsg{Width: 84, Height: 24})
 	view, _ = view.Update(tea.WindowSizeMsg{Width: 56, Height: 72})
-	assert.Regexp(t, `ID +Va +Ve +CCC +Subject`, stripANSI(view.View().Content))
+	assert.Regexp(t, `ID +Va +Ve +Chg +Code +Cmt +Subject`, stripANSI(view.View().Content))
 }
 
 func TestCompactStatusUsesTerminalWidth(t *testing.T) {
@@ -407,19 +447,23 @@ func TestTableColumnOrderAndExpandedSubject(t *testing.T) {
 	require.NotEmpty(t, header)
 
 	idPos := strings.Index(header, "ID")
-	validPos := strings.Index(header, "Validation")
-	verifPos := strings.Index(header, "Verification")
+	validPos := strings.Index(header, "Va")
+	verifPos := strings.Index(header, "Ve")
+	chgPos := strings.Index(header, "Chg")
+	codePos := strings.Index(header, "Code")
+	cmtPos := strings.Index(header, "Cmt")
 	subjPos := strings.Index(header, "Subject")
 	require.NotEqual(t, -1, idPos)
 	assert.Less(t, idPos, validPos)
 	assert.Less(t, validPos, verifPos)
-	assert.Less(t, verifPos, subjPos)
+	assert.Less(t, verifPos, chgPos)
+	assert.Less(t, chgPos, codePos)
+	assert.Less(t, codePos, cmtPos)
+	assert.Less(t, cmtPos, subjPos)
 	assert.Contains(t, plain, longSubject)
-	assert.Contains(t, header, "Change")
-	assert.Contains(t, header, "Code")
-	assert.Contains(t, header, "Commits")
-	assert.Contains(t, plain, "ok")
-	assert.Contains(t, plain, "stale")
+	assert.NotContains(t, header, "Validation")
+	assert.NotContains(t, header, "Commits")
+	assert.Regexp(t, `(?m)aaaaaaa\s+✓\s+✓\s+✓\s+~\s+~`, plain)
 	assert.Contains(t, plain, "Warning: Change-Id is missing")
 }
 
@@ -474,8 +518,12 @@ func TestTableShowsFixupMarkerOnID(t *testing.T) {
 
 	assert.Contains(t, row0, "I0123456 +2")
 	assert.NotContains(t, row0, "+2 First commit")
-	assert.NotContains(t, row1, "+")
-	assert.Equal(t, lipgloss.Width(row0[:strings.Index(row0, "✓ passed")]), lipgloss.Width(row1[:strings.Index(row1, "⚠ error")]), "ID width should accommodate +N without shifting columns")
+	assert.NotContains(t, row1, "+2")
+	index0 := strings.Index(row0, "✓")
+	index1 := strings.Index(row1, "▲")
+	require.NotEqual(t, -1, index0)
+	require.NotEqual(t, -1, index1)
+	assert.Equal(t, lipgloss.Width(row0[:index0]), lipgloss.Width(row1[:index1]), "ID width should accommodate +N without shifting columns")
 	assert.Contains(t, view, "Note: 1 stack has fixup commits to squash (+N in ID).")
 }
 
@@ -573,8 +621,8 @@ func TestRetryKeyResetsValidationToPending(t *testing.T) {
 
 	view := stripANSI(m.View().Content)
 	assert.Contains(t, view, "1 passed, 0 failed, 2 pending")
-	assert.Contains(t, view, "○ pending")
-	assert.NotContains(t, view, "✗ failed")
+	assert.Contains(t, view, "○")
+	assert.NotContains(t, view, "✗")
 
 	report, err := validator.ReportBranch(t.Context(), dir)
 	require.NoError(t, err)
@@ -601,7 +649,8 @@ func TestSkipKeyUpdatesOnlyTheSelectedChange(t *testing.T) {
 	assert.Equal(t, validator.StatePassed{}, m.branch.Outcomes[1].State)
 	assert.Equal(t, validator.StateSkipped{}, m.branch.Outcomes[2].State)
 	assert.Equal(t, verifier.Skipped, m.verification.Outcomes[2].Result.Status)
-	assert.Contains(t, stripANSI(m.View().Content), "↷ skipped")
+	assert.Contains(t, stripANSI(m.View().Content), "1 skipped")
+	assert.Contains(t, stripANSI(m.View().Content), "↷")
 }
 
 func TestRetryFailedKeyResetsOnlyFailedCommits(t *testing.T) {
@@ -632,7 +681,7 @@ func TestRetryFailedKeyResetsOnlyFailedCommits(t *testing.T) {
 
 	view := stripANSI(m.View().Content)
 	assert.Contains(t, view, "2 passed, 0 failed, 2 pending")
-	assert.NotContains(t, view, "✗ failed")
+	assert.NotContains(t, view, "✗")
 
 	report, err := validator.ReportBranch(t.Context(), dir)
 	require.NoError(t, err)
@@ -692,8 +741,8 @@ func TestRetryKeyWorksFromDetailPopover(t *testing.T) {
 	assert.False(t, m.showDetail)
 	view := stripANSI(m.View().Content)
 	assert.Contains(t, view, "2 passed, 0 failed, 1 pending")
-	assert.Contains(t, view, "○ pending")
-	assert.NotContains(t, view, "✗ failed")
+	assert.Contains(t, view, "○")
+	assert.NotContains(t, view, "✗")
 }
 
 type fakeController struct {
@@ -751,7 +800,14 @@ func TestTableMarksBaseCommit(t *testing.T) {
 	m := NewModel(branch, verif, daemon.State{}, ui.New(true, true))
 	view := stripANSI(m.View().Content)
 	assert.NotContains(t, view, "aaaaaaa base")
-	assert.Contains(t, view, "base    base   base")
+	var baseRow string
+	for line := range strings.SplitSeq(view, "\n") {
+		if strings.Contains(line, "First commit") {
+			baseRow = line
+		}
+	}
+	require.NotEmpty(t, baseRow)
+	assert.GreaterOrEqual(t, strings.Count(baseRow, "═"), 3)
 	assert.Contains(t, view, "Second commit")
 }
 

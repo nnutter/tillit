@@ -7,6 +7,7 @@ import (
 
 	"charm.land/bubbles/v2/table"
 
+	"github.com/nnutter/tillit/internal/config"
 	"github.com/nnutter/tillit/internal/ui"
 	"github.com/nnutter/tillit/internal/validator"
 	"github.com/nnutter/tillit/internal/verifier"
@@ -16,37 +17,39 @@ import (
 // reports its size.
 const compactFallbackWidth = 56
 
-func compactTableData(branch validator.BranchResult, verification verifier.BranchResult, theme ui.Theme, cursor, width int, showHashes bool) ([]table.Column, []table.Row) {
-	const checkWidth = 2
-	const identityWidth = 5
-	const fixedWidth = 1 + 2*checkWidth + identityWidth + 6 // Selection, checks, identities, and padding.
+func compactTableData(branch validator.BranchResult, verification verifier.BranchResult, theme ui.Theme, triggers []config.Trigger, cursor, width int, showHashes bool) ([]table.Column, []table.Row) {
 	ids, idWidth := compactIdentifiers(branch, showHashes)
-	cols := []table.Column{
-		{Width: 1},
-		{Title: "ID", Width: idWidth},
-		{Title: "Va", Width: checkWidth},
-		{Title: "Ve", Width: checkWidth},
-		{Title: " CCC", Width: identityWidth},
-		{Title: "Subject", Width: max(1, width-fixedWidth-idWidth)},
-	}
+	tiers := visibleTiers(branch)
+	cols := compactColumns(triggers, width, idWidth, tiers)
+	subjectWidth := cols[len(cols)-1].Width
 
 	byHash := verificationByHash(verification)
 	fixups := stackFixups(branch.Snapshot.Stacks)
 	rows := make([]table.Row, 0, len(branch.Outcomes))
 	for i, item := range branch.Outcomes {
-		rows = append(rows, table.Row{
-			selectionIndicator(i, cursor, theme),
-			ids[i],
-			" " + compactValidationIcon(item.State.String(), theme),
-			" " + compactVerificationIcon(verificationState(byHash[item.Hash]), theme),
-			compactIdentities(item, theme),
-			appendFixupBadge(abbreviateSubject(item.Subject), fixups[item.Hash], theme),
-		})
+		row := table.Row{selectionIndicator(i, cursor, theme), ids[i]}
+		row = append(row, validationCells(item, tiers, theme)...)
+		row = append(row, verificationIcon(verificationState(byHash[item.Hash]), theme))
+		row = append(row, identityCells(item, triggers, theme)...)
+		row = append(row, truncateSubject(appendFixupBadge(abbreviateSubject(item.Subject), fixups[item.Hash], theme), subjectWidth))
+		rows = append(rows, row)
 	}
 	if len(rows) == 0 {
-		rows = append(rows, table.Row{" ", "", "", "", "", "No commits"})
+		rows = append(rows, emptyRow(cols, "No commits"))
 	}
 	return cols, rows
+}
+
+func compactColumns(triggers []config.Trigger, width, idWidth int, tiers []config.Tier) []table.Column {
+	cols := []table.Column{
+		{Width: 1},
+		{Title: "ID", Width: idWidth},
+	}
+	cols = append(cols, validationColumns(tiers)...)
+	cols = append(cols, table.Column{Title: "Ve", Width: 2})
+	cols = append(cols, identityColumns(triggers)...)
+	subjectWidth := subjectColumnWidth(width, cols, 1, 1)
+	return append(cols, table.Column{Title: "Subject", Width: subjectWidth})
 }
 
 func compactIdentifiers(branch validator.BranchResult, showHashes bool) ([]string, int) {
@@ -106,42 +109,6 @@ func compactIdentifierPrefix(id string, prefixCounts map[string]int) string {
 	return id
 }
 
-func compactIdentities(item validator.BranchOutcome, theme ui.Theme) string {
-	if item.Base {
-		return theme.BaseMarker.Render("═ ═ ═")
-	}
-	return strings.Join([]string{
-		compactIdentityIcon(item.Identities.Change, theme),
-		compactIdentityIcon(item.Identities.Code, theme),
-		compactIdentityIcon(item.Identities.Commits, theme),
-	}, " ")
-}
-
-func compactIdentityIcon(state string, theme ui.Theme) string {
-	switch state {
-	case "ok":
-		return theme.ValidationPassed.Render(theme.SymPassed)
-	case "new":
-		return theme.ValidationRunning.Render("+")
-	case "stale":
-		return theme.ValidationPending.Render("~")
-	default:
-		return theme.BaseMarker.Render("—")
-	}
-}
-
-func compactValidationIcon(state string, theme ui.Theme) string {
-	return theme.ValidationStyle(state).Render(theme.ValidationIcon(state))
-}
-
-func compactVerificationIcon(state string, theme ui.Theme) string {
-	icon := theme.VerificationIcon(state)
-	if state == "bypassed" {
-		icon = "–"
-	}
-	return theme.VerificationStyle(state).Render(icon)
-}
-
 type compactCount struct {
 	icon  string
 	count int
@@ -164,18 +131,18 @@ func compactSummary(branch validator.BranchResult, verification verifier.BranchR
 	va := countValidation(branch.Outcomes)
 	ve := countVerification(verification.Outcomes)
 	return compactCounts("Va",
-		compactCount{compactValidationIcon("passed", theme), va.passed},
-		compactCount{compactValidationIcon("failed", theme), va.failed},
-		compactCount{compactValidationIcon("pending", theme), va.pending},
-		compactCount{compactValidationIcon("running", theme), va.running},
-		compactCount{compactValidationIcon("error", theme), va.errors},
-		compactCount{compactValidationIcon("skipped", theme), va.skipped},
+		compactCount{validationIcon("passed", theme), va.passed},
+		compactCount{validationIcon("failed", theme), va.failed},
+		compactCount{validationIcon("pending", theme), va.pending},
+		compactCount{validationIcon("running", theme), va.running},
+		compactCount{validationIcon("error", theme), va.errors},
+		compactCount{validationIcon("skipped", theme), va.skipped},
 	) + "\n" + compactCounts("Ve",
-		compactCount{compactVerificationIcon("verified", theme), ve.verified},
-		compactCount{compactVerificationIcon("rejected", theme), ve.rejected},
-		compactCount{compactVerificationIcon("pending", theme), ve.pending},
-		compactCount{compactVerificationIcon("bypassed", theme), ve.bypassed},
-		compactCount{compactVerificationIcon("error", theme), ve.errors},
-		compactCount{compactVerificationIcon("skipped", theme), ve.skipped},
+		compactCount{verificationIcon("verified", theme), ve.verified},
+		compactCount{verificationIcon("rejected", theme), ve.rejected},
+		compactCount{verificationIcon("pending", theme), ve.pending},
+		compactCount{verificationIcon("bypassed", theme), ve.bypassed},
+		compactCount{verificationIcon("error", theme), ve.errors},
+		compactCount{verificationIcon("skipped", theme), ve.skipped},
 	)
 }

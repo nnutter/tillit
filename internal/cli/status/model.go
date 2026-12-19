@@ -18,6 +18,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/nnutter/commitstack"
 
+	"github.com/nnutter/tillit/internal/config"
 	"github.com/nnutter/tillit/internal/daemon"
 	"github.com/nnutter/tillit/internal/pullrequest"
 	statusdata "github.com/nnutter/tillit/internal/status"
@@ -173,6 +174,7 @@ type model struct {
 	verification verifier.BranchResult
 	daemon       daemon.State
 	triggers     string
+	triggerList  []config.Trigger
 	pullRequest  pullrequest.Status
 
 	repo      string
@@ -385,13 +387,14 @@ func (m model) overlayViewportHeight(footerHeight int) int {
 }
 
 func (m *model) rebuildTableLocked() {
+	triggers := visibleTriggers(m.triggerList, m.triggers)
 	if m.compact {
-		cols, rows := compactTableData(m.branch, m.verification, m.theme, m.table.Cursor(), m.tableWidth(), m.showHashes)
+		cols, rows := compactTableData(m.branch, m.verification, m.theme, triggers, m.table.Cursor(), m.tableWidth(), m.showHashes)
 		m.table.SetColumns(cols)
 		m.table.SetRows(rows)
 		return
 	}
-	cols, rows := buildTableData(m.branch, m.verification, m.theme, m.table.Cursor(), m.tableWidth(), m.showHashes)
+	cols, rows := buildTableData(m.branch, m.verification, m.theme, triggers, m.table.Cursor(), m.tableWidth(), m.showHashes)
 	m.table.SetColumns(cols)
 	m.table.SetRows(rows)
 }
@@ -730,6 +733,7 @@ type refreshMsg struct {
 	verification verifier.BranchResult
 	daemon       daemon.State
 	triggers     string
+	triggerList  []config.Trigger
 	pullRequest  pullrequest.Status
 	fetchErr     error
 }
@@ -822,7 +826,7 @@ func NewModelWithRepo(branch validator.BranchResult, verification verifier.Branc
 	m.syncMainButtons()
 
 	// Build table columns/rows.
-	cols, rows := buildTableData(branch, verification, theme, 0, defaultTableWidth, false)
+	cols, rows := buildTableData(branch, verification, theme, canonicalTriggers(), 0, defaultTableWidth, false)
 	tableKeys := table.DefaultKeyMap()
 	tableKeys.GotoBottom = m.keys.Bottom
 	m.table = table.New(
@@ -855,6 +859,7 @@ func fetchStatusMsg(ctx context.Context, repo string) refreshMsg {
 		verification: snap.Verification,
 		daemon:       snap.Daemon,
 		triggers:     snap.Triggers,
+		triggerList:  snap.TriggerList,
 		pullRequest:  snap.PullRequest,
 	}
 }
@@ -960,6 +965,7 @@ func updateRefreshMsg(m *model, msg refreshMsg) (tea.Model, tea.Cmd) {
 	m.verification = msg.verification
 	m.daemon = msg.daemon
 	m.triggers = msg.triggers
+	m.triggerList = msg.triggerList
 	m.pullRequest = msg.pullRequest
 	m.syncProcessKey()
 	m.syncMainButtons()
@@ -1209,8 +1215,18 @@ func clearValidationOutcome(m *model, hash string) {
 			m.branch.Outcomes[i].Error = ""
 			m.branch.Outcomes[i].Evidence = nil
 			m.branch.Outcomes[i].TestedTip = ""
+			clearTierOutcomes(m.branch.Outcomes[i].Tiers)
 			return
 		}
+	}
+}
+
+func clearTierOutcomes(tiers []validator.TierOutcome) {
+	for i := range tiers {
+		tiers[i].State = validator.StatePending{}
+		tiers[i].Error = ""
+		tiers[i].Evidence = nil
+		tiers[i].TestedTip = ""
 	}
 }
 

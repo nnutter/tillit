@@ -5,6 +5,7 @@ import (
 
 	"charm.land/bubbles/v2/table"
 
+	"github.com/nnutter/tillit/internal/config"
 	"github.com/nnutter/tillit/internal/ui"
 	"github.com/nnutter/tillit/internal/validator"
 	"github.com/nnutter/tillit/internal/verifier"
@@ -13,11 +14,7 @@ import (
 const (
 	defaultTableWidth = 80
 	fullViewPadding   = 4
-	minSubjectWidth   = 14
 	shortHashWidth    = 7
-	validationWidth   = 10
-	verificationWidth = 12
-	fixedColumnsWidth = 57 // Include two padding cells per column, including Subject.
 )
 
 func tableStyles(theme ui.Theme, compact bool) table.Styles {
@@ -36,29 +33,33 @@ func tableStyles(theme ui.Theme, compact bool) table.Styles {
 	return styles
 }
 
-func buildTableData(branch validator.BranchResult, verification verifier.BranchResult, theme ui.Theme, cursor, tableWidth int, showHashes bool) ([]table.Column, []table.Row) {
+func buildTableData(branch validator.BranchResult, verification verifier.BranchResult, theme ui.Theme, triggers []config.Trigger, cursor, tableWidth int, showHashes bool) ([]table.Column, []table.Row) {
 	ids := stackIDs(branch.Snapshot.Stacks)
 	fixups := stackFixups(branch.Snapshot.Stacks)
 	idWidth := shortHashWidth
 	for tip, id := range ids {
 		idWidth = max(idWidth, tableIDWidth(id, fixups[tip]))
 	}
-	subjectWidth := max(minSubjectWidth, tableWidth-fixedColumnsWidth-idWidth)
-	cols := []table.Column{
-		{Title: "", Width: 1},
-		{Title: tableIDTitle(showHashes), Width: idWidth},
-		{Title: "Validation", Width: validationWidth},
-		{Title: "Verification", Width: verificationWidth},
-		{Title: "Change", Width: 6},
-		{Title: "Code", Width: 5},
-		{Title: "Commits", Width: 7},
-		{Title: "Subject", Width: subjectWidth},
-	}
+	tiers := visibleTiers(branch)
+	cols := fullColumns(triggers, showHashes, idWidth, tableWidth, tiers)
 
 	if showHashes {
 		ids = nil // The row builder falls back to commit hashes.
 	}
-	return cols, buildTableRows(branch, verification, theme, cursor, subjectWidth, ids, fixups)
+	subjectWidth := cols[len(cols)-1].Width
+	return cols, buildTableRows(branch, verification, theme, cursor, cols, tiers, triggers, subjectWidth, ids, fixups)
+}
+
+func fullColumns(triggers []config.Trigger, showHashes bool, idWidth, tableWidth int, tiers []config.Tier) []table.Column {
+	cols := []table.Column{
+		{Title: "", Width: 1},
+		{Title: tableIDTitle(showHashes), Width: idWidth},
+	}
+	cols = append(cols, validationColumns(tiers)...)
+	cols = append(cols, table.Column{Title: "Ve", Width: 2})
+	cols = append(cols, identityColumns(triggers)...)
+	subjectWidth := subjectColumnWidth(tableWidth, cols, 2, 1)
+	return append(cols, table.Column{Title: "Subject", Width: subjectWidth})
 }
 
 func tableIDTitle(showHashes bool) string {
@@ -68,26 +69,23 @@ func tableIDTitle(showHashes bool) string {
 	return "ID"
 }
 
-func buildTableRows(branch validator.BranchResult, verification verifier.BranchResult, theme ui.Theme, cursor, subjectWidth int, ids map[string]string, fixups map[string]int) []table.Row {
+func buildTableRows(branch validator.BranchResult, verification verifier.BranchResult, theme ui.Theme, cursor int, cols []table.Column, tiers []config.Tier, triggers []config.Trigger, subjectWidth int, ids map[string]string, fixups map[string]int) []table.Row {
 	byHash := verificationByHash(verification)
 
 	var rows []table.Row
 	for i, item := range branch.Outcomes {
-		indicator := selectionIndicator(i, cursor, theme)
-		val := theme.ValidationBadge(item.State.String())
-		verif := theme.VerificationBadge(verificationState(byHash[item.Hash]))
-		id := appendFixupBadge(idForTip(ids, item.Hash), fixups[item.Hash], theme)
-		change, code, commits := item.Identities.Change, item.Identities.Code, item.Identities.Commits
-		if item.Base {
-			badge := theme.BaseBadge()
-			change, code, commits = badge, badge, badge
+		row := table.Row{
+			selectionIndicator(i, cursor, theme),
+			appendFixupBadge(idForTip(ids, item.Hash), fixups[item.Hash], theme),
 		}
-		subject := truncateSubject(abbreviateSubject(item.Subject), subjectWidth)
-
-		rows = append(rows, table.Row{indicator, id, val, verif, change, code, commits, subject})
+		row = append(row, validationCells(item, tiers, theme)...)
+		row = append(row, verificationIcon(verificationState(byHash[item.Hash]), theme))
+		row = append(row, identityCells(item, triggers, theme)...)
+		row = append(row, truncateSubject(abbreviateSubject(item.Subject), subjectWidth))
+		rows = append(rows, row)
 	}
 	if len(rows) == 0 {
-		rows = []table.Row{{" ", "", "", "", "", "", "", "No commits selected for this branch"}}
+		rows = append(rows, emptyRow(cols, "No commits selected for this branch"))
 	}
 	return rows
 }
