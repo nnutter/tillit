@@ -43,6 +43,7 @@ type KeyMap struct {
 	Processes   key.Binding
 	Retry       key.Binding
 	RetryFailed key.Binding
+	RetryAll    key.Binding
 	Skip        key.Binding
 	Merge       key.Binding
 	Squash      key.Binding
@@ -118,6 +119,9 @@ func defaultKeyMap() KeyMap {
 		RetryFailed: key.NewBinding(
 			key.WithKeys("R"),
 			key.WithHelp("R", "retry failed"),
+		),
+		RetryAll: key.NewBinding(
+			key.WithKeys("ctrl+r"),
 		),
 		Skip: key.NewBinding(
 			key.WithKeys("s"),
@@ -1416,6 +1420,9 @@ func updateChangeActionKey(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd, b
 	case key.Matches(msg, m.keys.RetryFailed):
 		next, cmd := retryFailed(m)
 		return next, cmd, true
+	case key.Matches(msg, m.keys.RetryAll):
+		next, cmd := retryAll(m)
+		return next, cmd, true
 	case key.Matches(msg, m.keys.Skip):
 		next, cmd := skipSelected(m)
 		return next, cmd, true
@@ -1457,8 +1464,8 @@ func updateDetailKey(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return *m, nil
 	case key.Matches(msg, m.keys.Help):
 		return toggleDetailHelp(m)
-	case key.Matches(msg, m.keys.Retry):
-		return retryDetail(m)
+	case key.Matches(msg, m.keys.Retry), key.Matches(msg, m.keys.RetryAll):
+		return detailRetryOrAll(m, msg)
 	case key.Matches(msg, m.keys.Skip):
 		return skipOutcome(m, m.detailHash)
 	}
@@ -1594,16 +1601,32 @@ func retrySelected(m *model) (tea.Model, tea.Cmd) {
 }
 
 func retryFailed(m *model) (tea.Model, tea.Cmd) {
-	if m.repo == "" {
-		return *m, nil
-	}
 	var targets []retryTarget
 	for _, outcome := range m.branch.Outcomes {
 		if _, ok := outcome.State.(validator.StateFailed); !ok {
 			continue
 		}
-		stack, hasStack := stackForHash(m.branch.Snapshot.Stacks, outcome.Hash)
-		targets = append(targets, retryTarget{hash: outcome.Hash, stack: stack, hasStack: hasStack})
+		targets = append(targets, retryTargetFor(m, outcome.Hash))
+	}
+	return scheduleRetryTargets(m, targets)
+}
+
+func retryAll(m *model) (tea.Model, tea.Cmd) {
+	targets := make([]retryTarget, 0, len(m.branch.Outcomes))
+	for _, outcome := range m.branch.Outcomes {
+		targets = append(targets, retryTargetFor(m, outcome.Hash))
+	}
+	return scheduleRetryTargets(m, targets)
+}
+
+func retryTargetFor(m *model, hash string) retryTarget {
+	stack, hasStack := stackForHash(m.branch.Snapshot.Stacks, hash)
+	return retryTarget{hash: hash, stack: stack, hasStack: hasStack}
+}
+
+func scheduleRetryTargets(m *model, targets []retryTarget) (tea.Model, tea.Cmd) {
+	if m.repo == "" {
+		return *m, nil
 	}
 	if len(targets) == 0 {
 		return *m, nil
@@ -1619,6 +1642,13 @@ func retryFailed(m *model) (tea.Model, tea.Cmd) {
 		}
 		return retryBatchMsg{results: results}
 	}
+}
+
+func detailRetryOrAll(m *model, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if key.Matches(msg, m.keys.RetryAll) {
+		return retryAll(m)
+	}
+	return retryDetail(m)
 }
 
 func retryDetail(m *model) (tea.Model, tea.Cmd) {

@@ -731,6 +731,42 @@ func TestRetryFailedKeyResetsOnlyFailedCommits(t *testing.T) {
 	assert.Nil(t, cmd)
 }
 
+func TestCtrlRRetriesAllChangesWithoutHelpEntry(t *testing.T) {
+	dir, branch := setupFailedRepo(t)
+	verification := verifier.BranchResult{Snapshot: branch.Snapshot}
+	m := NewModelWithRepo(branch, verification, daemon.State{Running: true}, ui.New(true, true), dir, 250*time.Millisecond)
+
+	plain := stripANSI(m.View().Content)
+	assert.NotContains(t, plain, "ctrl+r")
+	assert.NotContains(t, plain, "retry all")
+
+	next, _ := m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
+	expanded := stripANSI(next.View().Content)
+	assert.NotContains(t, expanded, "ctrl+r")
+	assert.NotContains(t, expanded, "retry all")
+	next, _ = next.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
+
+	next, cmd := next.Update(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+	require.NotNil(t, cmd)
+	m = next.(model)
+	next, _ = m.Update(cmd())
+	m = next.(model)
+	require.NoError(t, m.fetchErr)
+	require.Len(t, m.branch.Outcomes, 3)
+	for _, outcome := range m.branch.Outcomes {
+		assert.Equal(t, validator.StatePending{}, outcome.State)
+		for _, tier := range outcome.Tiers {
+			assert.Equal(t, validator.StatePending{}, tier.State)
+		}
+	}
+
+	report, err := validator.ReportBranch(t.Context(), dir)
+	require.NoError(t, err)
+	for _, outcome := range report.Outcomes {
+		assert.Equal(t, validator.StatePending{}, outcome.State)
+	}
+}
+
 func TestRetryFailedButtonAppearsOnlyWhenACommitFailed(t *testing.T) {
 	branch, verification := sampleStatusData()
 	newModel := func(branch validator.BranchResult) model {
