@@ -2,11 +2,14 @@
 package config
 
 import (
+	"encoding/json/jsontext"
+	json "encoding/json/v2"
 	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/nnutter/tillit/internal/repository"
 )
@@ -17,7 +20,9 @@ const DefaultMaxValidations = 2
 
 // Config is the effective validation configuration.
 type Config struct {
+	// Command mirrors Tiers[1] for compatibility with the single-command form.
 	Command        []string
+	Tiers          map[Tier][]string
 	Triggers       []Trigger
 	Env            map[string]string
 	MaxValidations int
@@ -42,7 +47,13 @@ func (doc document) list(key string) *[]string {
 	if key == triggersKey {
 		return doc.Validate.Triggers
 	}
-	return doc.Validate.Command
+	if key == commandKey {
+		return doc.Validate.Command
+	}
+	if tier, ok := parseTierCommandKey(key); ok {
+		return doc.Validate.tierCommand(tier)
+	}
+	return nil
 }
 
 func (doc document) maxValidations() *int {
@@ -62,7 +73,7 @@ func (doc *document) setEnvironment(values *map[string]string) error {
 		doc.Validate = new(validateDocument)
 	}
 	doc.Validate.Env = values
-	if *doc.Validate == (validateDocument{}) {
+	if doc.Validate.empty() {
 		doc.Validate = nil
 	}
 	return nil
@@ -77,12 +88,19 @@ func (doc *document) setList(key string, values *[]string) error {
 	if doc.Validate == nil {
 		doc.Validate = new(validateDocument)
 	}
-	if key == triggersKey {
+	switch {
+	case key == triggersKey:
 		doc.Validate.Triggers = values
-	} else {
+	case key == commandKey:
 		doc.Validate.Command = values
+	default:
+		tier, ok := parseTierCommandKey(key)
+		if !ok {
+			return fmt.Errorf("unknown config key %q", key)
+		}
+		doc.Validate.setTierCommand(tier, values)
 	}
-	if *doc.Validate == (validateDocument{}) {
+	if doc.Validate.empty() {
 		doc.Validate = nil
 	}
 	return nil
@@ -107,11 +125,116 @@ type limitsDocument struct {
 	MaxValidations *int `json:"max_validations,omitzero"`
 }
 
+type tierDocument struct {
+	Command *[]string `json:"command,omitzero"`
+}
+
 type validateDocument struct {
 	// An empty command clears commands inherited from an earlier file.
-	Command  *[]string          `json:"command,omitzero"`
-	Triggers *[]string          `json:"triggers,omitzero"`
-	Env      *map[string]string `json:"env,omitzero"`
+	Command  *[]string              `json:"-"`
+	Triggers *[]string              `json:"-"`
+	Env      *map[string]string     `json:"-"`
+	Tiers    map[Tier]*tierDocument `json:"-"`
+}
+
+func (doc validateDocument) MarshalJSON() ([]byte, error) {
+	fields := make(map[string]any)
+	if doc.Command != nil {
+		fields["command"] = *doc.Command
+	}
+	if doc.Triggers != nil {
+		fields["triggers"] = *doc.Triggers
+	}
+	if doc.Env != nil {
+		fields["env"] = *doc.Env
+	}
+	for tier, tierDoc := range doc.Tiers {
+		if tierDoc != nil {
+			fields[tierFieldName(tier)] = tierDoc
+		}
+	}
+	return json.Marshal(fields, json.Deterministic(true))
+}
+
+func (doc *validateDocument) UnmarshalJSON(data []byte) error {
+	var fields map[string]jsontext.Value
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	for name, raw := range fields {
+		if err := doc.unmarshalField(name, raw); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+func (doc validateDocument) empty() bool {
+	if doc.Command != nil {
+		return false
+	}
+	if doc.Triggers != nil {
+		return false
+	}
+	if doc.Env != nil {
+		return false
+	}
+	return len(doc.Tiers) == 0
+}
+
+func (doc *validateDocument) setTierCommand(tier Tier, values *[]string) {
+	if values == nil {
+		delete(doc.Tiers, tier)
+		return
+	}
+	if doc.Tiers == nil {
+		doc.Tiers = make(map[Tier]*tierDocument)
+	}
+	tierDoc := doc.Tiers[tier]
+	if tierDoc == nil {
+		tierDoc = new(tierDocument)
+		doc.Tiers[tier] = tierDoc
+	}
+	tierDoc.Command = values
+}
+
+func (doc validateDocument) tierCommand(tier Tier) *[]string {
+	tierDoc, ok := doc.Tiers[tier]
+	if !ok {
+		return nil
+	}
+	if tierDoc == nil {
+		return nil
+	}
+	return tierDoc.Command
+}
+
+func (doc *validateDocument) unmarshalField(name string, raw jsontext.Value) error {
+	switch name {
+	case "command":
+		return json.Unmarshal(raw, &doc.Command)
+	case "triggers":
+		return json.Unmarshal(raw, &doc.Triggers)
+	case "env":
+		return json.Unmarshal(raw, &doc.Env)
+	}
+	tierName, ok := strings.CutPrefix(name, "tier")
+	if !ok {
+		return nil
+	}
+	tier, ok := parseTierNumber(tierName)
+	if !ok {
+		return nil
+	}
+	tierDoc := new(tierDocument)
+	if err := json.Unmarshal(raw, tierDoc); err != nil {
+		return err
+	}
+	if doc.Tiers == nil {
+		doc.Tiers = make(map[Tier]*tierDocument)
+	}
+	doc.Tiers[tier] = tierDoc
+	return nil
 }
 
 // Load reads the global, repository, worktree Git directory, and worktree root config files.
@@ -217,18 +340,61 @@ func applyValidateDocument(cfg Config, doc *validateDocument) Config {
 	if doc == nil {
 		return cfg
 	}
+	cfg = applyTierCommands(cfg, doc)
+	cfg = syncCommand(cfg)
+	cfg = applyTriggers(cfg, doc.Triggers)
+	return applyEnv(cfg, doc.Env)
+}
+
+func applyTierCommands(cfg Config, doc *validateDocument) Config {
 	if doc.Command != nil {
-		cfg.Command = slices.Clone(*doc.Command)
+		cfg = setTierCommand(cfg, 1, *doc.Command)
 	}
-	if doc.Triggers != nil {
-		cfg.Triggers = nil
-		for _, value := range *doc.Triggers {
-			cfg.Triggers = append(cfg.Triggers, Trigger(value))
+	for tier, tierDoc := range doc.Tiers {
+		if tierDoc == nil {
+			continue
 		}
+		if tierDoc.Command == nil {
+			continue
+		}
+		cfg = setTierCommand(cfg, tier, *tierDoc.Command)
 	}
-	if doc.Env != nil {
-		cfg.Env = maps.Clone(*doc.Env)
+	return cfg
+}
+
+func setTierCommand(cfg Config, tier Tier, command []string) Config {
+	if cfg.Tiers == nil {
+		cfg.Tiers = make(map[Tier][]string)
 	}
+	cfg.Tiers[tier] = slices.Clone(command)
+	return cfg
+}
+
+func syncCommand(cfg Config) Config {
+	if commands, ok := cfg.Tiers[1]; ok {
+		cfg.Command = slices.Clone(commands)
+		return cfg
+	}
+	cfg.Command = nil
+	return cfg
+}
+
+func applyTriggers(cfg Config, values *[]string) Config {
+	if values == nil {
+		return cfg
+	}
+	cfg.Triggers = nil
+	for _, value := range *values {
+		cfg.Triggers = append(cfg.Triggers, Trigger(value))
+	}
+	return cfg
+}
+
+func applyEnv(cfg Config, values *map[string]string) Config {
+	if values == nil {
+		return cfg
+	}
+	cfg.Env = maps.Clone(*values)
 	return cfg
 }
 
