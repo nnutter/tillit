@@ -62,6 +62,15 @@ Tillit merges with a merge commit so the validated commits stay intact.
 Once it observes the merge, Tillit fetches and runs `git rebase --autostash` once for that pull request, so the branch follows the upstream it merged into.
 A failed fetch or rebase appears in the footer.
 
+## Gortex
+
+Tillit can keep a [Gortex](https://github.com/zzet/gortex) code index warm for the worktree it runs in.
+Set `gortex.enabled` to `true` or `false` to enable or disable Gortex integration; it defaults to `true` when `gortex` is found on `PATH`.
+Set `gortex.track` to a JSON array of relative sub-paths within the worktree to index instead of the worktree root; an empty array resets to `["."]`.
+When the Tillit daemon starts (in-process or supervised), it asynchronously ensures the Gortex daemon is running and tracks each configured path with `gortex track --as-worktree`.
+Read-only commands (`--no-start`, `--simple`, `--json`, and `feedback`) never start or mutate Gortex.
+When `gortex.enabled` is `true`, the status summary displays a `Gortex` line before Validation and Verification reporting whether indexing is done (`indexed`, `indexing`, `starting`, `not tracked`, `stopped`, or `unavailable`), and omits it when disabled.
+
 Without a scope flag, `tillit config` writes to `.tillit/config.json` at the worktree root.
 Use `--worktree` for the current worktree's Git directory, `--repository` for the Git repository (shared across all worktrees), or `--global` for your user configuration.
 A committed `.tillit/config.json` takes precedence for the commit being checked.
