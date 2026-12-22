@@ -20,6 +20,7 @@ import (
 
 func TestFeedbackWaitReportsFirstFailureWithLaterStackPending(t *testing.T) {
 	dir := cleanRepo(t)
+	disableGortex(t)
 	gate := filepath.Join(t.TempDir(), "release")
 	writeConfig(t, dir, []string{"sh", "-c", `
 if [ -f fail ]; then

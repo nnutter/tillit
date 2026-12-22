@@ -21,7 +21,9 @@ import (
 
 func TestCollectCachesUnchangedStatusAndInvalidates(t *testing.T) {
 	gittest.WithSetenvEnviron(t)
-	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	disableGortexInHome(t, home)
 	realGit, err := exec.LookPath("git")
 	require.NoError(t, err)
 	dir := initStatusRepo(t, realGit)
@@ -96,6 +98,13 @@ func initStatusRepo(t *testing.T, realGit string) string {
 	runRealGit(t, realGit, dir, "add", ".tillit/config.json")
 	runRealGit(t, realGit, dir, "commit", "-m", "configure validation")
 	return dir
+}
+
+func disableGortexInHome(t *testing.T, home string) {
+	t.Helper()
+	path := filepath.Join(home, ".config", "tillit", "config.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte(`{"gortex":{"enabled":false}}`), 0o644))
 }
 
 func installGitWrapper(t *testing.T, realGit string) string {

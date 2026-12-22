@@ -36,7 +36,9 @@ const daemonTimeout = 60 * time.Second
 func newRepo(t *testing.T) string {
 	t.Helper()
 	gittest.WithSetenvEnviron(t)
-	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	disableGortexInHome(t, home)
 	dir := t.TempDir()
 	repo, err := git.PlainInit(dir, false)
 	require.NoError(t, err)
@@ -63,4 +65,11 @@ func newRepo(t *testing.T) string {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = repo.Close() })
 	return dir
+}
+
+func disableGortexInHome(t *testing.T, home string) {
+	t.Helper()
+	path := filepath.Join(home, ".config", "tillit", "config.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte(`{"gortex":{"enabled":false}}`), 0o644))
 }

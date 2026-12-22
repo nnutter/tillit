@@ -17,7 +17,9 @@ import (
 
 func TestInProcessPauseAndStopValidation(t *testing.T) {
 	gittest.WithSetenvEnviron(t)
-	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	disableGortexInHome(t, home)
 	repo := initInProcessRepo(t)
 
 	marker := filepath.Join(t.TempDir(), "started")
