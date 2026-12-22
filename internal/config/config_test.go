@@ -155,3 +155,69 @@ func TestLoadRejectsInvalidEnvironmentNames(t *testing.T) {
 	require.ErrorContains(t, err, "validate.env")
 	require.ErrorContains(t, err, "A=B")
 }
+
+func TestGortexDefaultsAndLayerPrecedence(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	gitDir := tempGitDir(t)
+	cfg := load(t, gitDir)
+	require.False(t, cfg.Gortex.Enabled)
+	require.Equal(t, []string{"."}, cfg.Gortex.Track)
+
+	binDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(binDir, "gortex"), []byte("#!/bin/sh\n"), 0o755))
+	t.Setenv("PATH", binDir)
+	cfg = load(t, gitDir)
+	require.True(t, cfg.Gortex.Enabled)
+	require.Equal(t, []string{"."}, cfg.Gortex.Track)
+
+	home, err := os.UserHomeDir()
+	require.NoError(t, err)
+	writeConfig(t, filepath.Join(home, ".config", "tillit", "config.json"), `{"gortex":{"enabled":false,"track":["services/api"]}}`)
+	cfg = load(t, gitDir)
+	require.False(t, cfg.Gortex.Enabled)
+	require.Equal(t, []string{"services/api"}, cfg.Gortex.Track)
+
+	common := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(gitDir, "commondir"), []byte(common+"\n"), 0o644))
+	writeConfig(t, filepath.Join(common, "tillit", "config.json"), `{"gortex":{"enabled":true,"track":["pkg/a","pkg/b"]}}`)
+	cfg = load(t, gitDir)
+	require.True(t, cfg.Gortex.Enabled)
+	require.Equal(t, []string{"pkg/a", "pkg/b"}, cfg.Gortex.Track)
+
+	writeConfig(t, filepath.Join(gitDir, "tillit", "config.json"), `{"gortex":{"track":[]}}`)
+	cfg = load(t, gitDir)
+	require.True(t, cfg.Gortex.Enabled)
+	require.Equal(t, []string{"."}, cfg.Gortex.Track)
+
+	root := t.TempDir()
+	writeConfig(t, filepath.Join(root, ".tillit", "config.json"), `{"gortex":{"enabled":false,"track":["cmd"]}}`)
+	cfg, err = config.LoadAt(gitDir, root)
+	require.NoError(t, err)
+	require.False(t, cfg.Gortex.Enabled)
+	require.Equal(t, []string{"cmd"}, cfg.Gortex.Track)
+}
+
+func TestLoadRejectsInvalidGortexTrackPaths(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{name: "empty", raw: `[""]`, want: "empty"},
+		{name: "absolute", raw: `["/tmp/repo"]`, want: "relative"},
+		{name: "escape", raw: `["../other"]`, want: "within"},
+		{name: "nul", raw: `["a\u0000b"]`, want: "NUL"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gitDir := tempGitDir(t)
+			path := filepath.Join(gitDir, "tillit", "config.json")
+			writeConfig(t, path, `{"gortex":{"track":`+tc.raw+`}}`)
+
+			_, err := config.Load(gitDir)
+			require.ErrorContains(t, err, path)
+			require.ErrorContains(t, err, "gortex.track")
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
+}

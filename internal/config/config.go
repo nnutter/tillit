@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -26,11 +27,19 @@ type Config struct {
 	Triggers       []Trigger
 	Env            map[string]string
 	MaxValidations int
+	Gortex         GortexConfig
+}
+
+// GortexConfig holds effective Gortex indexing configuration.
+type GortexConfig struct {
+	Enabled bool
+	Track   []string
 }
 
 type document struct {
 	Validate *validateDocument `json:"validate,omitzero"`
 	Limits   *limitsDocument   `json:"limits,omitzero"`
+	Gortex   *gortexDocument   `json:"gortex,omitzero"`
 }
 
 func (doc document) environment() *map[string]string {
@@ -40,7 +49,20 @@ func (doc document) environment() *map[string]string {
 	return doc.Validate.Env
 }
 
+func (doc document) gortexEnabled() *bool {
+	if doc.Gortex == nil {
+		return nil
+	}
+	return doc.Gortex.Enabled
+}
+
 func (doc document) list(key string) *[]string {
+	if key == gortexTrackKey {
+		if doc.Gortex == nil {
+			return nil
+		}
+		return doc.Gortex.Track
+	}
 	if doc.Validate == nil {
 		return nil
 	}
@@ -79,7 +101,47 @@ func (doc *document) setEnvironment(values *map[string]string) error {
 	return nil
 }
 
+func (doc *document) setGortexEnabled(value *bool) error {
+	if value == nil {
+		if doc.Gortex != nil {
+			doc.Gortex.Enabled = nil
+			if doc.Gortex.empty() {
+				doc.Gortex = nil
+			}
+		}
+		return nil
+	}
+	if doc.Gortex == nil {
+		doc.Gortex = new(gortexDocument)
+	}
+	doc.Gortex.Enabled = new(*value)
+	return nil
+}
+
+func (doc *document) setGortexTrack(values *[]string) error {
+	if err := checkGortexTrackList(values); err != nil {
+		return err
+	}
+	if values == nil {
+		if doc.Gortex != nil {
+			doc.Gortex.Track = nil
+			if doc.Gortex.empty() {
+				doc.Gortex = nil
+			}
+		}
+		return nil
+	}
+	if doc.Gortex == nil {
+		doc.Gortex = new(gortexDocument)
+	}
+	doc.Gortex.Track = values
+	return nil
+}
+
 func (doc *document) setList(key string, values *[]string) error {
+	if key == gortexTrackKey {
+		return doc.setGortexTrack(values)
+	}
 	if key == triggersKey {
 		if err := checkTriggerList(values); err != nil {
 			return err
@@ -119,6 +181,18 @@ func (doc *document) setMaxValidations(value *int) error {
 	}
 	doc.Limits.MaxValidations = new(*value)
 	return nil
+}
+
+type gortexDocument struct {
+	Enabled *bool     `json:"enabled,omitzero"`
+	Track   *[]string `json:"track,omitzero"`
+}
+
+func (doc gortexDocument) empty() bool {
+	if doc.Enabled != nil {
+		return false
+	}
+	return doc.Track == nil
 }
 
 type limitsDocument struct {
@@ -277,7 +351,14 @@ func LoadHistorical(sourceGitDir string, data []byte) (Config, error) {
 }
 
 func loadExternal(gitDir string) (Config, error) {
-	cfg := Config{Triggers: defaultTriggers(), MaxValidations: DefaultMaxValidations}
+	cfg := Config{
+		Triggers:       defaultTriggers(),
+		MaxValidations: DefaultMaxValidations,
+		Gortex: GortexConfig{
+			Enabled: defaultGortexEnabled(),
+			Track:   defaultGortexTrack(),
+		},
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return Config{}, err
@@ -320,10 +401,33 @@ func applyDocument(cfg Config, doc document, allowLimits bool) (Config, error) {
 		return Config{}, err
 	}
 	cfg = applyValidateDocument(cfg, doc.Validate)
+	cfg = applyGortexDocument(cfg, doc.Gortex)
 	if allowLimits {
 		cfg = applyLimitsDocument(cfg, doc.Limits)
 	}
 	return cfg, nil
+}
+
+func defaultGortexEnabled() bool {
+	_, err := exec.LookPath("gortex")
+	return err == nil
+}
+
+func applyGortexDocument(cfg Config, doc *gortexDocument) Config {
+	if doc == nil {
+		return cfg
+	}
+	if doc.Enabled != nil {
+		cfg.Gortex.Enabled = *doc.Enabled
+	}
+	if doc.Track != nil {
+		if len(*doc.Track) == 0 {
+			cfg.Gortex.Track = defaultGortexTrack()
+		} else {
+			cfg.Gortex.Track = slices.Clone(*doc.Track)
+		}
+	}
+	return cfg
 }
 
 func checkDocumentLimits(doc document, allowLimits bool) error {

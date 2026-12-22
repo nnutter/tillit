@@ -13,6 +13,8 @@ type Value struct {
 	Env map[string]string
 	// Int holds the value of an integer key.
 	Int *int
+	// Bool holds the value of a boolean key.
+	Bool *bool
 }
 
 // ParseSetValue reads the JSON text for key into a value.
@@ -28,9 +30,22 @@ func ParseSetValue(key, text string) (Value, error) {
 		return parseList(key, text)
 	case integerKind:
 		return parseInteger(key, text)
+	case booleanKind:
+		return parseBoolean(key, text)
 	default:
 		return Value{}, fmt.Errorf("config key %q has an unknown shape", key)
 	}
+}
+
+func parseBoolean(key, text string) (Value, error) {
+	var value *bool
+	if err := json.Unmarshal([]byte(text), &value); err != nil {
+		return Value{}, fmt.Errorf("config key %q needs a boolean: %w", key, err)
+	}
+	if value == nil {
+		return Value{}, fmt.Errorf("config key %q needs a boolean", key)
+	}
+	return Value{Bool: value}, nil
 }
 
 func parseInteger(key, text string) (Value, error) {
@@ -52,8 +67,13 @@ func parseList(key, text string) (Value, error) {
 	if err != nil {
 		return Value{}, err
 	}
-	if key == triggersKey {
+	switch key {
+	case triggersKey:
 		if err := checkTriggers(values); err != nil {
+			return Value{}, err
+		}
+	case gortexTrackKey:
+		if err := checkGortexTrack(values); err != nil {
 			return Value{}, err
 		}
 	}
