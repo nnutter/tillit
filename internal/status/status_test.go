@@ -15,6 +15,7 @@ import (
 
 	"github.com/nnutter/tillit/internal/config"
 	"github.com/nnutter/tillit/internal/daemon"
+	"github.com/nnutter/tillit/internal/gortex"
 	"github.com/nnutter/tillit/internal/status"
 	"github.com/nnutter/tillit/internal/validator"
 )
@@ -76,6 +77,24 @@ func TestCollectCachesUnchangedStatusAndInvalidates(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, committed, again)
 	assert.Empty(t, readGitLog(t, gitLog))
+}
+
+func TestCollectObservesGortexStatusOutsideBranchCache(t *testing.T) {
+	gittest.WithSetenvEnviron(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	realGit, err := exec.LookPath("git")
+	require.NoError(t, err)
+	dir := initStatusRepo(t, realGit)
+	binDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(binDir, "gortex"), []byte("#!/bin/sh\nprintf 'stopped\\n' >&2\nexit 1\n"), 0o755))
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	snap, err := status.Collect(t.Context(), dir)
+	require.NoError(t, err)
+	assert.True(t, snap.Gortex.Enabled)
+	assert.Equal(t, gortex.StateStopped, snap.Gortex.State)
+	assert.False(t, snap.Gortex.Indexed)
 }
 
 func initStatusRepo(t *testing.T, realGit string) string {

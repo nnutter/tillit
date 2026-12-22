@@ -71,6 +71,13 @@ type Theme struct {
 	VerificationPending  lipgloss.Style
 	VerificationError    lipgloss.Style
 
+	// Gortex styles.
+	GortexIndexed  lipgloss.Style
+	GortexIndexing lipgloss.Style
+	GortexPending  lipgloss.Style
+	GortexStopped  lipgloss.Style
+	GortexError    lipgloss.Style
+
 	// Pull request styles.
 	PullRequestOpen   lipgloss.Style
 	PullRequestMerged lipgloss.Style
@@ -157,6 +164,11 @@ func New(colorEnabled, hasDark bool) Theme {
 		t.VerificationBypassed = lipgloss.NewStyle()
 		t.VerificationPending = lipgloss.NewStyle()
 		t.VerificationError = lipgloss.NewStyle()
+		t.GortexIndexed = lipgloss.NewStyle()
+		t.GortexIndexing = lipgloss.NewStyle()
+		t.GortexPending = lipgloss.NewStyle()
+		t.GortexStopped = lipgloss.NewStyle()
+		t.GortexError = lipgloss.NewStyle()
 		t.PullRequestOpen = lipgloss.NewStyle()
 		t.PullRequestMerged = lipgloss.NewStyle()
 		t.PullRequestClosed = lipgloss.NewStyle()
@@ -261,6 +273,21 @@ func New(colorEnabled, hasDark bool) Theme {
 	t.VerificationPending = lipgloss.NewStyle().
 		Foreground(cMuted)
 	t.VerificationError = lipgloss.NewStyle().
+		Bold(true).
+		Foreground(cDanger)
+
+	// Gortex indexing states reuse the semantic palette.
+	t.GortexIndexed = lipgloss.NewStyle().
+		Bold(true).
+		Foreground(cSuccess)
+	t.GortexIndexing = lipgloss.NewStyle().
+		Bold(true).
+		Foreground(cInfo)
+	t.GortexPending = lipgloss.NewStyle().
+		Foreground(cWarning)
+	t.GortexStopped = lipgloss.NewStyle().
+		Foreground(cMuted)
+	t.GortexError = lipgloss.NewStyle().
 		Bold(true).
 		Foreground(cDanger)
 
@@ -388,6 +415,42 @@ func (t Theme) FixupBadge(count int) string {
 		return label
 	}
 	return t.FixupMarker.Render(label)
+}
+
+// GortexIcon returns the symbol for a Gortex indexing state.
+func (t Theme) GortexIcon(state string) string {
+	switch state {
+	case "indexed":
+		return t.SymPassed
+	case "indexing", "starting":
+		return t.SymRunning
+	case "untracked":
+		return t.SymPending
+	case "stopped":
+		return t.SymStopped
+	case "unavailable":
+		return t.SymError
+	default:
+		return t.SymPending
+	}
+}
+
+// GortexStyle returns the style for a Gortex indexing state.
+func (t Theme) GortexStyle(state string) lipgloss.Style {
+	switch state {
+	case "indexed":
+		return t.GortexIndexed
+	case "indexing", "starting":
+		return t.GortexIndexing
+	case "untracked", "degraded":
+		return t.GortexPending
+	case "stopped":
+		return t.GortexStopped
+	case "unavailable":
+		return t.GortexError
+	default:
+		return t.GortexStopped
+	}
 }
 
 // PullRequestLink renders a pull request URL, clickable where the terminal

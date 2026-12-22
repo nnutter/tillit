@@ -11,7 +11,7 @@ import (
 	"github.com/nnutter/tillit/internal/ui"
 )
 
-const columnLegend = "Columns: ID change id  Tn validation tier n  Va validation  Ve verification  Chg change  Code code  Cmt commits"
+const columnLegend = "Columns: ID change id  Tn validation tier n  Gx gortex  Va validation  Ve verification  Chg change  Code code  Cmt commits"
 
 func renderExpandedHelp(m model) string {
 	if m.compact {
@@ -58,9 +58,9 @@ func renderKeyHelpColumn(bindings []key.Binding, styles help.Styles) string {
 }
 
 func renderAbbreviationColumn(styles help.Styles) string {
-	keys := strings.Join([]string{"ID", "Tn", "Va", "Ve", "Chg", "Code", "Cmt"}, "\n")
+	keys := strings.Join([]string{"ID", "Tn", "Gx", "Va", "Ve", "Chg", "Code", "Cmt"}, "\n")
 	descriptions := strings.Join([]string{
-		"change id", "validation tier n", "validation", "verification",
+		"change id", "validation tier n", "gortex", "validation", "verification",
 		"change", "code", "commits",
 	}, "\n")
 	return pairColumn(styles.FullKey.Render(keys), descriptions, styles)

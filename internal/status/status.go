@@ -12,6 +12,7 @@ import (
 
 	"github.com/nnutter/tillit/internal/config"
 	"github.com/nnutter/tillit/internal/daemon"
+	"github.com/nnutter/tillit/internal/gortex"
 	"github.com/nnutter/tillit/internal/pullrequest"
 	"github.com/nnutter/tillit/internal/repository"
 	"github.com/nnutter/tillit/internal/statedb"
@@ -39,23 +40,27 @@ var (
 	statusCache = make(map[string]statusCacheEntry)
 )
 
-// Snapshot holds the collected daemon, validation, verification, trigger, and
-// pull request status.
+// Snapshot holds the collected daemon, validation, verification, trigger,
+// gortex, and pull request status.
 type Snapshot struct {
 	Daemon       daemon.State
 	Branch       validator.BranchResult
 	Verification verifier.BranchResult
 	Triggers     string
 	TriggerList  []config.Trigger
+	// Gortex is observed on every call, including calls that reuse the cached
+	// branch status, because indexing progresses without a local Git change.
+	Gortex gortex.Status
 	// PullRequest is observed on every call, including calls that reuse the
 	// cached branch status, because GitHub changes without a local Git change.
 	PullRequest pullrequest.Status
 }
 
-// Collect gathers daemon, validation, verification, trigger, and pull request
-// status for repo.
+// Collect gathers daemon, validation, verification, trigger, gortex, and pull
+// request status for repo.
 func Collect(ctx context.Context, repo string) (Snapshot, error) {
 	snap, err := collectBranch(ctx, repo)
+	snap.Gortex = gortex.Lookup(ctx, repo)
 	snap.PullRequest = pullrequest.Lookup(ctx, pullrequest.Query{
 		Repo:   repo,
 		Branch: snap.Branch.Snapshot.Branch,
@@ -207,8 +212,9 @@ func lookupStatusCache(gitDir string) (statusCacheEntry, bool) {
 }
 
 func storeStatusCache(gitDir string, entry statusCacheEntry) {
-	// GitHub changes without a local Git change, so the pull request status is
+	// GitHub and Gortex change without a local Git change, so their statuses are
 	// observed outside the cache and never stored in it.
+	entry.snapshot.Gortex = gortex.Status{}
 	entry.snapshot.PullRequest = pullrequest.Status{}
 	statusMu.Lock()
 	if len(statusCache) >= maxStatusCache {

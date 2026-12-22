@@ -8,6 +8,7 @@ import (
 	"charm.land/bubbles/v2/table"
 
 	"github.com/nnutter/tillit/internal/config"
+	"github.com/nnutter/tillit/internal/gortex"
 	"github.com/nnutter/tillit/internal/ui"
 	"github.com/nnutter/tillit/internal/validator"
 	"github.com/nnutter/tillit/internal/verifier"
@@ -127,10 +128,19 @@ func compactCounts(label string, counts ...compactCount) string {
 	return strings.Join(parts, " ")
 }
 
-func compactSummary(branch validator.BranchResult, verification verifier.BranchResult, theme ui.Theme) string {
+func compactGortexLine(s gortex.Status, theme ui.Theme) string {
+	if !s.Reportable() {
+		return ""
+	}
+	icon := theme.GortexIcon(string(s.State))
+	style := gortexSummaryStyle(s, theme)
+	return "Gx " + style.Render(icon+" "+formatGortexSummary(s)) + "\n"
+}
+
+func compactSummary(gortexStatus gortex.Status, branch validator.BranchResult, verification verifier.BranchResult, theme ui.Theme) string {
 	va := countValidation(branch.Outcomes)
 	ve := countVerification(verification.Outcomes)
-	return compactCounts("Va",
+	return compactGortexLine(gortexStatus, theme) + compactCounts("Va",
 		compactCount{validationIcon("passed", theme), va.passed},
 		compactCount{validationIcon("failed", theme), va.failed},
 		compactCount{validationIcon("pending", theme), va.pending},

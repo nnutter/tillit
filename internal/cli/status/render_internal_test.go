@@ -3,6 +3,7 @@ package status
 import (
 	"bytes"
 	json "encoding/json/v2"
+	"strings"
 	"testing"
 
 	"github.com/nnutter/commitstack"
@@ -10,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nnutter/tillit/internal/daemon"
+	"github.com/nnutter/tillit/internal/gortex"
 	statusdata "github.com/nnutter/tillit/internal/status"
 	"github.com/nnutter/tillit/internal/ui"
 	"github.com/nnutter/tillit/internal/validator"
@@ -210,4 +212,114 @@ func TestFormatFeedbackShowsEachValidationTier(t *testing.T) {
 	assert.Contains(t, rendered, "Tier 2: failed")
 	assert.Contains(t, rendered, "tier one output")
 	assert.Contains(t, rendered, "tier two output")
+}
+
+func TestRenderGortexSummaryBeforeValidationAndVerification(t *testing.T) {
+	branch, verification := sampleStatusData()
+	cases := []struct {
+		name   string
+		gortex gortex.Status
+		want   string
+	}{
+		{
+			name:   "indexed",
+			gortex: gortex.Status{Enabled: true, State: gortex.StateIndexed, Indexed: true, Ready: 1, Total: 1},
+			want:   "indexed",
+		},
+		{
+			name:   "indexing percent",
+			gortex: gortex.Status{Enabled: true, State: gortex.StateIndexing, Total: 1, Progress: 42},
+			want:   "indexing (42%)",
+		},
+		{
+			name:   "indexing partial",
+			gortex: gortex.Status{Enabled: true, State: gortex.StateIndexing, Ready: 1, Total: 2},
+			want:   "indexing (1/2 indexed)",
+		},
+		{
+			name:   "stopped",
+			gortex: gortex.Status{Enabled: true, State: gortex.StateStopped, Total: 1},
+			want:   "stopped",
+		},
+		{
+			name:   "untracked",
+			gortex: gortex.Status{Enabled: true, State: gortex.StateUntracked, Total: 1},
+			want:   "not tracked",
+		},
+		{
+			name:   "unavailable",
+			gortex: gortex.Status{Enabled: true, State: gortex.StateUnavailable, Total: 1, Detail: "missing"},
+			want:   "unavailable: missing",
+		},
+		{
+			name:   "unavailable multiline",
+			gortex: gortex.Status{Enabled: true, State: gortex.StateUnavailable, Total: 1, Detail: "boom\nUsage:\n  gortex daemon status"},
+			want:   "unavailable: boom Usage: gortex daemon status",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var colored bytes.Buffer
+			require.NoError(t, renderStatic(&colored, statusdata.Snapshot{Branch: branch, Verification: verification, Gortex: tc.gortex}, ui.New(true, true)))
+			text := stripANSI(colored.String())
+			gIdx := strings.Index(text, "Gortex:")
+			vaIdx := strings.Index(text, "Validation:")
+			veIdx := strings.Index(text, "Verification:")
+			assert.Positive(t, gIdx)
+			assert.Less(t, gIdx, vaIdx)
+			assert.Less(t, vaIdx, veIdx)
+			assert.Contains(t, text, "Gortex:       "+tc.want)
+
+			var plain bytes.Buffer
+			require.NoError(t, renderStatic(&plain, statusdata.Snapshot{Branch: branch, Verification: verification, Gortex: tc.gortex}, ui.New(false, false)))
+			pText := plain.String()
+			pgIdx := strings.Index(pText, "gortex: "+tc.want)
+			pvaIdx := strings.Index(pText, "validation:")
+			pveIdx := strings.Index(pText, "verification:")
+			assert.Positive(t, pgIdx)
+			assert.Less(t, pgIdx, pvaIdx)
+			assert.Less(t, pvaIdx, pveIdx)
+
+			compact := stripANSI(compactSummary(tc.gortex, branch, verification, ui.New(true, true)))
+			cgIdx := strings.Index(compact, "Gx ")
+			cvaIdx := strings.Index(compact, "Va ")
+			cveIdx := strings.Index(compact, "Ve ")
+			assert.GreaterOrEqual(t, cgIdx, 0)
+			assert.Less(t, cgIdx, cvaIdx)
+			assert.Less(t, cvaIdx, cveIdx)
+			assert.Contains(t, compact, tc.want)
+		})
+	}
+
+	// Disabled omits Gortex from every view and JSON output.
+	var disabledColor bytes.Buffer
+	require.NoError(t, renderStatic(&disabledColor, statusdata.Snapshot{Branch: branch, Verification: verification}, ui.New(true, true)))
+	assert.NotContains(t, stripANSI(disabledColor.String()), "Gortex:")
+
+	var disabledPlain bytes.Buffer
+	require.NoError(t, renderStatic(&disabledPlain, statusdata.Snapshot{Branch: branch, Verification: verification}, ui.New(false, false)))
+	assert.NotContains(t, disabledPlain.String(), "gortex:")
+
+	disabledCompact := stripANSI(compactSummary(gortex.Status{}, branch, verification, ui.New(true, true)))
+	assert.NotContains(t, disabledCompact, "Gx ")
+
+	var disabledJSON bytes.Buffer
+	require.NoError(t, renderJSON(&disabledJSON, statusdata.Snapshot{Branch: branch, Verification: verification}))
+	assert.NotContains(t, disabledJSON.String(), `"gortex"`)
+
+	var enabledJSON bytes.Buffer
+	require.NoError(t, renderJSON(&enabledJSON, statusdata.Snapshot{
+		Branch:       branch,
+		Verification: verification,
+		Gortex:       gortex.Status{Enabled: true, State: gortex.StateIndexing, Indexed: false, Ready: 1, Total: 2},
+	}))
+	assert.Contains(t, enabledJSON.String(), `"indexed":false`)
+	var rep statusReport
+	require.NoError(t, json.Unmarshal(enabledJSON.Bytes(), &rep))
+	require.NotNil(t, rep.Summary.Gortex)
+	assert.Equal(t, "indexing", rep.Summary.Gortex.State)
+	assert.False(t, rep.Summary.Gortex.Indexed)
+	assert.Equal(t, 1, rep.Summary.Gortex.Ready)
+	assert.Equal(t, 2, rep.Summary.Gortex.Total)
 }

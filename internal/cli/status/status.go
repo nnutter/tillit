@@ -230,6 +230,7 @@ func runInteractive(cmd *cobra.Command, repo string, snap statusdata.Snapshot, t
 	m := NewModelWithRepo(branch, verification, daemonState, theme, repo, interval)
 	m.triggers = snap.Triggers
 	m.triggerList = snap.TriggerList
+	m.gortex = snap.Gortex
 	m.pullRequest = snap.PullRequest
 	m.syncMainButtons()
 	m.rebuildTableLocked()
