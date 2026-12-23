@@ -311,6 +311,33 @@ func (doc *validateDocument) unmarshalField(name string, raw jsontext.Value) err
 	return nil
 }
 
+// MarshalJSON encodes the effective configuration in the same shape as
+// `tillit config show`.
+func (cfg Config) MarshalJSON() ([]byte, error) {
+	return json.Marshal(cfg.effectiveDocument(), json.Deterministic(true))
+}
+
+// UnmarshalJSON decodes the effective configuration document shape.
+func (cfg *Config) UnmarshalJSON(data []byte) error {
+	var doc document
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return err
+	}
+	out := Config{
+		Triggers:       defaultTriggers(),
+		MaxValidations: DefaultMaxValidations,
+		Gortex: GortexConfig{
+			Enabled: defaultGortexEnabled(),
+			Track:   defaultGortexTrack(),
+		},
+	}
+	out = applyValidateDocument(out, doc.Validate)
+	out = applyGortexDocument(out, doc.Gortex)
+	out = applyLimitsDocument(out, doc.Limits)
+	*cfg = out
+	return nil
+}
+
 func (cfg Config) effectiveDocument() document {
 	triggers := make([]string, 0, len(cfg.Triggers))
 	for _, trigger := range cfg.Triggers {

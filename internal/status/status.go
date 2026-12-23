@@ -4,6 +4,7 @@ package status
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -40,9 +41,10 @@ var (
 	statusCache = make(map[string]statusCacheEntry)
 )
 
-// Snapshot holds the collected daemon, validation, verification, trigger,
-// gortex, and pull request status.
+// Snapshot holds the collected config, daemon, validation, verification,
+// trigger, gortex, and pull request status.
 type Snapshot struct {
+	Config       config.Config
 	Daemon       daemon.State
 	Branch       validator.BranchResult
 	Verification verifier.BranchResult
@@ -94,8 +96,9 @@ func collectBranch(ctx context.Context, repo string) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{Daemon: daemonState, Branch: branch}, fmt.Errorf("report verification: %w", err)
 	}
-	triggers, triggerList := validationTriggersAt(gitDir)
+	cfg, triggers, triggerList := validationConfigAt(gitDir)
 	snap := Snapshot{
+		Config:       cfg,
 		Daemon:       daemonState,
 		Branch:       branch,
 		Verification: verification,
@@ -138,16 +141,16 @@ func StopExternalDaemon(ctx context.Context, repo string) error {
 	return daemon.Stop(ctx, repo, false)
 }
 
-func validationTriggersAt(gitDir string) (string, []config.Trigger) {
+func validationConfigAt(gitDir string) (config.Config, string, []config.Trigger) {
 	cfg, err := config.Load(gitDir)
 	if err != nil {
-		return "", nil
+		return config.Config{}, "", nil
 	}
 	values := make([]string, 0, len(cfg.Triggers))
 	for _, trigger := range cfg.Triggers {
 		values = append(values, string(trigger))
 	}
-	return strings.Join(values, ", "), slices.Clone(cfg.Triggers)
+	return cfg, strings.Join(values, ", "), slices.Clone(cfg.Triggers)
 }
 
 func cachedStatusSnapshot(gitDir string, daemonState daemon.State) (Snapshot, bool) {
@@ -226,11 +229,27 @@ func storeStatusCache(gitDir string, entry statusCacheEntry) {
 
 func cloneStatusSnapshot(snap Snapshot) Snapshot {
 	cloned := snap
+	cloned.Config = cloneConfig(snap.Config)
 	cloned.TriggerList = slices.Clone(snap.TriggerList)
 	cloned.Branch.Snapshot = cloneCommitstackSnapshot(snap.Branch.Snapshot)
 	cloned.Branch.Outcomes = slices.Clone(snap.Branch.Outcomes)
 	cloned.Verification.Snapshot = cloneCommitstackSnapshot(snap.Verification.Snapshot)
 	cloned.Verification.Outcomes = slices.Clone(snap.Verification.Outcomes)
+	return cloned
+}
+
+func cloneConfig(cfg config.Config) config.Config {
+	cloned := cfg
+	cloned.Command = slices.Clone(cfg.Command)
+	cloned.Triggers = slices.Clone(cfg.Triggers)
+	cloned.Env = maps.Clone(cfg.Env)
+	cloned.Gortex.Track = slices.Clone(cfg.Gortex.Track)
+	if cfg.Tiers != nil {
+		cloned.Tiers = make(map[config.Tier][]string, len(cfg.Tiers))
+		for tier, command := range cfg.Tiers {
+			cloned.Tiers[tier] = slices.Clone(command)
+		}
+	}
 	return cloned
 }
 

@@ -76,6 +76,7 @@ Without a scope flag, `tillit config` writes to `.tillit/config.json` at the wor
 Use `--worktree` for the current worktree's Git directory, `--repository` for the Git repository (shared across all worktrees), or `--global` for your user configuration.
 A committed `.tillit/config.json` takes precedence for the commit being checked.
 Run `tillit config --help` for configuration commands.
+The JSON status report from `tillit --json --no-start` includes the effective configuration under `config`, using the same shape as `tillit config show`.
 
 Verification runs independently of validation.
 It currently verifies certain local variable renames in single-file, import-free Go changes under the assumptions in [CONTEXT.md](CONTEXT.md).
