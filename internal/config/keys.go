@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -11,6 +12,8 @@ const (
 	triggersKey       = "validate.triggers"
 	envKey            = "validate.env"
 	maxValidationsKey = "limits.max_validations"
+	gortexEnabledKey  = "gortex.enabled"
+	gortexTrackKey    = "gortex.track"
 )
 
 // Tier identifies one validation tier. Tier 0 is reserved for pre-commit hooks.
@@ -65,6 +68,7 @@ const (
 	listKind valueKind = iota
 	dictionaryKind
 	integerKind
+	booleanKind
 )
 
 func kindOf(key string) (valueKind, error) {
@@ -72,12 +76,14 @@ func kindOf(key string) (valueKind, error) {
 		return listKind, nil
 	}
 	switch key {
-	case commandKey, triggersKey:
+	case commandKey, gortexTrackKey, triggersKey:
 		return listKind, nil
 	case envKey:
 		return dictionaryKind, nil
 	case maxValidationsKey:
 		return integerKind, nil
+	case gortexEnabledKey:
+		return booleanKind, nil
 	}
 	if key == "auditor" || strings.HasPrefix(key, "auditor.") {
 		return 0, fmt.Errorf("config key %q was removed; use validate instead of auditor", key)
@@ -96,6 +102,45 @@ const (
 
 func defaultTriggers() []Trigger {
 	return []Trigger{TriggerChange, TriggerCode}
+}
+
+func defaultGortexTrack() []string {
+	return []string{"."}
+}
+
+func checkGortexTrackList(values *[]string) error {
+	if values == nil {
+		return nil
+	}
+	return checkGortexTrack(*values)
+}
+
+func checkGortexTrack(values []string) error {
+	for _, value := range values {
+		if err := checkGortexTrackPath(value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkGortexTrackPath(value string) error {
+	if value == "" {
+		return fmt.Errorf("config key %q has an empty path", gortexTrackKey)
+	}
+	if strings.ContainsRune(value, 0) {
+		return fmt.Errorf("config key %q has a NUL byte in path %q", gortexTrackKey, value)
+	}
+	if filepath.IsAbs(value) {
+		return fmt.Errorf("config key %q path %q must be relative to the worktree root", gortexTrackKey, value)
+	}
+	clean := filepath.Clean(value)
+	if clean != "." {
+		if !filepath.IsLocal(clean) {
+			return fmt.Errorf("config key %q path %q must stay within the worktree root", gortexTrackKey, value)
+		}
+	}
+	return nil
 }
 
 func checkTriggerList(values *[]string) error {
@@ -132,6 +177,7 @@ func checkMaxValidations(value *int) error {
 // Keys returns the recognized configuration keys.
 func Keys() []string {
 	return []string{
+		gortexEnabledKey, gortexTrackKey,
 		commandKey, envKey, maxValidationsKey, triggersKey,
 		"validate.tier1.command", "validate.tier2.command", "validate.tier3.command",
 	}

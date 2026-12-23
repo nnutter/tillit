@@ -25,6 +25,7 @@ func TestStatusInProcessDaemonStopsChildOnSIGTERM(t *testing.T) {
 	gittest.WithSetenvEnviron(t)
 	bin := buildTillit(t)
 	home := t.TempDir()
+	disableGortexInHome(t, home)
 	env := cleanTestEnv(home)
 	repo := newLifecycleRepo(t, env)
 	marker := filepath.Join(repo, "status-child.pid")
@@ -106,6 +107,13 @@ func cleanTestEnv(home string) []string {
 		env = append(env, entry)
 	}
 	return append(env, "HOME="+home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+filepath.Join(home, "missing"))
+}
+
+func disableGortexInHome(t *testing.T, home string) {
+	t.Helper()
+	path := filepath.Join(home, ".config", "tillit", "config.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte(`{"gortex":{"enabled":false}}`), 0o644))
 }
 
 func newLifecycleRepo(t *testing.T, env []string) string {

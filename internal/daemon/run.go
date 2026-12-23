@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/nnutter/tillit/internal/config"
@@ -228,11 +229,16 @@ func runReady(ctx context.Context, repoPath string, opts Options, ready func()) 
 	if ready != nil {
 		ready()
 	}
+	var gortexWG sync.WaitGroup
+	var gortexSync gortexSync
+	gortexSync.trigger(ctx, &gortexWG, repoPath, gitDir)
+	defer gortexWG.Wait()
 	var state pollState
 	validate := func(ctx context.Context, path string) (validator.BranchResult, error) {
 		return validator.ValidateBranchWithOptions(ctx, path, validator.ValidateOptions{Eager: opts.Eager})
 	}
 	pollLoop(ctx, nil, func() {
+		gortexSync.trigger(ctx, &gortexWG, repoPath, gitDir)
 		state.runChecks(ctx, repoPath, gitDir, nil, validate)
 	})
 	return nil

@@ -108,6 +108,8 @@ func TestConfigCompletesKeys(t *testing.T) {
 	args := []string{"config", "get", "validate.c"}
 	require.Contains(t, complete(t, args...), "validate.command\n")
 	require.Contains(t, complete(t, "config", "get", "validate.tier"), "validate.tier1.command\n")
+	require.Contains(t, complete(t, "config", "get", "gortex."), "gortex.enabled\n")
+	require.Contains(t, complete(t, "config", "get", "gortex."), "gortex.track\n")
 	require.Contains(t, completeErr(t, args...), "ShellCompDirectiveNoFileComp")
 	require.NotContains(t, complete(t, "config", "set", "validate.command", ""), "validate.command")
 }
@@ -185,4 +187,29 @@ func TestConfigCommandsEditEnvironment(t *testing.T) {
 	require.ErrorContains(t, err, "element")
 	_, err = runCLI(t, dir, "config", "set", "validate.env", `["A"]`)
 	require.ErrorContains(t, err, "JSON object")
+}
+
+func TestConfigCommandsEditGortexSettings(t *testing.T) {
+	dir := cleanRepo(t)
+	t.Setenv("PATH", t.TempDir())
+
+	require.Equal(t, "false\n", execute(t, dir, "config", "get", "gortex.enabled"))
+	require.Equal(t, ".\n", execute(t, dir, "config", "get", "gortex.track"))
+
+	execute(t, dir, "config", "set", "gortex.enabled", "true")
+	require.Equal(t, "true\n", execute(t, dir, "config", "get", "gortex.enabled"))
+	execute(t, dir, "config", "set", "gortex.enabled", "false")
+	require.Equal(t, "false\n", execute(t, dir, "config", "get", "gortex.enabled"))
+	require.Contains(t, execute(t, dir, "config", "show"), `"enabled": false`)
+
+	execute(t, dir, "config", "set", "gortex.track", `["api","web"]`)
+	execute(t, dir, "config", "append", "gortex.track", "cli")
+	require.Equal(t, "api\nweb\ncli\n", execute(t, dir, "config", "get", "gortex.track"))
+	execute(t, dir, "config", "rm", "gortex.track", "web")
+	require.Equal(t, "api\ncli\n", execute(t, dir, "config", "get", "gortex.track"))
+
+	_, err := runCLI(t, dir, "config", "append", "gortex.enabled", "true")
+	require.ErrorContains(t, err, "boolean")
+	_, err = runCLI(t, dir, "config", "set", "gortex.track", `["../outside"]`)
+	require.ErrorContains(t, err, "gortex.track")
 }

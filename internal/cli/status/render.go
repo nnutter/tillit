@@ -10,6 +10,7 @@ import (
 	"github.com/nnutter/commitstack"
 
 	"github.com/nnutter/tillit/internal/daemon"
+	"github.com/nnutter/tillit/internal/gortex"
 	"github.com/nnutter/tillit/internal/pullrequest"
 	statusdata "github.com/nnutter/tillit/internal/status"
 	"github.com/nnutter/tillit/internal/ui"
@@ -227,7 +228,7 @@ func renderPlain(w io.Writer, snap statusdata.Snapshot, theme ui.Theme) error {
 
 	// Summary - plain counts, helpful scanning.
 	// This replaces invisible counts previously. Always printed.
-	summary := plainSummary(branch, verification)
+	summary := plainSummary(snap.Gortex, branch, verification)
 	b.WriteString(summary)
 	b.WriteString("\n\n")
 
@@ -294,9 +295,13 @@ func fixupNotice(branch validator.BranchResult) string {
 	return fmt.Sprintf("\nNote: %d stacks have fixup commits to squash (+N in ID).", count)
 }
 
-func plainSummary(branch validator.BranchResult, verification verifier.BranchResult) string {
-	return fmt.Sprintf("summary: %d commits — validation: %s  •  verification: %s",
-		len(branch.Outcomes), plainValidationCounts(countValidation(branch.Outcomes)), plainVerificationCounts(countVerification(verification.Outcomes)))
+func plainSummary(gortexStatus gortex.Status, branch validator.BranchResult, verification verifier.BranchResult) string {
+	var prefix string
+	if gortexStatus.Reportable() {
+		prefix = "gortex: " + formatGortexSummary(gortexStatus) + "  •  "
+	}
+	return fmt.Sprintf("summary: %d commits — %svalidation: %s  •  verification: %s",
+		len(branch.Outcomes), prefix, plainValidationCounts(countValidation(branch.Outcomes)), plainVerificationCounts(countVerification(verification.Outcomes)))
 }
 
 func plainVerification(out verifier.BranchOutcome) string {
@@ -330,7 +335,7 @@ func renderColor(w io.Writer, snap statusdata.Snapshot, theme ui.Theme) error {
 	}
 	b.WriteString("\n")
 
-	b.WriteString(buildSummary(branch, verification, theme))
+	b.WriteString(buildSummary(snap.Gortex, branch, verification, theme))
 	b.WriteString("\n\n")
 
 	// Table for commits - bubbles/table.
@@ -390,8 +395,18 @@ type statusPullRequest struct {
 }
 
 type statusSummary struct {
+	Gortex       *statusGortex  `json:"gortex,omitzero"`
 	Validation   map[string]int `json:"validation"`
 	Verification map[string]int `json:"verification"`
+}
+
+type statusGortex struct {
+	State    string `json:"state"`
+	Indexed  bool   `json:"indexed"`
+	Ready    int    `json:"ready,omitzero"`
+	Total    int    `json:"total,omitzero"`
+	Degraded bool   `json:"degraded,omitzero"`
+	Detail   string `json:"detail,omitempty"`
 }
 
 type statusCommit struct {
@@ -453,6 +468,7 @@ func renderJSON(w io.Writer, snap statusdata.Snapshot) error {
 		Boundary:           branch.Snapshot.Base,
 		PullRequest:        jsonPullRequest(snap.PullRequest),
 		Summary: statusSummary{
+			Gortex: jsonGortex(snap.Gortex),
 			Validation: map[string]int{
 				"passed":  validCounts.passed,
 				"failed":  validCounts.failed,
@@ -473,6 +489,21 @@ func renderJSON(w io.Writer, snap statusdata.Snapshot) error {
 		Commits: commits,
 	}
 	return json.MarshalWrite(w, rep)
+}
+
+// jsonGortex reports Gortex status, or nil when Gortex indexing is disabled.
+func jsonGortex(s gortex.Status) *statusGortex {
+	if !s.Reportable() {
+		return nil
+	}
+	return &statusGortex{
+		State:    string(s.State),
+		Indexed:  s.Indexed,
+		Ready:    s.Ready,
+		Total:    s.Total,
+		Degraded: s.Degraded,
+		Detail:   s.Detail,
+	}
 }
 
 // jsonPullRequest reports the pull request, or nil when the branch has no pull

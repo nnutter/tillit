@@ -80,9 +80,19 @@ func valueText(doc document, kind valueKind, key string) (string, error) {
 		return listText(doc, key)
 	case integerKind:
 		return integerText(doc, key)
+	case booleanKind:
+		return booleanText(doc, key)
 	default:
 		return "", fmt.Errorf("config key %q has an unknown shape", key)
 	}
+}
+
+func booleanText(doc document, key string) (string, error) {
+	value := doc.gortexEnabled()
+	if value == nil {
+		return "", unset(key)
+	}
+	return fmt.Sprintf("%t\n", *value), nil
 }
 
 func environmentText(doc document, key string) (string, error) {
@@ -132,26 +142,35 @@ func Set(gitDir string, scope Scope, key string, value Value) error {
 		return err
 	}
 	return update(gitDir, scope, func(doc *document) error {
-		switch kind {
-		case dictionaryKind:
-			if value.Env == nil {
-				return fmt.Errorf("config key %q needs a JSON object of strings", key)
-			}
-			return doc.setEnvironment(new(maps.Clone(value.Env)))
-		case listKind:
-			if len(value.List) == 0 {
-				return fmt.Errorf("config key %q needs a value", key)
-			}
-			return doc.setList(key, new(slices.Clone(value.List)))
-		case integerKind:
-			if value.Int == nil {
-				return fmt.Errorf("config key %q needs a positive integer", key)
-			}
-			return doc.setMaxValidations(value.Int)
-		default:
-			return fmt.Errorf("config key %q has an unknown shape", key)
-		}
+		return applyValue(doc, kind, key, value)
 	})
+}
+
+func applyValue(doc *document, kind valueKind, key string, value Value) error {
+	switch kind {
+	case dictionaryKind:
+		if value.Env == nil {
+			return fmt.Errorf("config key %q needs a JSON object of strings", key)
+		}
+		return doc.setEnvironment(new(maps.Clone(value.Env)))
+	case listKind:
+		if len(value.List) == 0 {
+			return fmt.Errorf("config key %q needs a value", key)
+		}
+		return doc.setList(key, new(slices.Clone(value.List)))
+	case integerKind:
+		if value.Int == nil {
+			return fmt.Errorf("config key %q needs a positive integer", key)
+		}
+		return doc.setMaxValidations(value.Int)
+	case booleanKind:
+		if value.Bool == nil {
+			return fmt.Errorf("config key %q needs a boolean", key)
+		}
+		return doc.setGortexEnabled(value.Bool)
+	default:
+		return fmt.Errorf("config key %q has an unknown shape", key)
+	}
 }
 
 // Append adds one list element.
@@ -168,6 +187,8 @@ func Append(gitDir string, scope Scope, key, value string) error {
 		return fmt.Errorf("config key %q takes a JSON object of strings; use set", key)
 	case integerKind:
 		return fmt.Errorf("config key %q takes a positive integer; use set", key)
+	case booleanKind:
+		return fmt.Errorf("config key %q takes a boolean; use set", key)
 	}
 	return update(gitDir, scope, func(doc *document) error {
 		var command []string
@@ -192,9 +213,23 @@ func Remove(gitDir string, scope Scope, key, value string, hasValue bool) error 
 		return removeDictionary(gitDir, scope, key, hasValue)
 	case integerKind:
 		return removeInteger(gitDir, scope, key, hasValue)
+	case booleanKind:
+		return removeBoolean(gitDir, scope, key, hasValue)
 	default:
 		return removeList(gitDir, scope, key, value, hasValue)
 	}
+}
+
+func removeBoolean(gitDir string, scope Scope, key string, hasValue bool) error {
+	if hasValue {
+		return fmt.Errorf("config key %q takes no element values; remove it without a value", key)
+	}
+	return update(gitDir, scope, func(doc *document) error {
+		if doc.gortexEnabled() == nil {
+			return unset(key)
+		}
+		return doc.setGortexEnabled(nil)
+	})
 }
 
 func removeDictionary(gitDir string, scope Scope, key string, hasValue bool) error {
@@ -253,6 +288,10 @@ func documentFor(gitDir string, scope Scope) (document, error) {
 	doc := document{
 		Validate: new(validateDocument),
 		Limits:   new(limitsDocument{MaxValidations: new(cfg.MaxValidations)}),
+		Gortex: new(gortexDocument{
+			Enabled: new(cfg.Gortex.Enabled),
+			Track:   new(slices.Clone(cfg.Gortex.Track)),
+		}),
 	}
 	doc.Validate.Triggers = &triggers
 	for tier, command := range cfg.Tiers {
@@ -335,6 +374,11 @@ func checkDocumentValues(doc document, path string) error {
 	}
 	if value := doc.maxValidations(); value != nil {
 		if err := checkMaxValidations(value); err != nil {
+			return fmt.Errorf("read tillit config %s: %w", path, err)
+		}
+	}
+	if values := doc.list(gortexTrackKey); values != nil {
+		if err := checkGortexTrackList(values); err != nil {
 			return fmt.Errorf("read tillit config %s: %w", path, err)
 		}
 	}

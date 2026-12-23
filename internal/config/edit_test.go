@@ -232,3 +232,37 @@ func TestEnvironmentRejectsElementsAndInvalidNames(t *testing.T) {
 	_, err = os.Stat(filepath.Join(gitDir, "tillit", "config.json"))
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
+
+func TestGortexEnabledAndTrackEditRoundTrip(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	gitDir := tempGitDir(t)
+
+	require.Equal(t, "false\n", mustGet(t, gitDir, config.ScopeEffective, "gortex.enabled"))
+	require.Equal(t, ".\n", mustGet(t, gitDir, config.ScopeEffective, "gortex.track"))
+	_, err := config.Get(gitDir, config.ScopeWorktree, "gortex.enabled")
+	require.ErrorContains(t, err, "unset")
+
+	require.NoError(t, config.Set(gitDir, config.ScopeWorktree, "gortex.enabled", config.Value{Bool: new(true)}))
+	require.Equal(t, "true\n", mustGet(t, gitDir, config.ScopeWorktree, "gortex.enabled"))
+	require.Equal(t, "true\n", mustGet(t, gitDir, config.ScopeEffective, "gortex.enabled"))
+	require.Contains(t, configText(t, gitDir, config.ScopeEffective), `"enabled": true`)
+
+	require.NoError(t, config.Set(gitDir, config.ScopeWorktree, "gortex.enabled", config.Value{Bool: new(false)}))
+	require.Equal(t, "false\n", mustGet(t, gitDir, config.ScopeWorktree, "gortex.enabled"))
+	require.Contains(t, configText(t, gitDir, config.ScopeWorktree), `"enabled": false`)
+	require.Contains(t, configText(t, gitDir, config.ScopeEffective), `"enabled": false`)
+
+	require.ErrorContains(t, config.Append(gitDir, config.ScopeWorktree, "gortex.enabled", "true"), "boolean")
+	require.ErrorContains(t, config.Remove(gitDir, config.ScopeWorktree, "gortex.enabled", "false", true), "element")
+	require.NoError(t, config.Remove(gitDir, config.ScopeWorktree, "gortex.enabled", "", false))
+	_, err = config.Get(gitDir, config.ScopeWorktree, "gortex.enabled")
+	require.ErrorContains(t, err, "unset")
+
+	require.NoError(t, config.Set(gitDir, config.ScopeWorktree, "gortex.track", config.Value{List: []string{"api"}}))
+	require.NoError(t, config.Append(gitDir, config.ScopeWorktree, "gortex.track", "web"))
+	require.Equal(t, "api\nweb\n", mustGet(t, gitDir, config.ScopeEffective, "gortex.track"))
+	require.NoError(t, config.Remove(gitDir, config.ScopeWorktree, "gortex.track", "api", true))
+	require.Equal(t, "web\n", mustGet(t, gitDir, config.ScopeEffective, "gortex.track"))
+	require.NoError(t, config.Remove(gitDir, config.ScopeWorktree, "gortex.track", "", false))
+	require.Equal(t, ".\n", mustGet(t, gitDir, config.ScopeEffective, "gortex.track"))
+}

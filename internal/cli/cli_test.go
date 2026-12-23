@@ -123,6 +123,7 @@ func TestStatusJSON(t *testing.T) {
 
 func TestStatusDuringRebaseInLinkedWorktree(t *testing.T) {
 	dir := cleanRepo(t)
+	disableGortex(t)
 	linked := filepath.Join(t.TempDir(), "linked")
 	runGit := func(worktree string, args ...string) {
 		t.Helper()
@@ -202,6 +203,7 @@ func TestStatusReportsFixupCommits(t *testing.T) {
 
 func TestStatusShowsDaemonNeedsRestart(t *testing.T) {
 	dir := cleanRepo(t)
+	disableGortex(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- daemon.Run(ctx, dir) }()
@@ -241,6 +243,7 @@ func TestStatusReportsAutomaticBranchVerification(t *testing.T) {
 	for _, configured := range []bool{false, true} {
 		t.Run(fmt.Sprint(configured), func(t *testing.T) {
 			dir := initRepo(t, []byte("package p\nfunc f() int { var x = 1; return x }\n"), []byte("package p\nfunc f() int { var y = 1; return y }\n"))
+			disableGortex(t)
 			if configured {
 				writeConfig(t, dir, []string{"sh", "-c", "! grep -q 'var y' main.go"}, "")
 			}
@@ -410,6 +413,15 @@ func writeConfig(t *testing.T, dir string, command []string, mode string) {
 	path := filepath.Join(dir, ".git", "tillit", "config.json")
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
 	require.NoError(t, os.WriteFile(path, body, 0o644))
+}
+
+func disableGortex(t *testing.T) {
+	t.Helper()
+	home, err := os.UserHomeDir()
+	require.NoError(t, err)
+	path := filepath.Join(home, ".config", "tillit", "config.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte(`{"gortex":{"enabled":false}}`), 0o644))
 }
 
 type validateDocument struct {

@@ -20,6 +20,7 @@ import (
 
 	"github.com/nnutter/tillit/internal/config"
 	"github.com/nnutter/tillit/internal/daemon"
+	"github.com/nnutter/tillit/internal/gortex"
 	"github.com/nnutter/tillit/internal/pullrequest"
 	statusdata "github.com/nnutter/tillit/internal/status"
 	"github.com/nnutter/tillit/internal/ui"
@@ -178,6 +179,7 @@ type model struct {
 	daemon       daemon.State
 	triggers     string
 	triggerList  []config.Trigger
+	gortex       gortex.Status
 	pullRequest  pullrequest.Status
 
 	repo      string
@@ -576,7 +578,7 @@ func (m model) renderStatusHeader() string {
 			b.WriteString(line)
 			b.WriteByte('\n')
 		}
-		b.WriteString(compactSummary(m.branch, m.verification, m.theme))
+		b.WriteString(compactSummary(m.gortex, m.branch, m.verification, m.theme))
 		return b.String()
 	}
 
@@ -588,7 +590,7 @@ func (m model) renderStatusHeader() string {
 		b.WriteString(line)
 	}
 	b.WriteString("\n\n")
-	b.WriteString(buildSummary(m.branch, m.verification, m.theme))
+	b.WriteString(buildSummary(m.gortex, m.branch, m.verification, m.theme))
 	b.WriteByte('\n')
 	return b.String()
 }
@@ -734,6 +736,7 @@ type refreshMsg struct {
 	daemon       daemon.State
 	triggers     string
 	triggerList  []config.Trigger
+	gortex       gortex.Status
 	pullRequest  pullrequest.Status
 	fetchErr     error
 }
@@ -860,6 +863,7 @@ func fetchStatusMsg(ctx context.Context, repo string) refreshMsg {
 		daemon:       snap.Daemon,
 		triggers:     snap.Triggers,
 		triggerList:  snap.TriggerList,
+		gortex:       snap.Gortex,
 		pullRequest:  snap.PullRequest,
 	}
 }
@@ -966,6 +970,7 @@ func updateRefreshMsg(m *model, msg refreshMsg) (tea.Model, tea.Cmd) {
 	m.daemon = msg.daemon
 	m.triggers = msg.triggers
 	m.triggerList = msg.triggerList
+	m.gortex = msg.gortex
 	m.pullRequest = msg.pullRequest
 	m.syncProcessKey()
 	m.syncMainButtons()

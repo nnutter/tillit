@@ -21,6 +21,7 @@ type Controller struct {
 	cancel    context.CancelFunc
 	paused    atomic.Bool
 	wake      chan struct{}
+	gortex    gortexSync
 	mu        sync.Mutex
 	valCancel context.CancelFunc
 	wg        sync.WaitGroup
@@ -86,6 +87,7 @@ func (c *Controller) TogglePause() bool {
 func (c *Controller) poll(ctx context.Context) {
 	var state pollState
 	pollLoop(ctx, c.wake, func() {
+		c.gortex.trigger(ctx, &c.wg, c.repoPath, c.gitDir)
 		state.runChecks(ctx, c.repoPath, c.gitDir, c.Paused, c.runValidation)
 	})
 }
@@ -132,6 +134,7 @@ func StartInProcessWithOptions(ctx context.Context, repoPath string, opts Option
 		cancel:   cancel,
 		wake:     make(chan struct{}, 1),
 	}
+	c.gortex.trigger(runCtx, &c.wg, c.repoPath, c.gitDir)
 	c.wg.Go(func() {
 		c.poll(runCtx)
 	})

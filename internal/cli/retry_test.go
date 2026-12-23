@@ -81,6 +81,7 @@ func TestRetryCommandSchedulesRetryByHashOrChangeID(t *testing.T) {
 
 func TestRetryCommandRevalidatesWithRunningDaemon(t *testing.T) {
 	dir := cleanRepo(t)
+	disableGortex(t)
 	repo, err := git.PlainOpen(dir)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = repo.Close() })

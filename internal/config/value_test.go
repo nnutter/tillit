@@ -40,3 +40,29 @@ func TestParseSetValueReadsJSONObject(t *testing.T) {
 		require.ErrorContains(t, err, "JSON object")
 	}
 }
+
+func TestParseSetValueReadsGortexBooleanAndTrack(t *testing.T) {
+	enabled, err := config.ParseSetValue("gortex.enabled", "true")
+	require.NoError(t, err)
+	require.NotNil(t, enabled.Bool)
+	require.True(t, *enabled.Bool)
+
+	disabled, err := config.ParseSetValue("gortex.enabled", "false")
+	require.NoError(t, err)
+	require.NotNil(t, disabled.Bool)
+	require.False(t, *disabled.Bool)
+
+	for _, text := range []string{`"true"`, `1`, `null`} {
+		_, err := config.ParseSetValue("gortex.enabled", text)
+		require.ErrorContains(t, err, "boolean")
+	}
+
+	track, err := config.ParseSetValue("gortex.track", `["services/api","web"]`)
+	require.NoError(t, err)
+	require.Equal(t, []string{"services/api", "web"}, track.List)
+
+	for _, text := range []string{`["/abs"]`, `["../escape"]`, `[""]`} {
+		_, err := config.ParseSetValue("gortex.track", text)
+		require.ErrorContains(t, err, "gortex.track")
+	}
+}
