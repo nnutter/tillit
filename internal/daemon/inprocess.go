@@ -34,6 +34,7 @@ func (c *Controller) Close() {
 	c.closeOnce.Do(func() {
 		c.cancel()
 		c.wg.Wait()
+		untrackGortex(c.repoPath)
 		releaseWorktreeLock(c.lock, c.gitDir)
 		_ = c.log.Close()
 	})

@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nnutter/tillit/internal/daemon"
+	"github.com/nnutter/tillit/internal/gortex"
 	"github.com/nnutter/tillit/internal/validator"
 )
 
@@ -50,6 +51,14 @@ func TestStartInProcessEnsuresGortexAndTracksConfigChanges(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return slices.Contains(readCalls(t, callsFile), "--no-progress track --as-worktree "+canonWeb)
 	}, 10*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool {
+		return gortex.Lookup(t.Context(), repo).State != gortex.StateStarting
+	}, 10*time.Second, 20*time.Millisecond)
+
+	ctrl.Close()
+	calls := readCalls(t, callsFile)
+	assert.Contains(t, calls, "--no-progress untrack --confirm "+canonAPI)
+	assert.Contains(t, calls, "--no-progress untrack --confirm "+canonWeb)
 }
 
 func TestRunEnsuresGortexAndIgnoresGortexFailure(t *testing.T) {
@@ -85,6 +94,32 @@ func TestRunEnsuresGortexAndIgnoresGortexFailure(t *testing.T) {
 		return allOutcomesInState(res.Outcomes, validator.StatePassed{})
 	}, daemonTimeout, 20*time.Millisecond)
 	assert.NotEmpty(t, readCalls(t, callsFile))
+}
+
+func TestRunUntracksGortexOnStop(t *testing.T) {
+	gittest.WithSetenvEnviron(t)
+	t.Setenv("HOME", t.TempDir())
+	repo := initInProcessRepo(t)
+	cfgPath := filepath.Join(repo, ".git", "tillit", "config.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(cfgPath), 0o755))
+	require.NoError(t, os.WriteFile(cfgPath, []byte(`{"validate":{"command":["true"]},"gortex":{"enabled":true}}`), 0o644))
+
+	callsFile := installFakeGortex(t, false)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- daemon.Run(ctx, repo) }()
+
+	canonRepo := canonical(t, repo)
+	require.Eventually(t, func() bool {
+		return slices.Contains(readCalls(t, callsFile), "--no-progress track --as-worktree "+canonRepo)
+	}, 10*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool {
+		return gortex.Lookup(t.Context(), repo).State != gortex.StateStarting
+	}, 10*time.Second, 20*time.Millisecond)
+
+	cancel()
+	require.NoError(t, <-done)
+	assert.Contains(t, readCalls(t, callsFile), "--no-progress untrack --confirm "+canonRepo)
 }
 
 func TestStartInProcessRetriesAfterTransientGortexFailure(t *testing.T) {
@@ -149,6 +184,9 @@ case "${1:-} ${2:-}" in
     ` + startBody + `
     ;;
   "track --as-worktree")
+    exit 0
+    ;;
+  "untrack --confirm")
     exit 0
     ;;
   *)

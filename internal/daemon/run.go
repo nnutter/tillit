@@ -232,7 +232,10 @@ func runReady(ctx context.Context, repoPath string, opts Options, ready func()) 
 	var gortexWG sync.WaitGroup
 	var gortexSync gortexSync
 	gortexSync.trigger(ctx, &gortexWG, repoPath, gitDir)
-	defer gortexWG.Wait()
+	defer func() {
+		gortexWG.Wait()
+		untrackGortex(repoPath)
+	}()
 	var state pollState
 	validate := func(ctx context.Context, path string) (validator.BranchResult, error) {
 		return validator.ValidateBranchWithOptions(ctx, path, validator.ValidateOptions{Eager: opts.Eager})

@@ -175,6 +175,11 @@ func trackPathWithName(ctx context.Context, dir, absPath, name string) error {
 	return err
 }
 
+func untrackPath(ctx context.Context, dir, absPath string) error {
+	_, err := runGortex(ctx, dir, "untrack", "--confirm", absPath)
+	return err
+}
+
 func fallbackTrackName(target string) string {
 	base := sanitizeTrackNamePart(filepath.Base(target))
 	if base == "" {

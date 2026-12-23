@@ -134,6 +134,25 @@ func TestEnsureRetriesRepoLoadingAndStripsUsageFromErrors(t *testing.T) {
 	assert.NotContains(t, err.Error(), "Flags:")
 }
 
+func TestUntrackSendsManagedTargets(t *testing.T) {
+	dir := initRepo(t)
+	apiDir := filepath.Join(dir, "api")
+	require.NoError(t, os.MkdirAll(apiDir, 0o755))
+	writeConfig(t, dir, `{"gortex":{"enabled":true,"track":["api"]}}`)
+
+	fake := installFakeGortex(t)
+	require.NoError(t, gortex.Ensure(t.Context(), dir))
+	fake.clearCalls(t)
+
+	require.NoError(t, gortex.Untrack(t.Context(), dir))
+	assert.Contains(t, fake.calls(t), "--no-progress untrack --confirm "+canonical(t, apiDir))
+
+	// A second Untrack is a no-op once the managed targets are consumed.
+	fake.clearCalls(t)
+	require.NoError(t, gortex.Untrack(t.Context(), dir))
+	assert.Empty(t, fake.calls(t))
+}
+
 func TestLookupStatesAndFallbackView(t *testing.T) {
 	dir := initRepo(t)
 	canonDir := canonical(t, dir)
@@ -345,6 +364,9 @@ case "${1:-} ${2:-}" in
           ;;
       esac
     fi
+    exit 0
+    ;;
+  "untrack --confirm")
     exit 0
     ;;
   "repos explain-view")
