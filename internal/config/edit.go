@@ -281,30 +281,7 @@ func documentFor(gitDir string, scope Scope) (document, error) {
 	if err != nil {
 		return document{}, err
 	}
-	triggers := make([]string, 0, len(cfg.Triggers))
-	for _, trigger := range cfg.Triggers {
-		triggers = append(triggers, string(trigger))
-	}
-	doc := document{
-		Validate: new(validateDocument),
-		Limits:   new(limitsDocument{MaxValidations: new(cfg.MaxValidations)}),
-		Gortex: new(gortexDocument{
-			Enabled: new(cfg.Gortex.Enabled),
-			Track:   new(slices.Clone(cfg.Gortex.Track)),
-		}),
-	}
-	doc.Validate.Triggers = &triggers
-	for tier, command := range cfg.Tiers {
-		if len(command) == 0 {
-			continue
-		}
-		commands := slices.Clone(command)
-		doc.Validate.setTierCommand(tier, &commands)
-	}
-	if cfg.Env != nil {
-		doc.Validate.Env = &cfg.Env
-	}
-	return doc, nil
+	return cfg.effectiveDocument(), nil
 }
 
 func readScope(gitDir string, scope Scope) (document, error) {
