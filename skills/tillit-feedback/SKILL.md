@@ -22,6 +22,14 @@ Leave full validation to Tillit but run `tillit feedback --json` from the featur
 Run targeted tests or reproductions as needed while developing or debugging.
 If you want to wait for validation status, you can run `tillit feedback --wait --json` to wait for Tillit to report the first failure or to finish validating all commits.
 
+## Avoid duplicating Tillit validation commands
+
+Run `tillit --json --no-start` to read Tillit's effective configuration from the `config` field.
+The validation commands Tillit runs are listed under `config.validate` in the `tierN.command` arrays, plus the `command` alias when present.
+Use that configuration to know which commands Tillit runs for validation, and do not run those commands yourself.
+Leave full validation to Tillit and inspect its recorded results with `tillit feedback --json`.
+Run only targeted tests or reproductions needed to debug a specific failure.
+
 ## Retrieve verification status and validation feedback
 
 For daemon state or verification details, run:
