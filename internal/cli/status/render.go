@@ -9,6 +9,7 @@ import (
 	"charm.land/bubbles/v2/table"
 	"github.com/nnutter/commitstack"
 
+	"github.com/nnutter/tillit/internal/config"
 	"github.com/nnutter/tillit/internal/daemon"
 	"github.com/nnutter/tillit/internal/gortex"
 	"github.com/nnutter/tillit/internal/pullrequest"
@@ -373,6 +374,7 @@ type statusReport struct {
 	Branch             string             `json:"branch"`
 	Tip                string             `json:"tip"`
 	Boundary           string             `json:"boundary"`
+	Config             config.Config      `json:"config"`
 	PullRequest        *statusPullRequest `json:"pull_request,omitzero"`
 	Summary            statusSummary      `json:"summary"`
 	Commits            []statusCommit     `json:"commits"`
@@ -466,6 +468,7 @@ func renderJSON(w io.Writer, snap statusdata.Snapshot) error {
 		Branch:             branch.Snapshot.Branch,
 		Tip:                branch.Snapshot.Head,
 		Boundary:           branch.Snapshot.Base,
+		Config:             snap.Config,
 		PullRequest:        jsonPullRequest(snap.PullRequest),
 		Summary: statusSummary{
 			Gortex: jsonGortex(snap.Gortex),

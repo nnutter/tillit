@@ -43,10 +43,14 @@ func TestStatusReportsGortexIndexedAndIndexing(t *testing.T) {
 	assert.Positive(t, gIdx)
 	assert.Less(t, gIdx, vaIdx)
 
-	// Explicitly disabling Gortex omits it from both JSON and plain output.
+	// Explicitly disabling Gortex omits it from the status summary and plain output.
 	execute(t, dir, "config", "set", "gortex.enabled", "false")
 	disabledJSON := execute(t, dir, "--json")
-	assert.NotContains(t, disabledJSON, `"gortex"`)
+	var disabled map[string]any
+	require.NoError(t, json.Unmarshal([]byte(disabledJSON), &disabled))
+	summary, ok := disabled["summary"].(map[string]any)
+	require.True(t, ok)
+	assert.NotContains(t, summary, "gortex")
 	disabledPlain := execute(t, dir, "--simple")
 	assert.NotContains(t, disabledPlain, "gortex:")
 }

@@ -68,6 +68,7 @@ Tillit can keep a [Gortex](https://github.com/zzet/gortex) code index warm for t
 Set `gortex.enabled` to `true` or `false` to enable or disable Gortex integration; it defaults to `true` when `gortex` is found on `PATH`.
 Set `gortex.track` to a JSON array of relative sub-paths within the worktree to index instead of the worktree root; an empty array resets to `["."]`.
 When the Tillit daemon starts (in-process or supervised), it asynchronously ensures the Gortex daemon is running and tracks each configured path with `gortex track --as-worktree`.
+When the daemon stops, it untracks the paths it tracked so quitting Tillit does not leave stale tracking entries behind.
 Read-only commands (`--no-start`, `--simple`, `--json`, and `feedback`) never start or mutate Gortex.
 When `gortex.enabled` is `true`, the status summary displays a `Gortex` line before Validation and Verification reporting whether indexing is done (`indexed`, `indexing`, `starting`, `not tracked`, `stopped`, or `unavailable`), and omits it when disabled.
 
@@ -75,6 +76,7 @@ Without a scope flag, `tillit config` writes to `.tillit/config.json` at the wor
 Use `--worktree` for the current worktree's Git directory, `--repository` for the Git repository (shared across all worktrees), or `--global` for your user configuration.
 A committed `.tillit/config.json` takes precedence for the commit being checked.
 Run `tillit config --help` for configuration commands.
+The JSON status report from `tillit --json --no-start` includes the effective configuration under `config`, using the same shape as `tillit config show`.
 
 Verification runs independently of validation.
 It currently verifies certain local variable renames in single-file, import-free Go changes under the assumptions in [CONTEXT.md](CONTEXT.md).

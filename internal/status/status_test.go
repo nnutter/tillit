@@ -53,6 +53,7 @@ func TestCollectCachesUnchangedStatusAndInvalidates(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "commits", reconfigured.Triggers)
 	assert.Equal(t, []config.Trigger{config.TriggerCommits}, reconfigured.TriggerList)
+	assert.Equal(t, []string{"true"}, reconfigured.Config.Tiers[1])
 
 	// Starting the daemon invalidates the cached daemon state.
 	ctrl, err := daemon.StartInProcess(t.Context(), dir)

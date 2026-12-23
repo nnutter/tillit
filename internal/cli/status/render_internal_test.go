@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/nnutter/tillit/internal/config"
 	"github.com/nnutter/tillit/internal/daemon"
 	"github.com/nnutter/tillit/internal/gortex"
 	statusdata "github.com/nnutter/tillit/internal/status"
@@ -145,6 +146,48 @@ func TestFormatFeedbackIncludesEvidenceAndReproductions(t *testing.T) {
 	assert.Contains(t, rendered, "Failure output truncated")
 	assert.Contains(t, rendered, "Rerun (reproduced):")
 	assert.Contains(t, rendered, "Command transcript truncated")
+}
+
+func TestRenderJSONIncludesEffectiveConfig(t *testing.T) {
+	cfg := config.Config{
+		Command:        []string{"go", "test", "./..."},
+		Tiers:          map[config.Tier][]string{1: {"go", "test", "./..."}, 2: {"go", "vet", "./..."}},
+		Triggers:       []config.Trigger{config.TriggerChange, config.TriggerCode},
+		Env:            map[string]string{"CI": "1"},
+		MaxValidations: 3,
+		Gortex:         config.GortexConfig{Enabled: true, Track: []string{"."}},
+	}
+	var buf bytes.Buffer
+	require.NoError(t, renderJSON(&buf, statusdata.Snapshot{Config: cfg}))
+	var rep struct {
+		Config struct {
+			Validate struct {
+				Tier1 struct {
+					Command []string `json:"command"`
+				} `json:"tier1"`
+				Tier2 struct {
+					Command []string `json:"command"`
+				} `json:"tier2"`
+				Triggers []string          `json:"triggers"`
+				Env      map[string]string `json:"env"`
+			} `json:"validate"`
+			Limits struct {
+				MaxValidations int `json:"max_validations"`
+			} `json:"limits"`
+			Gortex struct {
+				Enabled bool     `json:"enabled"`
+				Track   []string `json:"track"`
+			} `json:"gortex"`
+		} `json:"config"`
+	}
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &rep))
+	assert.Equal(t, []string{"go", "test", "./..."}, rep.Config.Validate.Tier1.Command)
+	assert.Equal(t, []string{"go", "vet", "./..."}, rep.Config.Validate.Tier2.Command)
+	assert.Equal(t, []string{"change", "code"}, rep.Config.Validate.Triggers)
+	assert.Equal(t, map[string]string{"CI": "1"}, rep.Config.Validate.Env)
+	assert.Equal(t, 3, rep.Config.Limits.MaxValidations)
+	assert.True(t, rep.Config.Gortex.Enabled)
+	assert.Equal(t, []string{"."}, rep.Config.Gortex.Track)
 }
 
 func TestRenderJSONIncludesValidationTiers(t *testing.T) {
@@ -306,7 +349,9 @@ func TestRenderGortexSummaryBeforeValidationAndVerification(t *testing.T) {
 
 	var disabledJSON bytes.Buffer
 	require.NoError(t, renderJSON(&disabledJSON, statusdata.Snapshot{Branch: branch, Verification: verification}))
-	assert.NotContains(t, disabledJSON.String(), `"gortex"`)
+	var disabledRep statusReport
+	require.NoError(t, json.Unmarshal(disabledJSON.Bytes(), &disabledRep))
+	assert.Nil(t, disabledRep.Summary.Gortex)
 
 	var enabledJSON bytes.Buffer
 	require.NoError(t, renderJSON(&enabledJSON, statusdata.Snapshot{

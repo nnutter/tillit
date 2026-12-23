@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"sync"
 	"time"
 
@@ -25,8 +26,9 @@ type ensureState struct {
 }
 
 var (
-	stateMu      sync.Mutex
-	ensureStates = make(map[string]ensureState)
+	stateMu        sync.Mutex
+	ensureStates   = make(map[string]ensureState)
+	managedTargets = make(map[string][]string)
 )
 
 // Ensure starts the Gortex daemon when needed and ensures the worktree root or
@@ -153,19 +155,34 @@ func ensureTargetsTracked(ctx context.Context, root string, targets []string, tr
 			continue
 		}
 		if _, ok := tracked[target]; ok {
+			addManagedTarget(root, target)
 			continue
 		}
 		if err := trackPathWithRetry(ctx, root, target); err != nil {
 			errs = append(errs, err)
+			continue
 		}
+		addManagedTarget(root, target)
 	}
 	return errors.Join(errs...)
 }
 
 func trackPathWithRetry(ctx context.Context, root, target string) error {
 	deadline := time.Now().Add(daemonReadyTimeout)
+	name := ""
 	for {
-		err := trackPath(ctx, root, target)
+		var err error
+		if name == "" {
+			err = trackPath(ctx, root, target)
+			if isTrackPrefixCollisionError(err) {
+				// A stale tracked path can keep its derived prefix reserved after
+				// its worktree is gone. Use a unique path-derived prefix instead.
+				name = fallbackTrackName(target)
+				err = trackPathWithName(ctx, root, target, name)
+			}
+		} else {
+			err = trackPathWithName(ctx, root, target, name)
+		}
 		if err == nil {
 			return nil
 		}
@@ -222,4 +239,20 @@ func currentEnsureState(root, cfgStamp string) ensureState {
 		return ensureState{}
 	}
 	return state
+}
+
+func addManagedTarget(root, target string) {
+	stateMu.Lock()
+	if !slices.Contains(managedTargets[root], target) {
+		managedTargets[root] = append(managedTargets[root], target)
+	}
+	stateMu.Unlock()
+}
+
+func takeManagedTargets(root string) []string {
+	stateMu.Lock()
+	targets := managedTargets[root]
+	delete(managedTargets, root)
+	stateMu.Unlock()
+	return slices.Clone(targets)
 }

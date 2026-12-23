@@ -11,8 +11,9 @@ import (
 )
 
 const (
-	gortexRetryBase = 2 * time.Second
-	gortexRetryMax  = 30 * time.Second
+	gortexRetryBase      = 2 * time.Second
+	gortexRetryMax       = 30 * time.Second
+	gortexUntrackTimeout = 1500 * time.Millisecond
 )
 
 type gortexSync struct {
@@ -85,4 +86,12 @@ func (g *gortexSync) trigger(ctx context.Context, wg *sync.WaitGroup, repoPath, 
 		}
 		g.finish(stamp, ok, err)
 	})
+}
+
+func untrackGortex(repoPath string) {
+	ctx, cancel := context.WithTimeout(context.Background(), gortexUntrackTimeout)
+	defer cancel()
+	if err := gortex.Untrack(ctx, repoPath); err != nil {
+		slog.Warn("Gortex untrack failed", "repo", repoPath, "err", err)
+	}
 }
