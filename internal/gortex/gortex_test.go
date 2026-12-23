@@ -80,6 +80,30 @@ func TestEnsureHandlesConcurrentDaemonStart(t *testing.T) {
 	assert.Contains(t, calls, "--no-progress track --as-worktree "+canonical(t, dir))
 }
 
+func TestEnsureFallsBackToUniqueNameOnPrefixCollision(t *testing.T) {
+	dir := initRepo(t)
+	fake := installFakeGortex(t)
+	fake.setPrefixCollisionOnce(t)
+
+	require.NoError(t, gortex.Ensure(t.Context(), dir))
+
+	var tracks []string
+	for _, call := range fake.calls(t) {
+		if strings.Contains(call, " track ") {
+			tracks = append(tracks, call)
+		}
+	}
+	require.Len(t, tracks, 2)
+	assert.Equal(t, "--no-progress track --as-worktree "+canonical(t, dir), tracks[0])
+	const fallbackPrefix = "--no-progress track --as-worktree --name "
+	require.True(t, strings.HasPrefix(tracks[1], fallbackPrefix))
+	require.True(t, strings.HasSuffix(tracks[1], " "+canonical(t, dir)))
+	name := strings.TrimSuffix(strings.TrimPrefix(tracks[1], fallbackPrefix), " "+canonical(t, dir))
+	assert.NotEmpty(t, name)
+	assert.Contains(t, name, "@")
+	assert.NotEqual(t, "tillit@gortex", name)
+}
+
 func TestEnsureRetriesRepoLoadingAndStripsUsageFromErrors(t *testing.T) {
 	dir := initRepo(t)
 	fake := installFakeGortex(t)
@@ -230,6 +254,11 @@ func (f fakeGortex) setLoadingCount(t *testing.T, count int) {
 	require.NoError(t, os.WriteFile(filepath.Join(f.dir, "loading_left"), []byte(fmt.Sprintf("%d", count)), 0o600))
 }
 
+func (f fakeGortex) setPrefixCollisionOnce(t *testing.T) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(filepath.Join(f.dir, "prefix_collision_once"), []byte("1"), 0o600))
+}
+
 func (f fakeGortex) setStartAlreadyRunning(t *testing.T) {
 	t.Helper()
 	require.NoError(t, os.WriteFile(filepath.Join(f.dir, "start_race"), []byte("1"), 0o600))
@@ -306,6 +335,16 @@ case "${1:-} ${2:-}" in
     exit 0
     ;;
   "track --as-worktree")
+    if [ -f "$STATE_DIR/prefix_collision_once" ]; then
+      case " $* " in
+        *" --name "*) ;;
+        *)
+          rm -f "$STATE_DIR/prefix_collision_once"
+          printf 'Error: track rejected: repository prefix "tillit@gortex" is already used by /old/path, which no longer exists; inspect gortex untrack /old/path before tracking again\nUsage:\n  gortex track <path> [flags]\n' >&2
+          exit 1
+          ;;
+      esac
+    fi
     exit 0
     ;;
   "repos explain-view")

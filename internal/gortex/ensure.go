@@ -164,8 +164,20 @@ func ensureTargetsTracked(ctx context.Context, root string, targets []string, tr
 
 func trackPathWithRetry(ctx context.Context, root, target string) error {
 	deadline := time.Now().Add(daemonReadyTimeout)
+	name := ""
 	for {
-		err := trackPath(ctx, root, target)
+		var err error
+		if name == "" {
+			err = trackPath(ctx, root, target)
+			if isTrackPrefixCollisionError(err) {
+				// A stale tracked path can keep its derived prefix reserved after
+				// its worktree is gone. Use a unique path-derived prefix instead.
+				name = fallbackTrackName(target)
+				err = trackPathWithName(ctx, root, target, name)
+			}
+		} else {
+			err = trackPathWithName(ctx, root, target, name)
+		}
 		if err == nil {
 			return nil
 		}

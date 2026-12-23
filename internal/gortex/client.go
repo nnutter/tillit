@@ -5,6 +5,7 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -136,6 +137,17 @@ func isRetryableDaemonError(err error) bool {
 	return strings.Contains(msg, "identity_pending")
 }
 
+func isTrackPrefixCollisionError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "prefix_collision") {
+		return true
+	}
+	return strings.Contains(msg, "repository prefix ") && strings.Contains(msg, " is already used by ")
+}
+
 func fetchDaemonStatus(ctx context.Context, dir string) (daemonStatusResponse, error) {
 	out, err := runGortex(ctx, dir, "daemon", "status", "--format", "json")
 	if err != nil {
@@ -156,6 +168,32 @@ func startDaemon(ctx context.Context, dir string) error {
 func trackPath(ctx context.Context, dir, absPath string) error {
 	_, err := runGortex(ctx, dir, "track", "--as-worktree", absPath)
 	return err
+}
+
+func trackPathWithName(ctx context.Context, dir, absPath, name string) error {
+	_, err := runGortex(ctx, dir, "track", "--as-worktree", "--name", name, absPath)
+	return err
+}
+
+func fallbackTrackName(target string) string {
+	base := sanitizeTrackNamePart(filepath.Base(target))
+	if base == "" {
+		base = "repo"
+	}
+	sum := fnv.New32a()
+	_, _ = sum.Write([]byte(canonicalPath(target)))
+	return fmt.Sprintf("%s@%08x", base, sum.Sum32())
+}
+
+func sanitizeTrackNamePart(text string) string {
+	const allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"
+	sanitized := strings.Map(func(r rune) rune {
+		if strings.ContainsRune(allowed, r) {
+			return r
+		}
+		return '-'
+	}, text)
+	return strings.Trim(sanitized, "-")
 }
 
 func explainView(ctx context.Context, dir, absPath string) (viewBindingResponse, error) {
