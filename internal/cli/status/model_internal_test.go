@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1744,6 +1745,128 @@ func TestSelectionFollowsRunningChangeAsItAdvances(t *testing.T) {
 	next, _ = m.Update(refreshMsg{gen: m.refreshGen, branch: branch, verification: verification, daemon: daemon.State{Running: true}})
 	m = next.(model)
 	assert.Equal(t, 2, m.table.Cursor())
+}
+
+func TestSelectionFollowShowsRunningChangeWithUnvalidatedChanges(t *testing.T) {
+	branch, verification := statusBranchWithSubjects(
+		"Change 00", "Change 01", "Change 02", "Change 03", "Change 04",
+		"Change 05", "Change 06", "Change 07", "Change 08", "Change 09",
+	)
+	for i := range 3 {
+		branch.Outcomes[i].State = validator.StatePassed{}
+	}
+	branch.Outcomes[3].State = validator.StateRunning{}
+	daemonState := daemon.State{Running: true}
+	m := NewModelWithRepo(branch, verification, daemonState, ui.New(false, true), "/tmp/repo", 250*time.Millisecond)
+	sized, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 12})
+	m = sized.(model)
+	height := m.table.Height()
+	require.Positive(t, height)
+	require.Less(t, height, len(branch.Outcomes)-3, "test needs more unvalidated changes than fit")
+
+	next, _ := m.Update(refreshMsg{gen: m.refreshGen, branch: branch, verification: verification, daemon: daemonState})
+	m = next.(model)
+	rows := visibleSubjectLines(stripANSI(m.View().Content), "Change ")
+	require.Len(t, rows, height)
+	assert.Contains(t, rows[0], "Change 03")
+	assert.Contains(t, rows[0], "▸")
+	assert.Contains(t, rows[1], "Change 04")
+	assert.Contains(t, rows[height-1], fmt.Sprintf("Change %02d", 3+height-1))
+}
+
+func TestSelectionFollowShowsLastChangeWhenRunningNearEnd(t *testing.T) {
+	branch, verification := statusBranchWithSubjects(
+		"Change 00", "Change 01", "Change 02", "Change 03", "Change 04",
+		"Change 05", "Change 06", "Change 07", "Change 08", "Change 09",
+	)
+	for i := range 8 {
+		branch.Outcomes[i].State = validator.StatePassed{}
+	}
+	branch.Outcomes[8].State = validator.StateRunning{}
+	daemonState := daemon.State{Running: true}
+	m := NewModelWithRepo(branch, verification, daemonState, ui.New(false, true), "/tmp/repo", 250*time.Millisecond)
+	sized, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 12})
+	m = sized.(model)
+	require.GreaterOrEqual(t, m.table.Height(), 2)
+
+	next, _ := m.Update(refreshMsg{gen: m.refreshGen, branch: branch, verification: verification, daemon: daemonState})
+	m = next.(model)
+	rows := visibleSubjectLines(stripANSI(m.View().Content), "Change ")
+	require.NotEmpty(t, rows)
+	assert.Contains(t, rows[len(rows)-1], "Change 09")
+	selected := slices.IndexFunc(rows, func(row string) bool { return strings.Contains(row, "▸") })
+	require.NotEqual(t, -1, selected)
+	assert.Contains(t, rows[selected], "Change 08")
+}
+
+func statusBranchWithSubjects(subjects ...string) (validator.BranchResult, verifier.BranchResult) {
+	outcomes := make([]validator.BranchOutcome, len(subjects))
+	for i, subject := range subjects {
+		outcomes[i] = validator.BranchOutcome{
+			Hash:    fmt.Sprintf("%014x", i+1),
+			Subject: subject,
+			State:   validator.StatePending{},
+		}
+	}
+	branch := validator.BranchResult{
+		Snapshot: commitstack.Snapshot{
+			Branch: "feature",
+			Head:   outcomes[len(outcomes)-1].Hash,
+			Base:   outcomes[0].Hash,
+		},
+		Outcomes: outcomes,
+	}
+	return branch, verifier.BranchResult{Snapshot: branch.Snapshot}
+}
+
+func visibleSubjectLines(view, prefix string) []string {
+	rows := make([]string, 0)
+	for line := range strings.SplitSeq(view, "\n") {
+		if strings.Contains(line, prefix) {
+			rows = append(rows, line)
+		}
+	}
+	return rows
+}
+
+func TestSelectionFollowsFailureWhenPausedOnFailure(t *testing.T) {
+	subjects := []string{"Base", "First", "Second", "Third", "Fourth", "Fifth", "Sixth", "Seventh"}
+	hashes := []string{
+		"aaaaaaa1111111", "bbbbbbb2222222", "ccccccc3333333", "ddddddd4444444",
+		"eeeeeee5555555", "fffffff6666666", "00000007777777", "11111118888888",
+	}
+	outcomes := make([]validator.BranchOutcome, len(subjects))
+	for i, subject := range subjects {
+		state := validator.State(validator.StatePending{})
+		switch i {
+		case 0:
+			state = validator.StatePassed{}
+		case 5:
+			state = validator.StateFailed{}
+		}
+		outcomes[i] = validator.BranchOutcome{Hash: hashes[i], Subject: subject, State: state}
+	}
+	branch := validator.BranchResult{
+		Snapshot: commitstack.Snapshot{Branch: "feature", Head: hashes[7], Base: hashes[0]},
+		Outcomes: outcomes,
+	}
+	verification := verifier.BranchResult{Snapshot: branch.Snapshot}
+	daemonState := daemon.State{Running: true, PausedOnFailure: true}
+	m := NewModelWithRepo(branch, verification, daemonState, ui.New(false, true), "/tmp/repo", 250*time.Millisecond)
+	sized, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 12})
+	m = sized.(model)
+	require.NotContains(t, stripANSI(m.View().Content), "Fifth")
+
+	next, _ := m.Update(refreshMsg{gen: m.refreshGen, branch: branch, verification: verification, daemon: daemonState})
+	m = next.(model)
+	require.Equal(t, 5, m.table.Cursor())
+	view := stripANSI(m.View().Content)
+	assert.Contains(t, view, "Fifth")
+	for line := range strings.SplitSeq(view, "\n") {
+		if strings.Contains(line, "Fifth") {
+			assert.Contains(t, line, "▸")
+		}
+	}
 }
 
 func TestSelectionManualMoveHoldsFollowing(t *testing.T) {
