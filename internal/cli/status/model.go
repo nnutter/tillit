@@ -929,9 +929,10 @@ func holdSelection(m *model) {
 	m.selectionTouchedAt = time.Now()
 }
 
-// followRunningChange moves the selection to the change that is running
-// validation once the user has left the selection alone for followDelay.
-func followRunningChange(m *model) {
+// followValidationChange moves the selection to the failed change when the
+// daemon paused on failure, or to the change running validation, once the user
+// has left the selection alone for followDelay.
+func followValidationChange(m *model) {
 	if m.showDetail {
 		return
 	}
@@ -941,7 +942,7 @@ func followRunningChange(m *model) {
 	if time.Since(m.selectionTouchedAt) < followDelay {
 		return
 	}
-	index := slices.IndexFunc(m.branch.Outcomes, isRunningOutcome)
+	index := followTargetIndex(m)
 	if index < 0 {
 		return
 	}
@@ -950,6 +951,15 @@ func followRunningChange(m *model) {
 	}
 	m.table.SetCursor(index)
 	m.syncSelectionIndicator()
+}
+
+func followTargetIndex(m *model) int {
+	if isPausedOnFailure(m.daemon) {
+		if index := slices.IndexFunc(m.branch.Outcomes, isFailedOutcome); index >= 0 {
+			return index
+		}
+	}
+	return slices.IndexFunc(m.branch.Outcomes, isRunningOutcome)
 }
 
 func updateRefreshMsg(m *model, msg refreshMsg) (tea.Model, tea.Cmd) {
@@ -975,7 +985,7 @@ func updateRefreshMsg(m *model, msg refreshMsg) (tea.Model, tea.Cmd) {
 	m.syncProcessKey()
 	m.syncMainButtons()
 	m.rebuildTableLocked()
-	followRunningChange(m)
+	followValidationChange(m)
 	if cmd := m.followMerge(); cmd != nil {
 		return *m, tea.Batch(m.refreshCmd(), cmd)
 	}
@@ -1815,10 +1825,12 @@ func canSquashFixups(branch validator.BranchResult, daemonState daemon.State) bo
 }
 
 func hasFailedOutcome(outcomes []validator.BranchOutcome) bool {
-	return slices.ContainsFunc(outcomes, func(outcome validator.BranchOutcome) bool {
-		_, failed := outcome.State.(validator.StateFailed)
-		return failed
-	})
+	return slices.ContainsFunc(outcomes, isFailedOutcome)
+}
+
+func isFailedOutcome(outcome validator.BranchOutcome) bool {
+	_, failed := outcome.State.(validator.StateFailed)
+	return failed
 }
 
 func hasFixups(stacks []commitstack.Stack) bool {
