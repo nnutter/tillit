@@ -946,10 +946,20 @@ func followValidationChange(m *model) {
 	if index < 0 {
 		return
 	}
-	if index == m.table.Cursor() {
+	revealOutcome(m, index)
+}
+
+func revealOutcome(m *model, index int) {
+	count := len(m.table.Rows())
+	if !isCursorValid(index, count) {
 		return
 	}
-	m.table.SetCursor(index)
+	// The table only scrolls a row into view at the bottom. Start from the
+	// bottom and move up so the followed row becomes the first visible row
+	// while the rows after it fill the viewport. Near the end the table clamps
+	// to the last row, keeping the last change visible.
+	m.table.GotoBottom()
+	m.table.MoveUp(count - 1 - index)
 	m.syncSelectionIndicator()
 }
 
