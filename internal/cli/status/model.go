@@ -1326,12 +1326,25 @@ func updateOtherMsg(m *model, msg tea.Msg) (tea.Model, tea.Cmd) {
 	return *m, cmd
 }
 
+// tableMouseWheelRows is how many changes one mouse wheel notch scrolls.
+const tableMouseWheelRows = 3
+
 // updateTable forwards msg to the main table and syncs the selection
 // indicator. It is the one place that observes a user moving the selection.
 func updateTable(m *model, msg tea.Msg) tea.Cmd {
 	before := m.table.Cursor()
 	var cmd tea.Cmd
-	m.table, cmd = m.table.Update(msg)
+	switch msg := msg.(type) {
+	case tea.MouseWheelMsg:
+		switch msg.Button {
+		case tea.MouseWheelUp:
+			m.table.MoveUp(tableMouseWheelRows)
+		case tea.MouseWheelDown:
+			m.table.MoveDown(tableMouseWheelRows)
+		}
+	default:
+		m.table, cmd = m.table.Update(msg)
+	}
 	if m.table.Cursor() != before {
 		holdSelection(m)
 	}
