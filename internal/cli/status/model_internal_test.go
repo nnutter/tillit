@@ -1869,6 +1869,29 @@ func TestSelectionFollowsFailureWhenPausedOnFailure(t *testing.T) {
 	}
 }
 
+func TestMouseWheelScrollsChangesList(t *testing.T) {
+	branch, verification := statusBranchWithSubjects(
+		"Change 00", "Change 01", "Change 02", "Change 03", "Change 04",
+		"Change 05", "Change 06", "Change 07", "Change 08", "Change 09",
+	)
+	m := NewModelWithRepo(branch, verification, daemon.State{}, ui.New(false, true), "/tmp/repo", defaultRefreshInterval)
+	sized, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 12})
+	m = sized.(model)
+	require.Equal(t, 0, m.table.Cursor())
+
+	next, _ := m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelDown})
+	m = next.(model)
+	assert.Equal(t, 3, m.table.Cursor())
+
+	next, _ = m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelUp})
+	m = next.(model)
+	assert.Equal(t, 0, m.table.Cursor())
+
+	next, _ = m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelLeft})
+	m = next.(model)
+	assert.Equal(t, 0, m.table.Cursor())
+}
+
 func TestSelectionManualMoveHoldsFollowing(t *testing.T) {
 	branch, verification := sampleStatusData()
 	branch.Outcomes[0].State = validator.StateRunning{}
