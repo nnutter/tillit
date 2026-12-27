@@ -11,7 +11,7 @@
 betterleaks = "latest"
 go = "latest"
 gofumpt = "latest"
-hk = "2.18.0"
+hk = "2.19.0"
 arbitre = "latest"
 pkl = "latest"
 python = "3.14"
