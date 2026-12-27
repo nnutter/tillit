@@ -1,6 +1,14 @@
 # Tillit
 
+Read `~/.agents/AGENTS.md`.
+
+- ALWAYS load the following skills:
+  - `dev-constable`
+  - `go-standards`
+  - `tillit-feedback`
+
 - Tillit should track application state in a SQLite database in the Git worktree's git-dir, under a tillit subfolder.
+
 - Tillit configuration should follow a hierarchy:
   - Global configuration in `~/.config/tillit/config.json`
   - Repository configuration in `tillit/config.json` in the Git worktree's git-common-dir
