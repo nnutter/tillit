@@ -1,0 +1,12 @@
+{
+  "$schema": "https://pi.dev/schemas/mcp.schema.json",
+  "mcpServers": {
+    "go": {
+      "command": "gopls",
+      "args": ["mcp"]
+    },
+    "gortex": {
+      "url": "http://127.0.0.1:7411/mcp"
+    }
+  }
+}
