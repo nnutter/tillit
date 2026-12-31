@@ -29,9 +29,13 @@ Use --simple for plain output, --json for machine-readable JSON,
 and --interactive to force the TUI.
 The TUI auto-refreshes every 250ms (configurable with --interval) so that
 validation states transition pending → running → passed/failed without restart.
-Tillit runs the daemon in-process when attached to a terminal and no daemon
-is already running, so quitting also stops the daemon; use --no-start
-to disable auto-start (--simple and --json imply --no-start).
+Use --daemon to start a detached daemon in the background so tillit and
+tillit mcp attach in viewer mode; q leaves it running while Q quits and
+stops it.
+Without --daemon, tillit runs the daemon in-process when attached to a
+terminal and no daemon is already running, so quitting also stops the
+daemon; use --no-start to disable auto-start (--simple and --json imply
+--no-start).
 By default, validation stops after a failing commit and leaves later commits
 pending; pass --eager to keep validating pending commits after a failure.
 The daemon pauses scheduling during a Git rebase and resumes when it ends.
@@ -60,6 +64,7 @@ Press q to quit (or Q to quit and stop the daemon).
 Press ctrl+c or ctrl+d twice within 3 seconds to quit from any view.
 `
 	cmd.RunE = opts.RunE
+	cmd.Flags().Bool("daemon", false, "launch the daemon detached in the background")
 	cmd.Flags().Bool("interactive", false, "force interactive TUI")
 	cmd.Flags().Bool("simple", false, "render plain text without TUI or colors (implies --no-start)")
 	cmd.Flags().Bool("json", false, "render status as JSON (implies --no-start)")
@@ -69,6 +74,7 @@ Press ctrl+c or ctrl+d twice within 3 seconds to quit from any view.
 }
 
 type options struct {
+	daemon      bool
 	interactive bool
 	simple      bool
 	asJSON      bool
@@ -81,6 +87,9 @@ func (o *options) RunE(cmd *cobra.Command, _ []string) error {
 	const repo = "."
 	if err := o.parse(cmd); err != nil {
 		return err
+	}
+	if o.daemon {
+		return runDaemon(cmd, repo, o.eager)
 	}
 
 	snap, err := statusdata.Collect(cmd.Context(), repo)
@@ -125,6 +134,10 @@ func (o *options) RunE(cmd *cobra.Command, _ []string) error {
 }
 
 func (o *options) parse(cmd *cobra.Command) error {
+	daemonMode, err := cmd.Flags().GetBool("daemon")
+	if err != nil {
+		return err
+	}
 	interactive, err := cmd.Flags().GetBool("interactive")
 	if err != nil {
 		return err
@@ -149,6 +162,7 @@ func (o *options) parse(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
+	o.daemon = daemonMode
 	o.interactive = interactive
 	o.simple = simple
 	o.asJSON = asJSON
@@ -160,6 +174,9 @@ func (o *options) parse(cmd *cobra.Command) error {
 
 func (o *options) validate() error {
 	var modes int
+	if o.daemon {
+		modes++
+	}
 	if o.interactive {
 		modes++
 	}
@@ -170,12 +187,39 @@ func (o *options) validate() error {
 		modes++
 	}
 	if modes > 1 {
-		return errors.New("output flags --interactive, --simple, and --json are mutually exclusive")
+		return errors.New("output flags --daemon, --interactive, --simple, and --json are mutually exclusive")
+	}
+	if o.daemon {
+		if o.noStart {
+			return errors.New("--daemon and --no-start are mutually exclusive")
+		}
 	}
 	if o.interval <= 0 {
 		return errors.New("--interval must be positive")
 	}
 	return nil
+}
+
+func runDaemon(cmd *cobra.Command, repo string, eager bool) error {
+	res, err := statusdata.StartDaemon(cmd.Context(), repo, daemon.Options{Eager: eager})
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(cmd.OutOrStdout(), formatDaemonStartMessage(res))
+	return err
+}
+
+func formatDaemonStartMessage(res statusdata.DaemonStartResult) string {
+	if res.Started {
+		if res.PID > 0 {
+			return fmt.Sprintf("Tillit daemon started (PID %d, log: %s)", res.PID, res.LogPath)
+		}
+		return fmt.Sprintf("Tillit daemon started (log: %s)", res.LogPath)
+	}
+	if res.PID > 0 {
+		return fmt.Sprintf("Tillit daemon already running (PID %d)", res.PID)
+	}
+	return "Tillit daemon already running"
 }
 
 func shouldUseInteractive(a, b bool) bool { return isTruthy(a) || isTruthy(b) }
