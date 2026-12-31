@@ -9,7 +9,7 @@ This plugin exposes the Tillit status MCP App inside Antigravity as both an inli
 - Worktree selector with MCP root discovery, sibling Git worktrees, and custom path entry
 - Clickable pull request badge and merge readiness status
 - Commit detail drawer with per-tier failures, isolated reproductions, and live output for running checks
-- Interactive Retry, Retry Failed, Skip, and inline-confirmed Merge PR and Squash Fixups actions
+- Interactive Retry, Retry Failed, Skip, Start Daemon, and inline-confirmed Merge PR, Squash Fixups, and Stop Daemon actions
 - Capability-gated **Ask Agent to Fix** (`sendMessage`) and **Attach Failure** (`updateModelContext`) buttons
 
 ## Install locally

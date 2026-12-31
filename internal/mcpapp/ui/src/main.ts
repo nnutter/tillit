@@ -30,7 +30,7 @@ interface UIState {
   loading: boolean;
   detailLoading: boolean;
   busyAction: string;
-  confirmAction: "" | "merge" | "squash";
+  confirmAction: "" | "merge" | "squash" | "stop-daemon";
   notice: { kind: "info" | "warning" | "error"; text: string } | null;
   inFlight: boolean;
   detailInFlight: boolean;
@@ -472,6 +472,19 @@ function renderBranchActions(): string {
       parts.push(`<button type="button" data-action="ask-squash" ${state.busyAction ? "disabled" : ""}>Squash Fixups</button>`);
     }
   }
+  const daemonState = s.report?.daemon;
+  const daemonRunning = daemonState === "running" || daemonState === "auto-paused";
+  const daemonStopped = Boolean(s.report) && daemonState === "stopped";
+  if (daemonStopped) {
+    parts.push(`<button type="button" class="primary" data-action="start-daemon" ${state.busyAction ? "disabled" : ""}>Start Daemon</button>`);
+  } else if (daemonRunning) {
+    if (state.confirmAction === "stop-daemon") {
+      parts.push(`<button type="button" class="danger" data-action="confirm-stop-daemon" ${state.busyAction ? "disabled" : ""}>Confirm Stop?</button>`);
+      parts.push(`<button type="button" data-action="cancel-confirm">Cancel</button>`);
+    } else {
+      parts.push(`<button type="button" class="danger" data-action="ask-stop-daemon" ${state.busyAction ? "disabled" : ""}>Stop Daemon</button>`);
+    }
+  }
   return parts.join("");
 }
 
@@ -789,6 +802,18 @@ function handleAction(action: string, data: DOMStringMap): void {
       state.confirmAction = "";
       void runToolAction("squash_fixups", { repo: state.status?.repo });
       break;
+    case "start-daemon":
+      state.confirmAction = "";
+      void runToolAction("start_daemon", { repo: state.status?.repo });
+      break;
+    case "ask-stop-daemon":
+      state.confirmAction = "stop-daemon";
+      render();
+      break;
+    case "confirm-stop-daemon":
+      state.confirmAction = "";
+      void runToolAction("stop_daemon", { repo: state.status?.repo });
+      break;
     case "ask-fix":
       void askAgentToFix();
       break;
@@ -858,6 +883,9 @@ async function attachFailureContext(): Promise<void> {
 function applyStatusPayload(payload: StatusPayload): boolean {
   state.status = payload;
   state.loading = false;
+  if (state.confirmAction === "stop-daemon" && payload.report?.daemon === "stopped") {
+    state.confirmAction = "";
+  }
   state.lastUpdated = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
   if (!state.autoRefreshInitialized) {
     state.autoRefreshInitialized = true;

@@ -21,5 +21,5 @@ Omit `repo` only when the current workspace root is the intended checkout.
 ## Boundaries
 
 - `show_status` and `open_status_panel` are read-only and never start the Tillit daemon.
-- Interactive actions (Retry, Retry Failed, Skip, Merge PR, and Squash Fixups) are triggered by the user from inside the UI.
+- Interactive actions (Retry, Retry Failed, Skip, Merge PR, Squash Fixups, Start Daemon, and Stop Daemon) are triggered by the user from inside the UI.
 - For detailed repair workflows when fixing failing commit stacks, follow the `tillit-feedback` skill.
