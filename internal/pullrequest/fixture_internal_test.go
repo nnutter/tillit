@@ -84,6 +84,22 @@ const openPullRequest = `[
   }
 ]`
 
+const openPullRequestWithPendingChecks = `[
+  {
+    "number": 41,
+    "url": "https://github.com/owner/repo/pull/41",
+    "state": "OPEN",
+    "isDraft": false,
+    "mergeable": "MERGEABLE",
+    "mergeStateStatus": "CLEAN",
+    "reviewDecision": "APPROVED",
+    "baseRefName": "main",
+    "statusCheckRollup": [
+      {"__typename": "CheckRun", "status": "IN_PROGRESS", "conclusion": ""}
+    ]
+  }
+]`
+
 const mergedPullRequestWithPendingChecks = `[
   {
     "number": 41,
