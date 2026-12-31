@@ -10,6 +10,7 @@ import (
 
 	"github.com/nnutter/commitstack"
 
+	"github.com/nnutter/tillit/internal/daemon"
 	"github.com/nnutter/tillit/internal/pullrequest"
 	"github.com/nnutter/tillit/internal/repository"
 	"github.com/nnutter/tillit/internal/validator"
@@ -25,6 +26,13 @@ var ErrPullRequestNotReady = errors.New("pull request is not ready to merge")
 // ErrCannotSquash reports that the branch is not eligible to autosquash fixups.
 var ErrCannotSquash = errors.New("branch cannot squash fixups")
 
+// DaemonStartResult describes the outcome of ensuring a detached daemon is running.
+type DaemonStartResult struct {
+	Started bool
+	PID     int
+	LogPath string
+}
+
 // MergeResult describes the outcome of merging a ready pull request.
 type MergeResult struct {
 	Number  int
@@ -35,6 +43,43 @@ type MergeResult struct {
 type RetryResult struct {
 	ResetValidation   bool
 	ResetVerification bool
+}
+
+// StartDaemon ensures a detached supervised daemon is running for repo.
+func StartDaemon(ctx context.Context, repo string, opts daemon.Options) (DaemonStartResult, error) {
+	state, err := daemon.Status(repo)
+	if err != nil {
+		return DaemonStartResult{}, fmt.Errorf("check daemon status: %w", err)
+	}
+	if state.Running {
+		return DaemonStartResult{Started: false, PID: state.PID}, nil
+	}
+	logPath, err := daemon.Start(ctx, repo, opts)
+	if errors.Is(err, daemon.ErrAlreadyRunning) {
+		state, _ = daemon.Status(repo)
+		return DaemonStartResult{Started: false, PID: state.PID}, nil
+	}
+	if err != nil {
+		return DaemonStartResult{}, err
+	}
+	state, _ = daemon.Status(repo)
+	return DaemonStartResult{Started: true, PID: state.PID, LogPath: logPath}, nil
+}
+
+// StopDaemon stops a running supervised daemon for repo if one is active.
+// It reports whether a daemon was stopped.
+func StopDaemon(ctx context.Context, repo string) (bool, error) {
+	running, err := daemon.Running(repo)
+	if err != nil {
+		return false, fmt.Errorf("check daemon before stopping: %w", err)
+	}
+	if !running {
+		return false, nil
+	}
+	if err := daemon.Stop(ctx, repo, false); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // ResetStack resets validation and verification for hash, using stack when hasStack is true.

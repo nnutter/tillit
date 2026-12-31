@@ -131,14 +131,8 @@ func NormalizeValidationRunning(branch *validator.BranchResult, daemonRunning bo
 
 // StopExternalDaemon stops a running background daemon for repo if one is active.
 func StopExternalDaemon(ctx context.Context, repo string) error {
-	running, err := daemon.Running(repo)
-	if err != nil {
-		return fmt.Errorf("check daemon before stopping: %w", err)
-	}
-	if !running {
-		return nil
-	}
-	return daemon.Stop(ctx, repo, false)
+	_, err := StopDaemon(ctx, repo)
+	return err
 }
 
 func validationConfigAt(gitDir string) (config.Config, string, []config.Trigger) {
