@@ -56,7 +56,7 @@ Click or tap footer buttons in the main view and pop-overs, or use Tab / Shift+T
 (and Enter or Space) to navigate and activate them. Press ? to toggle key map help.
 When running the daemon in-process, press p to pause or resume scheduling and
 S to stop a running validation.
-Press q to quit (or Q to quit and stop an external daemon).
+Press q to quit (or Q to quit and stop the daemon).
 Press ctrl+c or ctrl+d twice within 3 seconds to quit from any view.
 `
 	cmd.RunE = opts.RunE

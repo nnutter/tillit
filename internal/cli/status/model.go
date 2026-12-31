@@ -648,7 +648,6 @@ func (m *model) setController(ctrl daemonController) {
 		return
 	}
 	m.paused = ctrl.Paused()
-	m.keys.QuitAndStop.SetEnabled(false)
 }
 
 func (m *model) setShowHashes(show bool) {
