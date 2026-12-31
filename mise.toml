@@ -84,6 +84,10 @@ run = "hk install --mise"
 description = "Run tests with coverage"
 run = "go test -cover ./..."
 
+[tasks.build-mcp-app]
+description = "Build the embedded single-file MCP App HTML bundle"
+run = "npm --prefix internal/mcpapp/ui run build"
+
 [tasks.upgrade]
 description = "Upgrade and commit mise tools and shared hk config"
 run = "scripts/upgrade-tools"

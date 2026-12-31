@@ -1,3 +1,4 @@
 /intent/
 /.tmp/
 coverage.out
+internal/mcpapp/ui/node_modules/
