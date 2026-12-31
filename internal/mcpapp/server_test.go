@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nnutter/gittest"
@@ -235,4 +236,118 @@ func TestStatusReturnsStructuredErrorWithoutUpstream(t *testing.T) {
 	payload := decodeStructured[mcpapp.StatusPayload](t, res)
 	assert.Equal(t, repoDir, payload.Repo)
 	assert.Contains(t, payload.Error, "upstream")
+}
+
+func TestWorktreeDiscoveryDefaultsToMostRecentAntigravityWorktree(t *testing.T) {
+	gittest.WithSetenvEnviron(t)
+	t.Setenv("HOME", t.TempDir())
+	appData := t.TempDir()
+	t.Setenv("ANTIGRAVITY_APP_DATA_DIR", appData)
+	t.Setenv("TILLIT_MCP_WORKTREE_DIRS", "")
+
+	nonGitDir := t.TempDir()
+	t.Chdir(nonGitDir)
+
+	older := filepath.Join(appData, "worktrees", "proj", "older")
+	newer := filepath.Join(appData, "worktrees", "proj", "newer")
+	initSimpleWorktree(t, older, "older-branch")
+	initSimpleWorktree(t, newer, "newer-branch")
+
+	past := time.Now().Add(-2 * time.Hour)
+	future := time.Now().Add(-1 * time.Minute)
+	setTreeTime(t, older, past)
+	setTreeTime(t, newer, future)
+
+	client := connectInMemory(t, mcpapp.Options{Version: "0.1.0"})
+	res, err := client.CallTool(t.Context(), &mcp.CallToolParams{
+		Name:      "open_status_panel",
+		Arguments: map[string]any{},
+	})
+	require.NoError(t, err)
+	payload := decodeStructured[mcpapp.StatusPayload](t, res)
+	assert.Equal(t, newer, payload.Repo)
+	require.GreaterOrEqual(t, len(payload.AvailableRepos), 2)
+	assert.Equal(t, newer, payload.AvailableRepos[0].Path)
+	assert.True(t, payload.AvailableRepos[0].Current)
+	assert.Equal(t, older, payload.AvailableRepos[1].Path)
+}
+
+func TestWorktreeDiscoveryExcludesBareAndInternalCheckouts(t *testing.T) {
+	gittest.WithSetenvEnviron(t)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ANTIGRAVITY_APP_DATA_DIR", t.TempDir())
+	t.Setenv("TILLIT_MCP_WORKTREE_DIRS", "")
+
+	base := t.TempDir()
+	bareDir := filepath.Join(base, "repo.git")
+	linkedDir := filepath.Join(base, "linked")
+	internalDir := filepath.Join(bareDir, ".git", "tillit", "checkouts", "deadbeef")
+	require.NoError(t, os.MkdirAll(bareDir, 0o700))
+	require.NoError(t, os.MkdirAll(filepath.Dir(internalDir), 0o700))
+
+	seedDir := filepath.Join(base, "seed")
+	initSimpleWorktree(t, seedDir, "main")
+	runGit(t, bareDir, "init", "--bare")
+	runGit(t, seedDir, "remote", "add", "origin", bareDir)
+	runGit(t, seedDir, "push", "origin", "main")
+	runGit(t, bareDir, "worktree", "add", linkedDir, "main")
+	runGit(t, bareDir, "worktree", "add", "--detach", internalDir, "main")
+
+	client := connectInMemory(t, mcpapp.Options{Version: "0.1.0"})
+	res, err := client.CallTool(t.Context(), &mcp.CallToolParams{
+		Name:      "show_status",
+		Arguments: map[string]any{"repo": linkedDir},
+	})
+	require.NoError(t, err)
+	payload := decodeStructured[mcpapp.StatusPayload](t, res)
+
+	paths := make([]string, 0, len(payload.AvailableRepos))
+	for _, opt := range payload.AvailableRepos {
+		paths = append(paths, opt.Path)
+	}
+	assert.Contains(t, paths, linkedDir)
+	assert.NotContains(t, paths, bareDir)
+	assert.NotContains(t, paths, internalDir)
+}
+
+func TestWorktreeDiscoveryAllowsTempWorktreeUnderCheckoutPath(t *testing.T) {
+	gittest.WithSetenvEnviron(t)
+	t.Setenv("HOME", t.TempDir())
+	appData := filepath.Join(t.TempDir(), ".git", "tillit", "checkouts", "runner", ".tmp", "app-data")
+	t.Setenv("ANTIGRAVITY_APP_DATA_DIR", appData)
+	t.Setenv("TILLIT_MCP_WORKTREE_DIRS", "")
+	t.Chdir(t.TempDir())
+
+	nested := filepath.Join(appData, "worktrees", "proj", "nested")
+	initSimpleWorktree(t, nested, "nested-branch")
+
+	client := connectInMemory(t, mcpapp.Options{Version: "0.1.0"})
+	res, err := client.CallTool(t.Context(), &mcp.CallToolParams{
+		Name:      "open_status_panel",
+		Arguments: map[string]any{},
+	})
+	require.NoError(t, err)
+	payload := decodeStructured[mcpapp.StatusPayload](t, res)
+	assert.Equal(t, nested, payload.Repo)
+}
+
+func initSimpleWorktree(t *testing.T, dir, branch string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	runGit(t, dir, "init", "-b", branch)
+	runGit(t, dir, "config", "user.name", "Test User")
+	runGit(t, dir, "config", "user.email", "test@example.com")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "file.txt"), []byte(branch+"\n"), 0o600))
+	runGit(t, dir, "add", "file.txt")
+	runGit(t, dir, "commit", "-m", "Initial "+branch)
+}
+
+func setTreeTime(t *testing.T, dir string, ts time.Time) {
+	t.Helper()
+	for _, rel := range []string{"", ".git", ".git/HEAD", ".git/index"} {
+		target := filepath.Join(dir, rel)
+		if _, err := os.Stat(target); err == nil {
+			require.NoError(t, os.Chtimes(target, ts, ts))
+		}
+	}
 }
