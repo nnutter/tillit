@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "tillit": {
+      "command": "bash",
+      "args": ["${PLUGIN_ROOT}/bin/tillit-mcp"]
+    }
+  }
+}

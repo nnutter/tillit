@@ -98,6 +98,33 @@ func TestCollectObservesGortexStatusOutsideBranchCache(t *testing.T) {
 	assert.False(t, snap.Gortex.Indexed)
 }
 
+func TestStartDaemonAndStopDaemon(t *testing.T) {
+	gittest.WithSetenvEnviron(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	disableGortexInHome(t, home)
+	realGit, err := exec.LookPath("git")
+	require.NoError(t, err)
+	dir := initStatusRepo(t, realGit)
+
+	stopped, err := status.StopDaemon(t.Context(), dir)
+	require.NoError(t, err)
+	assert.False(t, stopped)
+
+	ctrl, err := daemon.StartInProcess(t.Context(), dir)
+	require.NoError(t, err)
+	t.Cleanup(ctrl.Close)
+
+	started, err := status.StartDaemon(t.Context(), dir, daemon.Options{})
+	require.NoError(t, err)
+	assert.False(t, started.Started)
+	assert.Equal(t, os.Getpid(), started.PID)
+
+	stopped, err = status.StopDaemon(t.Context(), dir)
+	require.ErrorIs(t, err, daemon.ErrNotSupervised)
+	assert.False(t, stopped)
+}
+
 func initStatusRepo(t *testing.T, realGit string) string {
 	t.Helper()
 	dir := t.TempDir()

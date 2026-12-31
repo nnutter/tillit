@@ -15,6 +15,8 @@ tillit feedback --json
 
 Run `tillit` to start the daemon in-process and open the TUI.
 Quitting `tillit` stops its in-process daemon.
+Run `tillit --daemon` to start a detached daemon in the background so `tillit` and `tillit mcp` attach in viewer mode.
+When attached to a detached daemon, `q` exits the viewer and leaves the daemon running, while `Q` quits and stops the daemon.
 
 ## How checks run
 

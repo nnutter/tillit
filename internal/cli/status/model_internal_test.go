@@ -867,6 +867,32 @@ func TestModelPauseAndStopControls(t *testing.T) {
 	require.Contains(t, m.View().Content, "Tillit paused")
 }
 
+func TestQuitAndStopWorksWithAndWithoutInProcessController(t *testing.T) {
+	branch, verif := sampleStatusData()
+	theme := ui.New(false, true)
+	cases := []struct {
+		name string
+		ctrl daemonController
+	}{
+		{name: "external daemon"},
+		{name: "in-process daemon", ctrl: &fakeController{running: true}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewModel(branch, verif, daemon.State{Running: true}, theme)
+			m.setController(tc.ctrl)
+
+			assert.True(t, m.keys.QuitAndStop.Enabled())
+			next, cmd := m.Update(tea.KeyPressMsg{Code: 'Q', Text: "Q"})
+			got := next.(model)
+			assert.True(t, got.quitting)
+			assert.True(t, got.stopDaemon)
+			require.NotNil(t, cmd)
+			assert.Equal(t, tea.QuitMsg{}, cmd())
+		})
+	}
+}
+
 func TestTableMarksBaseCommit(t *testing.T) {
 	branch, verif := sampleStatusData()
 	branch.Outcomes[0].Base = true

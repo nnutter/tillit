@@ -26,6 +26,9 @@ const (
 	maxSocketPath    = 103
 )
 
+// ErrNotSupervised reports that the running daemon has no supervisor control socket.
+var ErrNotSupervised = errors.New("daemon is not supervised; quit the terminal running tillit or start with tillit --daemon")
+
 func lifecyclePaths(repoPath string) (string, string, string, error) {
 	gitDir, err := repository.GitDir(repoPath)
 	if err != nil {
@@ -127,10 +130,20 @@ func acceptReady(message string, cmd *exec.Cmd, waited <-chan error) error {
 		return nil
 	}
 	stopOwned(cmd, waited)
+	if isAlreadyRunningMessage(message) {
+		return fmt.Errorf("start daemon: %w", ErrAlreadyRunning)
+	}
 	if message == "" {
 		message = "supervisor exited before readiness"
 	}
 	return fmt.Errorf("start daemon: %s", message)
+}
+
+func isAlreadyRunningMessage(message string) bool {
+	if message == "daemon already running" {
+		return true
+	}
+	return strings.Contains(message, ErrAlreadyRunning.Error())
 }
 
 func zeroReader() *os.File {
@@ -209,7 +222,7 @@ func stopOrphan(repoPath string, kill bool) error {
 		return err
 	}
 	if !workerVerified(root, gitDir) {
-		return errors.New("no supervised daemon available")
+		return ErrNotSupervised
 	}
 	if !kill {
 		return errors.New("daemon supervisor is unavailable")

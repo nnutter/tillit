@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -69,4 +70,34 @@ func TestRebaseInProgressDetectsRebaseAndIgnoresGitAm(t *testing.T) {
 	rebasing, err = rebaseInProgress(gitDir)
 	require.NoError(t, err)
 	assert.False(t, rebasing)
+}
+
+func TestAcceptReadyWrapsAlreadyRunning(t *testing.T) {
+	cases := []struct {
+		name    string
+		message string
+	}{
+		{name: "supervisor lock busy", message: "daemon already running"},
+		{name: "worker lock busy", message: ErrAlreadyRunning.Error() + ": worktree /repo/.git lock /repo/.git/tillit/checkouts/x.lock"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			waited := make(chan error, 1)
+			waited <- nil
+			err := acceptReady(tc.message, &exec.Cmd{}, waited)
+			require.Error(t, err)
+			assert.ErrorIs(t, err, ErrAlreadyRunning)
+		})
+	}
+}
+
+func TestStopWithoutSupervisorReturnsErrNotSupervised(t *testing.T) {
+	dir := t.TempDir()
+	cmd := exec.CommandContext(t.Context(), "git", "init", dir)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+
+	err = Stop(t.Context(), dir, false)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrNotSupervised)
 }

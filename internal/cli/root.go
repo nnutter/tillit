@@ -9,6 +9,7 @@ import (
 
 	"github.com/nnutter/tillit/internal/cli/config"
 	"github.com/nnutter/tillit/internal/cli/feedback"
+	mcpcmd "github.com/nnutter/tillit/internal/cli/mcp"
 	"github.com/nnutter/tillit/internal/cli/retry"
 	"github.com/nnutter/tillit/internal/cli/status"
 	"github.com/nnutter/tillit/internal/cli/supervisor"
@@ -27,6 +28,6 @@ func New(version string) *cobra.Command {
 		Args:    cobra.NoArgs,
 	}
 	status.Configure(root)
-	root.AddCommand(config.New(), feedback.New(), retry.New(), supervisor.New(), worker.New())
+	root.AddCommand(config.New(), feedback.New(), mcpcmd.New(), retry.New(), supervisor.New(), worker.New())
 	return root
 }

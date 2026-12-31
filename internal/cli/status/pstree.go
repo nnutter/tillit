@@ -14,6 +14,7 @@ import (
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 
+	statusdata "github.com/nnutter/tillit/internal/status"
 	"github.com/nnutter/tillit/internal/xdesignet"
 )
 
@@ -132,7 +133,7 @@ func refreshProcesses(m *model) (tea.Model, tea.Cmd) {
 }
 
 func openProcesses(m *model) (tea.Model, tea.Cmd) {
-	pid := runningDaemonPID(m.daemon)
+	pid := statusdata.RunningDaemonPID(m.daemon)
 	if pid <= 0 {
 		return *m, nil
 	}
@@ -164,7 +165,7 @@ func closeProcesses(m *model) {
 }
 
 func syncProcessesOnRefresh(m *model) tea.Cmd {
-	pid := runningDaemonPID(m.daemon)
+	pid := statusdata.RunningDaemonPID(m.daemon)
 	if pid == m.processPID {
 		return nil
 	}

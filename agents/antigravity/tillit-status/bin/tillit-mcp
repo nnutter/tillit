@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+
+if [[ -n "${TILLIT_BIN:-}" && -x "${TILLIT_BIN}" ]]; then
+	exec "${TILLIT_BIN}" mcp "$@"
+fi
+
+if [[ -x "${script_dir}/tillit" ]]; then
+	exec "${script_dir}/tillit" mcp "$@"
+fi
+
+if command -v tillit >/dev/null 2>&1; then
+	exec tillit mcp "$@"
+fi
+
+if command -v mise >/dev/null 2>&1; then
+	exec mise exec -- tillit mcp "$@"
+fi
+
+if [[ -x "${HOME}/.local/bin/mise" ]]; then
+	exec "${HOME}/.local/bin/mise" exec -- tillit mcp "$@"
+fi
+
+printf 'tillit-mcp: could not find tillit binary (set TILLIT_BIN or install tillit on PATH)\n' >&2
+exit 1

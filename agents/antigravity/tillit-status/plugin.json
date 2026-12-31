@@ -1,0 +1,13 @@
+{
+  "name": "tillit-status",
+  "displayName": "Tillit Status",
+  "description": "Visualize Tillit commit stack validation, verification, live logs, and pull request readiness as an inline chat card or side panel.",
+  "version": "0.1.0",
+  "logo": "assets/logo.svg",
+  "repository": "https://github.com/nnutter/tillit",
+  "suggestedPrompts": [
+    "Show the Tillit status card for this branch",
+    "Open the Tillit Status side panel so I can watch validation live",
+    "Inspect any failing Tillit commit stacks and help me fix them"
+  ]
+}

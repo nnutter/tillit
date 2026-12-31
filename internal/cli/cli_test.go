@@ -312,6 +312,10 @@ func TestStatusRejectsInvalidFlags(t *testing.T) {
 		want string
 	}
 	cases := []testCase{
+		{name: "daemon and no-start", args: []string{"--daemon", "--no-start"}, want: "mutually exclusive"},
+		{name: "daemon and simple", args: []string{"--daemon", "--simple"}, want: "mutually exclusive"},
+		{name: "daemon and json", args: []string{"--daemon", "--json"}, want: "mutually exclusive"},
+		{name: "daemon and interactive", args: []string{"--daemon", "--interactive"}, want: "mutually exclusive"},
 		{name: "interactive and simple", args: []string{"--interactive", "--simple"}, want: "mutually exclusive"},
 		{name: "interactive and json", args: []string{"--interactive", "--json"}, want: "mutually exclusive"},
 		{name: "simple and json", args: []string{"--simple", "--json"}, want: "mutually exclusive"},

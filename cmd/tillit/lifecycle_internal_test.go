@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -9,11 +11,13 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/creack/pty"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/nnutter/gittest"
@@ -85,6 +89,156 @@ func TestStatusInProcessDaemonStopsChildOnSIGTERM(t *testing.T) {
 	running, err = daemon.Running(repo)
 	require.NoError(t, err)
 	require.False(t, running)
+}
+
+func TestDaemonFlagViewerAndQuitAndStop(t *testing.T) {
+	gittest.WithSetenvEnviron(t)
+	bin := buildTillit(t)
+	home := t.TempDir()
+	disableGortexInHome(t, home)
+	env := cleanTestEnv(home)
+	repo := newLifecycleRepo(t, env)
+	t.Cleanup(func() { _ = daemon.Stop(context.Background(), repo, true) })
+
+	startCmd := exec.CommandContext(t.Context(), bin, "--daemon")
+	startCmd.Dir, startCmd.Env = repo, env
+	out, err := startCmd.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	require.Contains(t, string(out), "Tillit daemon started")
+
+	running, err := daemon.Running(repo)
+	require.NoError(t, err)
+	require.True(t, running)
+
+	secondCmd := exec.CommandContext(t.Context(), bin, "--daemon")
+	secondCmd.Dir, secondCmd.Env = repo, env
+	out, err = secondCmd.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	require.Contains(t, string(out), "already running")
+
+	runTUIAndSendKey(t, bin, repo, env, "q")
+	running, err = daemon.Running(repo)
+	require.NoError(t, err)
+	require.True(t, running, "q must leave a detached daemon running")
+
+	runTUIAndSendKey(t, bin, repo, env, "Q")
+	require.Eventually(t, func() bool {
+		running, err := daemon.Running(repo)
+		if err != nil {
+			return false
+		}
+		return !running
+	}, 10*time.Second, 20*time.Millisecond, "Q must stop the detached daemon")
+}
+
+func runTUIAndSendKey(t *testing.T, bin, repo string, env []string, key string) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), bin, "--interactive")
+	cmd.Dir, cmd.Env = repo, env
+	ptyFile, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 40, Cols: 120})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ptyFile.Close() })
+
+	var (
+		mu  sync.Mutex
+		buf strings.Builder
+	)
+	go func() {
+		chunk := make([]byte, 4096)
+		for {
+			n, readErr := ptyFile.Read(chunk)
+			if n > 0 {
+				mu.Lock()
+				buf.Write(chunk[:n])
+				mu.Unlock()
+			}
+			if readErr != nil {
+				return
+			}
+		}
+	}()
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+
+	require.Eventually(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return strings.Contains(buf.String(), "Tillit")
+	}, 10*time.Second, 20*time.Millisecond, "TUI did not render")
+
+	_, err = io.WriteString(ptyFile, key)
+	require.NoError(t, err)
+
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		_ = cmd.Process.Kill()
+		require.FailNow(t, "tillit did not exit after sending "+key)
+	}
+}
+
+func TestMCPDaemonStartAndStop(t *testing.T) {
+	gittest.WithSetenvEnviron(t)
+	bin := buildTillit(t)
+	home := t.TempDir()
+	disableGortexInHome(t, home)
+	env := cleanTestEnv(home)
+	repo := newLifecycleRepo(t, env)
+	t.Cleanup(func() { _ = daemon.Stop(context.Background(), repo, true) })
+
+	cmd := exec.CommandContext(t.Context(), bin, "mcp", "--repo", repo)
+	cmd.Env = env
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1.0.0"}, nil)
+	session, err := client.Connect(t.Context(), &mcp.CommandTransport{Command: cmd}, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = session.Close() })
+
+	startRes, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name:      "start_daemon",
+		Arguments: map[string]any{"repo": repo},
+	})
+	require.NoError(t, err)
+	startPayload := decodeMCPActionPayload(t, startRes)
+	require.Empty(t, startPayload.Error)
+	require.NotNil(t, startPayload.Report)
+	require.Contains(t, []string{"running", "auto-paused"}, startPayload.Report.Daemon)
+
+	running, err := daemon.Running(repo)
+	require.NoError(t, err)
+	require.True(t, running)
+
+	stopRes, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name:      "stop_daemon",
+		Arguments: map[string]any{"repo": repo},
+	})
+	require.NoError(t, err)
+	stopPayload := decodeMCPActionPayload(t, stopRes)
+	require.Empty(t, stopPayload.Error)
+	require.NotNil(t, stopPayload.Report)
+	require.Equal(t, "stopped", stopPayload.Report.Daemon)
+
+	running, err = daemon.Running(repo)
+	require.NoError(t, err)
+	require.False(t, running)
+}
+
+type mcpDaemonActionPayload struct {
+	Action  string `json:"action"`
+	Summary string `json:"summary"`
+	Error   string `json:"error"`
+	Report  *struct {
+		Daemon string `json:"daemon"`
+	} `json:"report"`
+}
+
+func decodeMCPActionPayload(t *testing.T, res *mcp.CallToolResult) mcpDaemonActionPayload {
+	t.Helper()
+	raw, err := json.Marshal(res.StructuredContent)
+	require.NoError(t, err)
+	var payload mcpDaemonActionPayload
+	require.NoError(t, json.Unmarshal(raw, &payload))
+	return payload
 }
 
 // buildTillit builds the tillit binary that a test drives as a process.

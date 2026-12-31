@@ -3,8 +3,6 @@ package status
 import (
 	"context"
 	"fmt"
-	"os"
-	"os/exec"
 	"slices"
 	"strings"
 	"time"
@@ -392,7 +390,7 @@ func (m model) overlayViewportHeight(footerHeight int) int {
 }
 
 func (m *model) rebuildTableLocked() {
-	triggers := visibleTriggers(m.triggerList, m.triggers)
+	triggers := statusdata.VisibleTriggers(m.triggerList, m.triggers)
 	if m.compact {
 		cols, rows := compactTableData(m.branch, m.verification, m.theme, triggers, m.table.Cursor(), m.tableWidth(), m.showHashes)
 		m.table.SetColumns(cols)
@@ -650,7 +648,6 @@ func (m *model) setController(ctrl daemonController) {
 		return
 	}
 	m.paused = ctrl.Paused()
-	m.keys.QuitAndStop.SetEnabled(false)
 }
 
 func (m *model) setShowHashes(show bool) {
@@ -661,16 +658,16 @@ func (m *model) setShowHashes(show bool) {
 }
 
 func (m *model) syncMainButtons() {
-	canSquash := canSquashFixups(m.branch, m.daemon)
+	canSquash := statusdata.CanSquashFixups(m.branch, m.daemon)
 	canMerge := m.pullRequest.Ready()
 	m.keys.Squash.SetEnabled(canSquash)
 	m.keys.Merge.SetEnabled(canMerge)
-	m.mainButtons.SetItems(mainButtonItems(hasFailedOutcome(m.branch.Outcomes), canSquash, canMerge)...)
+	m.mainButtons.SetItems(mainButtonItems(statusdata.HasFailedOutcome(m.branch.Outcomes), canSquash, canMerge)...)
 	m.resizeTableHeight()
 }
 
 func (m *model) syncProcessKey() {
-	m.keys.Processes.SetEnabled(runningDaemonPID(m.daemon) > 0)
+	m.keys.Processes.SetEnabled(statusdata.RunningDaemonPID(m.daemon) > 0)
 }
 
 func (m *model) syncSelectionIndicator() {
@@ -829,7 +826,7 @@ func NewModelWithRepo(branch validator.BranchResult, verification verifier.Branc
 	m.syncMainButtons()
 
 	// Build table columns/rows.
-	cols, rows := buildTableData(branch, verification, theme, canonicalTriggers(), 0, defaultTableWidth, false)
+	cols, rows := buildTableData(branch, verification, theme, statusdata.CanonicalTriggers(), 0, defaultTableWidth, false)
 	tableKeys := table.DefaultKeyMap()
 	tableKeys.GotoBottom = m.keys.Bottom
 	m.table = table.New(
@@ -882,24 +879,11 @@ func fetchFeedbackMsg(ctx context.Context, repo, hash string) feedbackMsg {
 }
 
 func resetStackMsg(ctx context.Context, repo, hash string, stack commitstack.Stack, hasStack bool) retryMsg {
-	var (
-		resetVal, resetVer bool
-		valErr, verErr     error
-	)
-	if hasStack {
-		resetVal, valErr = validator.ResetStackValidation(ctx, repo, stack)
-		resetVer, verErr = verifier.ResetStackVerification(ctx, repo, stack)
-	} else {
-		resetVal, valErr = validator.ResetValidation(ctx, repo, hash)
-		resetVer, verErr = verifier.ResetVerification(ctx, repo, hash)
+	res, err := statusdata.ResetStack(ctx, repo, hash, stack, hasStack)
+	if err != nil {
+		return retryMsg{hash: hash, err: err}
 	}
-	if valErr != nil {
-		return retryMsg{hash: hash, err: valErr}
-	}
-	if verErr != nil {
-		return retryMsg{hash: hash, err: verErr}
-	}
-	return retryMsg{hash: hash, resetValidation: resetVal, resetVerification: resetVer}
+	return retryMsg{hash: hash, resetValidation: res.ResetValidation, resetVerification: res.ResetVerification}
 }
 
 func fetchFeedbackCmd(repo, hash string) tea.Cmd {
@@ -1658,7 +1642,7 @@ func retryAll(m *model) (tea.Model, tea.Cmd) {
 }
 
 func retryTargetFor(m *model, hash string) retryTarget {
-	stack, hasStack := stackForHash(m.branch.Snapshot.Stacks, hash)
+	stack, hasStack := statusdata.StackForHash(m.branch.Snapshot.Stacks, hash)
 	return retryTarget{hash: hash, stack: stack, hasStack: hasStack}
 }
 
@@ -1701,15 +1685,6 @@ func retryDetail(m *model) (tea.Model, tea.Cmd) {
 	return *m, nil
 }
 
-func stackForHash(stacks []commitstack.Stack, hash string) (commitstack.Stack, bool) {
-	for _, stack := range stacks {
-		if stack.Tip == hash {
-			return stack, true
-		}
-	}
-	return commitstack.Stack{}, false
-}
-
 func retryOutcome(m *model, outcome validator.BranchOutcome) (tea.Model, tea.Cmd) {
 	if _, ok := outcome.State.(validator.StateRunning); ok {
 		return *m, nil
@@ -1717,7 +1692,7 @@ func retryOutcome(m *model, outcome validator.BranchOutcome) (tea.Model, tea.Cmd
 	m.refreshGen++
 	repo := m.repo
 	hash := outcome.Hash
-	stack, hasStack := stackForHash(m.branch.Snapshot.Stacks, hash)
+	stack, hasStack := statusdata.StackForHash(m.branch.Snapshot.Stacks, hash)
 	return *m, func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -1737,7 +1712,7 @@ func skipOutcome(m *model, hash string) (tea.Model, tea.Cmd) {
 	if m.repo == "" {
 		return *m, nil
 	}
-	stack, ok := stackForHash(m.branch.Snapshot.Stacks, hash)
+	stack, ok := statusdata.StackForHash(m.branch.Snapshot.Stacks, hash)
 	if !ok {
 		return *m, nil
 	}
@@ -1812,14 +1787,12 @@ func squashFixups(m *model) (tea.Model, tea.Cmd) {
 	if m.repo == "" {
 		return *m, nil
 	}
-	if !canSquashFixups(m.branch, m.daemon) {
+	if !statusdata.CanSquashFixups(m.branch, m.daemon) {
 		return *m, nil
 	}
 	m.squashErr = nil
 	repo := m.repo
-	cmd := exec.Command("git", "rebase", "--interactive", "--fork-point", "--autostash", "--autosquash")
-	cmd.Dir = repo
-	cmd.Env = append(os.Environ(), "GIT_EDITOR=/usr/bin/true")
+	cmd := statusdata.SquashFixupsCmd(repo)
 	return *m, tea.ExecProcess(cmd, func(err error) tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), squashRefreshTimeout)
 		defer cancel()
@@ -1827,39 +1800,9 @@ func squashFixups(m *model) (tea.Model, tea.Cmd) {
 	})
 }
 
-func canSquashFixups(branch validator.BranchResult, daemonState daemon.State) bool {
-	if daemonState.Rebasing {
-		return false
-	}
-	if len(branch.Outcomes) == 0 {
-		return false
-	}
-	if !hasFixups(branch.Snapshot.Stacks) {
-		return false
-	}
-	for _, outcome := range branch.Outcomes {
-		switch outcome.State.(type) {
-		case validator.StatePassed, validator.StateSkipped:
-		case validator.StateFailed, validator.StateRunning, validator.StatePending, validator.StateRetry, validator.StateError, nil:
-			return false
-		}
-	}
-	return true
-}
-
-func hasFailedOutcome(outcomes []validator.BranchOutcome) bool {
-	return slices.ContainsFunc(outcomes, isFailedOutcome)
-}
-
 func isFailedOutcome(outcome validator.BranchOutcome) bool {
 	_, failed := outcome.State.(validator.StateFailed)
 	return failed
-}
-
-func hasFixups(stacks []commitstack.Stack) bool {
-	return slices.ContainsFunc(stacks, func(stack commitstack.Stack) bool {
-		return len(stack.Commits) > 1
-	})
 }
 
 func shouldClearTransientErrors(prevBranch validator.BranchResult, prevDaemon daemon.State, nextBranch validator.BranchResult, nextDaemon daemon.State) bool {
