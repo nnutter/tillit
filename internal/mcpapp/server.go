@@ -11,6 +11,7 @@ import (
 	"github.com/nnutter/commitstack"
 
 	"github.com/nnutter/tillit/internal/config"
+	"github.com/nnutter/tillit/internal/daemon"
 	"github.com/nnutter/tillit/internal/feedback"
 	"github.com/nnutter/tillit/internal/status"
 	"github.com/nnutter/tillit/internal/validator"
@@ -130,6 +131,30 @@ func (s *serverState) handleSquashFixups(ctx context.Context, req *mcp.CallToolR
 	return s.actionResponse(ctx, repo, roots, "squash_fixups", summary, "", err)
 }
 
+func (s *serverState) handleStartDaemon(ctx context.Context, req *mcp.CallToolRequest, in repoInput) (*mcp.CallToolResult, any, error) {
+	repo, roots := resolveRepo(ctx, req.Session, in.Repo, s.opts.DefaultRepo)
+	res, err := status.StartDaemon(ctx, repo, daemon.Options{})
+	var summary string
+	if err == nil {
+		summary = formatDaemonStartSummary(res)
+	}
+	return s.actionResponse(ctx, repo, roots, "start_daemon", summary, "", err)
+}
+
+func (s *serverState) handleStopDaemon(ctx context.Context, req *mcp.CallToolRequest, in repoInput) (*mcp.CallToolResult, any, error) {
+	repo, roots := resolveRepo(ctx, req.Session, in.Repo, s.opts.DefaultRepo)
+	stopped, err := status.StopDaemon(ctx, repo)
+	var summary string
+	if err == nil {
+		if stopped {
+			summary = "Stopped Tillit daemon."
+		} else {
+			summary = "Tillit daemon is already stopped."
+		}
+	}
+	return s.actionResponse(ctx, repo, roots, "stop_daemon", summary, "", err)
+}
+
 func (s *serverState) readAppResource(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
 	htmlPath := cmp.Or(s.opts.AppHTMLPath, os.Getenv("TILLIT_MCP_APP_HTML"))
 	html := embeddedHTML
@@ -207,6 +232,20 @@ func (s *serverState) registerAppTools(server *mcp.Server) {
 		Description: "Run interactive autosquash rebase when all commit stacks passed or were skipped.",
 		Meta:        appOnly,
 	}, s.handleSquashFixups)
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "start_daemon",
+		Title:       "Start Tillit daemon",
+		Description: "Start the detached Tillit daemon for a Git worktree.",
+		Meta:        appOnly,
+	}, s.handleStartDaemon)
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "stop_daemon",
+		Title:       "Stop Tillit daemon",
+		Description: "Stop the running detached Tillit daemon for a Git worktree.",
+		Meta:        appOnly,
+	}, s.handleStopDaemon)
 }
 
 func (s *serverState) registerModelTools(server *mcp.Server) {
@@ -391,6 +430,16 @@ func baseFailureNote(outcome validator.BranchOutcome) string {
 		return ""
 	}
 	return feedback.BaseFailureNote
+}
+
+func formatDaemonStartSummary(res status.DaemonStartResult) string {
+	if !res.Started {
+		return "Tillit daemon is already running."
+	}
+	if res.PID > 0 {
+		return fmt.Sprintf("Started Tillit daemon (PID %d).", res.PID)
+	}
+	return "Started Tillit daemon."
 }
 
 func formatRetryResult(hash string, res status.RetryResult, err error) (string, string) {

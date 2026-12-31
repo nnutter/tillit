@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/nnutter/tillit/internal/daemon"
 	"github.com/nnutter/tillit/internal/mcpapp"
 )
 
@@ -143,6 +144,8 @@ func TestToolMetadataContracts(t *testing.T) {
 		"skip_commit",
 		"merge_pr",
 		"squash_fixups",
+		"start_daemon",
+		"stop_daemon",
 	}
 	for _, name := range appOnlyTools {
 		tool := byName[name]
@@ -218,6 +221,35 @@ func TestStatusDetailAndStackActions(t *testing.T) {
 	retryFailedPayload := decodeStructured[mcpapp.ActionResultPayload](t, retryFailedRes)
 	assert.Equal(t, "retry_failed", retryFailedPayload.Action)
 	assert.Empty(t, retryFailedPayload.Error)
+}
+
+func TestDaemonToolsHandleStoppedAndUnsupervisedDaemon(t *testing.T) {
+	ctx := t.Context()
+	repoDir, _ := setupTrackedRepo(t)
+	client := connectInMemory(t, mcpapp.Options{Version: "0.1.0", DefaultRepo: repoDir})
+
+	stoppedRes, err := client.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "stop_daemon",
+		Arguments: map[string]any{"repo": repoDir},
+	})
+	require.NoError(t, err)
+	stoppedPayload := decodeStructured[mcpapp.ActionResultPayload](t, stoppedRes)
+	assert.Equal(t, "stop_daemon", stoppedPayload.Action)
+	assert.Empty(t, stoppedPayload.Error)
+	assert.Contains(t, stoppedPayload.Summary, "already stopped")
+
+	ctrl, err := daemon.StartInProcess(ctx, repoDir)
+	require.NoError(t, err)
+	t.Cleanup(ctrl.Close)
+
+	unsupRes, err := client.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "stop_daemon",
+		Arguments: map[string]any{"repo": repoDir},
+	})
+	require.NoError(t, err)
+	unsupPayload := decodeStructured[mcpapp.ActionResultPayload](t, unsupRes)
+	assert.Equal(t, "stop_daemon", unsupPayload.Action)
+	assert.Contains(t, unsupPayload.Error, "not supervised")
 }
 
 func TestStatusReturnsStructuredErrorWithoutUpstream(t *testing.T) {

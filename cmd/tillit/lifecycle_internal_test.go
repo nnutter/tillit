@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/creack/pty"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/nnutter/gittest"
@@ -174,6 +176,69 @@ func runTUIAndSendKey(t *testing.T, bin, repo string, env []string, key string) 
 		_ = cmd.Process.Kill()
 		require.FailNow(t, "tillit did not exit after sending "+key)
 	}
+}
+
+func TestMCPDaemonStartAndStop(t *testing.T) {
+	gittest.WithSetenvEnviron(t)
+	bin := buildTillit(t)
+	home := t.TempDir()
+	disableGortexInHome(t, home)
+	env := cleanTestEnv(home)
+	repo := newLifecycleRepo(t, env)
+	t.Cleanup(func() { _ = daemon.Stop(context.Background(), repo, true) })
+
+	cmd := exec.CommandContext(t.Context(), bin, "mcp", "--repo", repo)
+	cmd.Env = env
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1.0.0"}, nil)
+	session, err := client.Connect(t.Context(), &mcp.CommandTransport{Command: cmd}, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = session.Close() })
+
+	startRes, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name:      "start_daemon",
+		Arguments: map[string]any{"repo": repo},
+	})
+	require.NoError(t, err)
+	startPayload := decodeMCPActionPayload(t, startRes)
+	require.Empty(t, startPayload.Error)
+	require.NotNil(t, startPayload.Report)
+	require.Contains(t, []string{"running", "auto-paused"}, startPayload.Report.Daemon)
+
+	running, err := daemon.Running(repo)
+	require.NoError(t, err)
+	require.True(t, running)
+
+	stopRes, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name:      "stop_daemon",
+		Arguments: map[string]any{"repo": repo},
+	})
+	require.NoError(t, err)
+	stopPayload := decodeMCPActionPayload(t, stopRes)
+	require.Empty(t, stopPayload.Error)
+	require.NotNil(t, stopPayload.Report)
+	require.Equal(t, "stopped", stopPayload.Report.Daemon)
+
+	running, err = daemon.Running(repo)
+	require.NoError(t, err)
+	require.False(t, running)
+}
+
+type mcpDaemonActionPayload struct {
+	Action  string `json:"action"`
+	Summary string `json:"summary"`
+	Error   string `json:"error"`
+	Report  *struct {
+		Daemon string `json:"daemon"`
+	} `json:"report"`
+}
+
+func decodeMCPActionPayload(t *testing.T, res *mcp.CallToolResult) mcpDaemonActionPayload {
+	t.Helper()
+	raw, err := json.Marshal(res.StructuredContent)
+	require.NoError(t, err)
+	var payload mcpDaemonActionPayload
+	require.NoError(t, json.Unmarshal(raw, &payload))
+	return payload
 }
 
 // buildTillit builds the tillit binary that a test drives as a process.
