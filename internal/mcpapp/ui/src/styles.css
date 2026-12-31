@@ -436,9 +436,18 @@ tbody td {
 .sym {
   font-weight: 700;
   font-size: 12px;
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-width: 14px;
-  text-align: center;
+  vertical-align: middle;
+  line-height: 1;
+}
+
+.sym-svg {
+  width: 11px;
+  height: 11px;
+  display: block;
 }
 
 .sym-passed,

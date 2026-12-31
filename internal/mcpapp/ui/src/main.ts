@@ -99,6 +99,20 @@ function hasCapability(name: "message" | "updateModelContext" | "openLinks" | "s
   return Boolean(caps[name]);
 }
 
+function circleSvg(kind: "running" | "pending" | "skipped"): string {
+  if (kind === "running") {
+    return `<svg class="sym-svg" viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4.2" fill="currentColor"/></svg>`;
+  }
+  if (kind === "skipped") {
+    return `<svg class="sym-svg" viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4.2" fill="none" stroke="currentColor" stroke-width="1.5"/><line x1="3" y1="9" x2="9" y2="3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`;
+  }
+  return `<svg class="sym-svg" viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4.2" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>`;
+}
+
+const RUNNING_ICON = circleSvg("running");
+const PENDING_ICON = circleSvg("pending");
+const SKIPPED_ICON = circleSvg("skipped");
+
 function validationSymbol(v: string): { glyph: string; cls: string; label: string } {
   switch (v) {
     case "passed":
@@ -106,13 +120,13 @@ function validationSymbol(v: string): { glyph: string; cls: string; label: strin
     case "failed":
       return { glyph: "✗", cls: "sym-failed", label: "failed" };
     case "running":
-      return { glyph: "●", cls: "sym-running pulse", label: "running" };
+      return { glyph: RUNNING_ICON, cls: "sym-running pulse", label: "running" };
     case "error":
       return { glyph: "!", cls: "sym-error", label: "error" };
     case "skipped":
-      return { glyph: "⊘", cls: "sym-skipped", label: "skipped" };
+      return { glyph: SKIPPED_ICON, cls: "sym-skipped", label: "skipped" };
     default:
-      return { glyph: "○", cls: "sym-pending", label: v || "pending" };
+      return { glyph: PENDING_ICON, cls: "sym-pending", label: v || "pending" };
   }
 }
 
@@ -123,13 +137,13 @@ function verificationSymbol(v: string): { glyph: string; cls: string; label: str
     case "rejected":
       return { glyph: "✗", cls: "sym-rejected", label: "rejected" };
     case "bypassed":
-      return { glyph: "⊘", cls: "sym-bypassed", label: "bypassed" };
+      return { glyph: SKIPPED_ICON, cls: "sym-bypassed", label: "bypassed" };
     case "skipped":
-      return { glyph: "⊘", cls: "sym-skipped", label: "skipped" };
+      return { glyph: SKIPPED_ICON, cls: "sym-skipped", label: "skipped" };
     case "error":
       return { glyph: "!", cls: "sym-error", label: "error" };
     default:
-      return { glyph: "○", cls: "sym-pending", label: v || "pending" };
+      return { glyph: PENDING_ICON, cls: "sym-pending", label: v || "pending" };
   }
 }
 
@@ -540,9 +554,9 @@ function render(): void {
         <div class="legend">
           <span><span class="sym sym-passed">✓</span> passed</span>
           <span><span class="sym sym-failed">✗</span> failed</span>
-          <span><span class="sym sym-running">●</span> running</span>
-          <span><span class="sym sym-pending">○</span> pending</span>
-          <span><span class="sym sym-skipped">⊘</span> skipped</span>
+          <span><span class="sym sym-running">${RUNNING_ICON}</span> running</span>
+          <span><span class="sym sym-pending">${PENDING_ICON}</span> pending</span>
+          <span><span class="sym sym-skipped">${SKIPPED_ICON}</span> skipped</span>
           <span><span class="sym sym-error">!</span> error</span>
         </div>
         <span>${esc(updatedText)}</span>
