@@ -74,10 +74,15 @@ function shortHash(hash: string | undefined): string {
   return hash.length <= 7 ? hash : hash.slice(0, 7);
 }
 
-function baseName(path: string): string {
+function repoLabel(path: string, branch?: string): string {
   const clean = path.replace(/\/+$/, "");
-  const idx = clean.lastIndexOf("/");
-  return idx >= 0 ? clean.slice(idx + 1) : clean;
+  const parts = clean.split("/").filter(Boolean);
+  const name = parts.length >= 2 ? `${parts[parts.length - 2]}/${parts[parts.length - 1]}` : clean;
+  const leaf = parts[parts.length - 1] ?? clean;
+  if (branch && branch !== leaf) {
+    return `${name} (${branch})`;
+  }
+  return name;
 }
 
 function isPanelSurface(): boolean {
@@ -179,12 +184,15 @@ function prBadge(pr: PullRequest | undefined): string {
 }
 
 function renderRepoSelect(repos: RepoOption[], currentRepo: string): string {
-  const options = repos.length > 0 ? repos : currentRepo ? [{ path: currentRepo, current: true }] : [];
+  const options = [...repos];
+  if (currentRepo && !options.some((r) => r.path === currentRepo)) {
+    options.unshift({ path: currentRepo, current: true });
+  }
   if (options.length === 0) return "";
   const optsHtml = options
     .map((r) => {
       const selected = r.path === currentRepo || (!currentRepo && r.current);
-      const label = r.branch ? `${baseName(r.path)} (${r.branch})` : baseName(r.path);
+      const label = repoLabel(r.path, r.branch);
       return `<option value="${esc(r.path)}"${selected ? " selected" : ""} title="${esc(r.path)}">${esc(label)}</option>`;
     })
     .join("");
