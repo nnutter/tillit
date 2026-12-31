@@ -3,8 +3,6 @@ package status
 import (
 	"context"
 	"fmt"
-	"os"
-	"os/exec"
 	"slices"
 	"strings"
 	"time"
@@ -882,24 +880,11 @@ func fetchFeedbackMsg(ctx context.Context, repo, hash string) feedbackMsg {
 }
 
 func resetStackMsg(ctx context.Context, repo, hash string, stack commitstack.Stack, hasStack bool) retryMsg {
-	var (
-		resetVal, resetVer bool
-		valErr, verErr     error
-	)
-	if hasStack {
-		resetVal, valErr = validator.ResetStackValidation(ctx, repo, stack)
-		resetVer, verErr = verifier.ResetStackVerification(ctx, repo, stack)
-	} else {
-		resetVal, valErr = validator.ResetValidation(ctx, repo, hash)
-		resetVer, verErr = verifier.ResetVerification(ctx, repo, hash)
+	res, err := statusdata.ResetStack(ctx, repo, hash, stack, hasStack)
+	if err != nil {
+		return retryMsg{hash: hash, err: err}
 	}
-	if valErr != nil {
-		return retryMsg{hash: hash, err: valErr}
-	}
-	if verErr != nil {
-		return retryMsg{hash: hash, err: verErr}
-	}
-	return retryMsg{hash: hash, resetValidation: resetVal, resetVerification: resetVer}
+	return retryMsg{hash: hash, resetValidation: res.ResetValidation, resetVerification: res.ResetVerification}
 }
 
 func fetchFeedbackCmd(repo, hash string) tea.Cmd {
@@ -1808,9 +1793,7 @@ func squashFixups(m *model) (tea.Model, tea.Cmd) {
 	}
 	m.squashErr = nil
 	repo := m.repo
-	cmd := exec.Command("git", "rebase", "--interactive", "--fork-point", "--autostash", "--autosquash")
-	cmd.Dir = repo
-	cmd.Env = append(os.Environ(), "GIT_EDITOR=/usr/bin/true")
+	cmd := statusdata.SquashFixupsCmd(repo)
 	return *m, tea.ExecProcess(cmd, func(err error) tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), squashRefreshTimeout)
 		defer cancel()
