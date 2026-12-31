@@ -98,6 +98,106 @@ func TestLookupRefreshesChecksAfterTheMergeRebase(t *testing.T) {
 	assert.Len(t, ghCalls(t, record), 2, "settled checks cost no further GitHub call")
 }
 
+func TestLookupRefreshesOpenPendingPullRequestAfterMergeRebase(t *testing.T) {
+	dir, head := initRepo(t)
+	record := installGH(t, openPullRequestWithPendingChecks)
+	query := Query{Repo: dir, Branch: "feature", Head: head}
+
+	open := Lookup(t.Context(), query)
+	require.Equal(t, StateOpen, open.State)
+	require.Equal(t, ChecksPending, open.Checks)
+	require.Len(t, ghCalls(t, record), 1)
+
+	runGit(t, dir, "update-ref", "-d", "refs/remotes/origin/feature")
+	runGit(t, dir, "commit", "--allow-empty", "-m", "rebase onto upstream")
+	query.Head = runGit(t, dir, "rev-parse", "HEAD")
+	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(record), "response.json"),
+		[]byte(mergedPullRequestWithPassingChecks), 0o600))
+
+	fresh := Lookup(t.Context(), query)
+	assert.Equal(t, StateOpen, fresh.State)
+	assert.Equal(t, ChecksPending, fresh.Checks, "a fresh observation is reused")
+	assert.False(t, fresh.InSync)
+	assert.Len(t, ghCalls(t, record), 1, "a fresh observation costs no GitHub call")
+
+	ageCache(t, dir, maxAge+time.Second)
+	settled := Lookup(t.Context(), query)
+	assert.Equal(t, StateMerged, settled.State, "merge state settles after rebase")
+	assert.Equal(t, ChecksPassing, settled.Checks, "checks settle after merge")
+	assert.False(t, settled.InSync)
+	calls := ghCalls(t, record)
+	require.Len(t, calls, 2, "an aged pending observation is refreshed")
+	assert.Contains(t, calls[1], "pr view 41", "the refresh asks for the pull request by number")
+
+	ageCache(t, dir, maxAge+time.Second)
+	assert.Equal(t, StateMerged, Lookup(t.Context(), query).State)
+	assert.Len(t, ghCalls(t, record), 2, "settled pull request costs no further GitHub call")
+}
+
+func TestLookupRefreshesOpenPullRequestOnlyWhenMergedOrPruned(t *testing.T) {
+	t.Run("remote branch pruned", func(t *testing.T) {
+		dir, head := initRepo(t)
+		record := installGH(t, openPullRequest)
+		query := Query{Repo: dir, Branch: "feature", Head: head}
+		require.Equal(t, StateOpen, Lookup(t.Context(), query).State)
+
+		runGit(t, dir, "update-ref", "-d", "refs/remotes/origin/feature")
+		require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(record), "response.json"),
+			[]byte(mergedPullRequestWithPassingChecks), 0o600))
+
+		ageCache(t, dir, maxAge+time.Second)
+		got := Lookup(t.Context(), query)
+		assert.Equal(t, StateMerged, got.State)
+		assert.Equal(t, ChecksPassing, got.Checks)
+		assert.False(t, got.InSync)
+		require.Len(t, ghCalls(t, record), 2)
+
+		ageCache(t, dir, maxAge+time.Second)
+		assert.Equal(t, StateMerged, Lookup(t.Context(), query).State)
+		assert.Len(t, ghCalls(t, record), 2)
+	})
+
+	t.Run("merge rebase recorded", func(t *testing.T) {
+		dir, head := initRepo(t)
+		record := installGH(t, openPullRequest)
+		query := Query{Repo: dir, Branch: "feature", Head: head}
+		require.Equal(t, StateOpen, Lookup(t.Context(), query).State)
+
+		runGit(t, dir, "commit", "--allow-empty", "-m", "rebase onto upstream")
+		query.Head = runGit(t, dir, "rev-parse", "HEAD")
+		require.NoError(t, RecordMergeRebase(dir, 41))
+		require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(record), "response.json"),
+			[]byte(mergedPullRequestWithPassingChecks), 0o600))
+
+		ageCache(t, dir, maxAge+time.Second)
+		got := Lookup(t.Context(), query)
+		assert.Equal(t, StateMerged, got.State)
+		assert.Equal(t, ChecksPassing, got.Checks)
+		assert.False(t, got.InSync)
+		require.Len(t, ghCalls(t, record), 2)
+
+		ageCache(t, dir, maxAge+time.Second)
+		assert.Equal(t, StateMerged, Lookup(t.Context(), query).State)
+		assert.Len(t, ghCalls(t, record), 2)
+	})
+
+	t.Run("unpushed local commits stay cached", func(t *testing.T) {
+		dir, head := initRepo(t)
+		record := installGH(t, openPullRequest)
+		query := Query{Repo: dir, Branch: "feature", Head: head}
+		require.Equal(t, StateOpen, Lookup(t.Context(), query).State)
+
+		runGit(t, dir, "commit", "--allow-empty", "-m", "local work")
+		query.Head = runGit(t, dir, "rev-parse", "HEAD")
+
+		ageCache(t, dir, maxAge+time.Second)
+		got := Lookup(t.Context(), query)
+		assert.Equal(t, StateOpen, got.State)
+		assert.False(t, got.InSync)
+		assert.Len(t, ghCalls(t, record), 1, "unpushed local commits cost no extra GitHub call")
+	})
+}
+
 func TestLookupReportsNoPullRequest(t *testing.T) {
 	dir, head := initRepo(t)
 	installGH(t, "[]")

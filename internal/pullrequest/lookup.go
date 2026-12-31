@@ -57,10 +57,10 @@ func Lookup(ctx context.Context, q Query) Status {
 	}
 	key := cacheKey(q.Repo)
 	if !pushed {
-		return unpublishedStatus(ctx, q.Repo, key)
+		return unpublishedStatus(ctx, q.Repo, key, false)
 	}
 	if remote.Tip != q.Head {
-		return unpublishedStatus(ctx, q.Repo, key)
+		return unpublishedStatus(ctx, q.Repo, key, true)
 	}
 	if cached, hasCached := loadCache(key, remote.Tip); hasCached && isFresh(cached) {
 		return cached.status
@@ -73,16 +73,16 @@ func Lookup(ctx context.Context, q Query) Status {
 
 // unpublishedStatus reports the last observed pull request for a branch that is
 // not pushed. A pull request describes what Git last saw on the remote, so an
-// unpushed branch needs no GitHub call, with one exception: a finished pull
-// request whose checks were still running. The merge rebase moves the branch tip
-// away from the remote tip, so without that refresh the last pending observation
-// would freeze forever.
-func unpublishedStatus(ctx context.Context, repo, key string) Status {
+// unpushed branch normally needs no GitHub call. It still refreshes once stale
+// when checks are pending, or when an open pull request loses its
+// remote-tracking branch or already has a recorded merge rebase, so a merged
+// pull request does not freeze on a pre-merge snapshot.
+func unpublishedStatus(ctx context.Context, repo, key string, pushed bool) Status {
 	cached, ok := loadLatest(key)
 	if !ok {
 		return Status{}
 	}
-	if pendingChecksAfterFinish(cached.status) && !isFresh(cached) {
+	if needsUnpublishedRefresh(repo, pushed, cached.status) && !isFresh(cached) {
 		cached.status = refreshChecks(ctx, repo, cached.status)
 		storeCache(key, cached.remoteTip, cached.status)
 	}
@@ -90,18 +90,23 @@ func unpublishedStatus(ctx context.Context, repo, key string) Status {
 	return cached.status
 }
 
-// pendingChecksAfterFinish reports whether an observation describes a merged or
-// closed pull request whose checks had not finished.
-func pendingChecksAfterFinish(observed Status) bool {
-	if observed.Checks != ChecksPending {
+// needsUnpublishedRefresh reports whether an unpublished cached pull request
+// can still change state or check status on GitHub and should be refreshed once
+// stale.
+func needsUnpublishedRefresh(repo string, pushed bool, observed Status) bool {
+	if observed.Number <= 0 {
 		return false
 	}
-	switch observed.State {
-	case StateMerged, StateClosed:
+	if observed.Checks == ChecksPending {
 		return true
-	default:
+	}
+	if observed.State != StateOpen {
 		return false
 	}
+	if !pushed {
+		return true
+	}
+	return MergeRebased(repo, observed.Number)
 }
 
 // refreshChecks asks GitHub again for a known pull request by number. It keeps
