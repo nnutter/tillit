@@ -5,6 +5,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	statusdata "github.com/nnutter/tillit/internal/status"
 	"github.com/nnutter/tillit/internal/validator"
 )
 
@@ -32,13 +33,13 @@ func validationProgramStatus(outcomes []validator.BranchOutcome, quitting bool) 
 		}
 	}
 
-	counts := countValidation(outcomes)
-	failedTotal := counts.failed + counts.errors
+	counts := statusdata.CountValidation(outcomes)
+	failedTotal := counts.Failed + counts.Errors
 
 	var ps *tea.ProgramStatus
 	switch {
-	case counts.running > 0:
-		completed := counts.passed + counts.skipped + failedTotal
+	case counts.Running > 0:
+		completed := counts.Passed + counts.Skipped + failedTotal
 		ps = &tea.ProgramStatus{
 			State:       tea.ProgramStateWorking,
 			App:         "tillit",
@@ -52,20 +53,20 @@ func validationProgramStatus(outcomes []validator.BranchOutcome, quitting bool) 
 			App:     "tillit",
 			Message: fmt.Sprintf("%d/%d failed", failedTotal, total),
 		}
-	case counts.pending > 0:
+	case counts.Pending > 0:
 		ps = &tea.ProgramStatus{
 			State:   tea.ProgramStateBlocked,
 			App:     "tillit",
-			Message: fmt.Sprintf("%d/%d pending", counts.pending, total),
+			Message: fmt.Sprintf("%d/%d pending", counts.Pending, total),
 		}
 	default:
 		ps = &tea.ProgramStatus{
 			State:   tea.ProgramStateDone,
 			App:     "tillit",
-			Message: fmt.Sprintf("%d/%d passed", counts.passed, total),
+			Message: fmt.Sprintf("%d/%d passed", counts.Passed, total),
 		}
-		if counts.skipped > 0 {
-			ps.Message = fmt.Sprintf("%d passed, %d skipped", counts.passed, counts.skipped)
+		if counts.Skipped > 0 {
+			ps.Message = fmt.Sprintf("%d passed, %d skipped", counts.Passed, counts.Skipped)
 		}
 	}
 

@@ -1,63 +1,12 @@
 package status
 
 import (
-	"maps"
-	"slices"
-	"strings"
-
 	"charm.land/bubbles/v2/table"
 
 	"github.com/nnutter/tillit/internal/config"
 	"github.com/nnutter/tillit/internal/ui"
 	"github.com/nnutter/tillit/internal/validator"
 )
-
-func canonicalTriggers() []config.Trigger {
-	return []config.Trigger{config.TriggerChange, config.TriggerCode, config.TriggerCommits}
-}
-
-func visibleTriggers(list []config.Trigger, text string) []config.Trigger {
-	if list != nil {
-		return selectedTriggers(list)
-	}
-	parsed := parseTriggerText(text)
-	if len(parsed) == 0 {
-		return canonicalTriggers()
-	}
-	return selectedTriggers(parsed)
-}
-
-func selectedTriggers(enabled []config.Trigger) []config.Trigger {
-	selected := make([]config.Trigger, 0, len(enabled))
-	for _, trigger := range canonicalTriggers() {
-		if slices.Contains(enabled, trigger) {
-			selected = append(selected, trigger)
-		}
-	}
-	return selected
-}
-
-func parseTriggerText(text string) []config.Trigger {
-	var triggers []config.Trigger
-	for part := range strings.SplitSeq(text, ",") {
-		trigger := config.Trigger(strings.TrimSpace(part))
-		switch trigger {
-		case config.TriggerChange, config.TriggerCode, config.TriggerCommits:
-			triggers = append(triggers, trigger)
-		}
-	}
-	return triggers
-}
-
-func visibleTiers(branch validator.BranchResult) []config.Tier {
-	set := make(map[config.Tier]bool)
-	for _, outcome := range branch.Outcomes {
-		for _, tier := range outcome.Tiers {
-			set[tier.Tier] = true
-		}
-	}
-	return slices.Sorted(maps.Keys(set))
-}
 
 func tierOutcomeFor(outcome validator.BranchOutcome, tier config.Tier) (validator.TierOutcome, bool) {
 	for _, candidate := range outcome.Tiers {

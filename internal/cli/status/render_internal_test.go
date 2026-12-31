@@ -76,7 +76,7 @@ func TestRenderJSONReportsVerificationErrorAndPending(t *testing.T) {
 
 	var buf bytes.Buffer
 	require.NoError(t, renderJSON(&buf, statusdata.Snapshot{Branch: branch, Verification: verification, Daemon: daemon.State{Running: true, PID: 4242, Rebasing: true}}))
-	var rep statusReport
+	var rep statusdata.Report
 	require.NoError(t, json.Unmarshal(buf.Bytes(), &rep))
 	assert.Equal(t, "auto-paused", rep.Daemon)
 	assert.Equal(t, 4242, rep.DaemonPID)
@@ -88,7 +88,7 @@ func TestRenderJSONReportsVerificationErrorAndPending(t *testing.T) {
 
 	var failedPauseJSON bytes.Buffer
 	require.NoError(t, renderJSON(&failedPauseJSON, statusdata.Snapshot{Branch: branch, Verification: verification, Daemon: daemon.State{Running: true, PID: 4242, PausedOnFailure: true}}))
-	var failedPauseRep statusReport
+	var failedPauseRep statusdata.Report
 	require.NoError(t, json.Unmarshal(failedPauseJSON.Bytes(), &failedPauseRep))
 	assert.Equal(t, "auto-paused", failedPauseRep.Daemon)
 	assert.Equal(t, 4242, failedPauseRep.DaemonPID)
@@ -349,7 +349,7 @@ func TestRenderGortexSummaryBeforeValidationAndVerification(t *testing.T) {
 
 	var disabledJSON bytes.Buffer
 	require.NoError(t, renderJSON(&disabledJSON, statusdata.Snapshot{Branch: branch, Verification: verification}))
-	var disabledRep statusReport
+	var disabledRep statusdata.Report
 	require.NoError(t, json.Unmarshal(disabledJSON.Bytes(), &disabledRep))
 	assert.Nil(t, disabledRep.Summary.Gortex)
 
@@ -360,7 +360,7 @@ func TestRenderGortexSummaryBeforeValidationAndVerification(t *testing.T) {
 		Gortex:       gortex.Status{Enabled: true, State: gortex.StateIndexing, Indexed: false, Ready: 1, Total: 2},
 	}))
 	assert.Contains(t, enabledJSON.String(), `"indexed":false`)
-	var rep statusReport
+	var rep statusdata.Report
 	require.NoError(t, json.Unmarshal(enabledJSON.Bytes(), &rep))
 	require.NotNil(t, rep.Summary.Gortex)
 	assert.Equal(t, "indexing", rep.Summary.Gortex.State)

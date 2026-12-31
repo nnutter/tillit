@@ -9,6 +9,7 @@ import (
 
 	"github.com/nnutter/tillit/internal/config"
 	"github.com/nnutter/tillit/internal/gortex"
+	statusdata "github.com/nnutter/tillit/internal/status"
 	"github.com/nnutter/tillit/internal/ui"
 	"github.com/nnutter/tillit/internal/validator"
 	"github.com/nnutter/tillit/internal/verifier"
@@ -20,12 +21,12 @@ const compactFallbackWidth = 56
 
 func compactTableData(branch validator.BranchResult, verification verifier.BranchResult, theme ui.Theme, triggers []config.Trigger, cursor, width int, showHashes bool) ([]table.Column, []table.Row) {
 	ids, idWidth := compactIdentifiers(branch, showHashes)
-	tiers := visibleTiers(branch)
+	tiers := statusdata.VisibleTiers(branch)
 	cols := compactColumns(triggers, width, idWidth, tiers)
 	subjectWidth := cols[len(cols)-1].Width
 
 	byHash := verificationByHash(verification)
-	fixups := stackFixups(branch.Snapshot.Stacks)
+	fixups := statusdata.StackFixups(branch.Snapshot.Stacks)
 	rows := make([]table.Row, 0, len(branch.Outcomes))
 	for i, item := range branch.Outcomes {
 		row := table.Row{selectionIndicator(i, cursor, theme), ids[i]}
@@ -138,21 +139,21 @@ func compactGortexLine(s gortex.Status, theme ui.Theme) string {
 }
 
 func compactSummary(gortexStatus gortex.Status, branch validator.BranchResult, verification verifier.BranchResult, theme ui.Theme) string {
-	va := countValidation(branch.Outcomes)
-	ve := countVerification(verification.Outcomes)
+	va := statusdata.CountValidation(branch.Outcomes)
+	ve := statusdata.CountVerification(verification.Outcomes)
 	return compactGortexLine(gortexStatus, theme) + compactCounts("Va",
-		compactCount{validationIcon("passed", theme), va.passed},
-		compactCount{validationIcon("failed", theme), va.failed},
-		compactCount{validationIcon("pending", theme), va.pending},
-		compactCount{validationIcon("running", theme), va.running},
-		compactCount{validationIcon("error", theme), va.errors},
-		compactCount{validationIcon("skipped", theme), va.skipped},
+		compactCount{validationIcon("passed", theme), va.Passed},
+		compactCount{validationIcon("failed", theme), va.Failed},
+		compactCount{validationIcon("pending", theme), va.Pending},
+		compactCount{validationIcon("running", theme), va.Running},
+		compactCount{validationIcon("error", theme), va.Errors},
+		compactCount{validationIcon("skipped", theme), va.Skipped},
 	) + "\n" + compactCounts("Ve",
-		compactCount{verificationIcon("verified", theme), ve.verified},
-		compactCount{verificationIcon("rejected", theme), ve.rejected},
-		compactCount{verificationIcon("pending", theme), ve.pending},
-		compactCount{verificationIcon("bypassed", theme), ve.bypassed},
-		compactCount{verificationIcon("error", theme), ve.errors},
-		compactCount{verificationIcon("skipped", theme), ve.skipped},
+		compactCount{verificationIcon("verified", theme), ve.Verified},
+		compactCount{verificationIcon("rejected", theme), ve.Rejected},
+		compactCount{verificationIcon("pending", theme), ve.Pending},
+		compactCount{verificationIcon("bypassed", theme), ve.Bypassed},
+		compactCount{verificationIcon("error", theme), ve.Errors},
+		compactCount{verificationIcon("skipped", theme), ve.Skipped},
 	)
 }

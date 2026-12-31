@@ -6,6 +6,7 @@ import (
 	"charm.land/bubbles/v2/table"
 
 	"github.com/nnutter/tillit/internal/config"
+	statusdata "github.com/nnutter/tillit/internal/status"
 	"github.com/nnutter/tillit/internal/ui"
 	"github.com/nnutter/tillit/internal/validator"
 	"github.com/nnutter/tillit/internal/verifier"
@@ -34,13 +35,13 @@ func tableStyles(theme ui.Theme, compact bool) table.Styles {
 }
 
 func buildTableData(branch validator.BranchResult, verification verifier.BranchResult, theme ui.Theme, triggers []config.Trigger, cursor, tableWidth int, showHashes bool) ([]table.Column, []table.Row) {
-	ids := stackIDs(branch.Snapshot.Stacks)
-	fixups := stackFixups(branch.Snapshot.Stacks)
+	ids := statusdata.StackIDs(branch.Snapshot.Stacks)
+	fixups := statusdata.StackFixups(branch.Snapshot.Stacks)
 	idWidth := shortHashWidth
 	for tip, id := range ids {
 		idWidth = max(idWidth, tableIDWidth(id, fixups[tip]))
 	}
-	tiers := visibleTiers(branch)
+	tiers := statusdata.VisibleTiers(branch)
 	cols := fullColumns(triggers, showHashes, idWidth, tableWidth, tiers)
 
 	if showHashes {
@@ -76,7 +77,7 @@ func buildTableRows(branch validator.BranchResult, verification verifier.BranchR
 	for i, item := range branch.Outcomes {
 		row := table.Row{
 			selectionIndicator(i, cursor, theme),
-			appendFixupBadge(idForTip(ids, item.Hash), fixups[item.Hash], theme),
+			appendFixupBadge(statusdata.IDForTip(ids, item.Hash), fixups[item.Hash], theme),
 		}
 		row = append(row, validationCells(item, tiers, theme)...)
 		row = append(row, verificationIcon(verificationState(byHash[item.Hash]), theme))
