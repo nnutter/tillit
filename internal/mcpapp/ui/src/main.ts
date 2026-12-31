@@ -482,9 +482,41 @@ function logoSvg(): string {
   </svg>`;
 }
 
-function render(): void {
-  const s = state.status;
+let lastDetailSignature = "";
+let shellMounted = false;
+
+function ensureShell(): { appEl: HTMLElement; statusMain: HTMLElement; detailRegion: HTMLElement; statusFooter: HTMLElement } {
   const panel = isPanelSurface();
+  if (!shellMounted) {
+    root.innerHTML = `
+      <div class="app ${panel ? "surface-panel" : "surface-card"}">
+        <div id="status-main"></div>
+        <div id="detail-region"></div>
+        <div id="status-footer" class="footer-meta"></div>
+      </div>
+    `;
+    shellMounted = true;
+  }
+  const appEl = root.querySelector<HTMLElement>(".app")!;
+  appEl.classList.toggle("surface-panel", panel);
+  appEl.classList.toggle("surface-card", !panel);
+  return {
+    appEl,
+    statusMain: document.getElementById("status-main")!,
+    detailRegion: document.getElementById("detail-region")!,
+    statusFooter: document.getElementById("status-footer")!,
+  };
+}
+
+function renderStatus(): void {
+  const { appEl, statusMain, statusFooter } = ensureShell();
+  const appScrollTop = appEl.scrollTop;
+  const appScrollLeft = appEl.scrollLeft;
+  const prevTableWrap = statusMain.querySelector<HTMLElement>(".table-wrap");
+  const tableScrollTop = prevTableWrap?.scrollTop ?? 0;
+  const tableScrollLeft = prevTableWrap?.scrollLeft ?? 0;
+
+  const s = state.status;
   const report = s?.report;
   const triggers = s?.triggers ?? ["change", "code", "commits"];
   const tiers = s?.tiers ?? [];
@@ -513,7 +545,6 @@ function render(): void {
     if (report) {
       bodyHtml += renderSummary(triggers);
       bodyHtml += renderTable(commits, tiers, triggers);
-      bodyHtml += renderDetail();
     }
   }
 
@@ -527,53 +558,118 @@ function render(): void {
 
   const updatedText = state.lastUpdated ? `Updated ${state.lastUpdated}` : "";
 
-  root.innerHTML = `
-    <div class="app ${panel ? "surface-panel" : "surface-card"}">
-      <div class="header">
-        <div class="title-row">
-          ${logoSvg()}
-          <h2 class="title">Tillit</h2>
-          ${daemonBadge(report?.daemon ?? "stopped", report?.daemon_pid, report?.daemon_needs_restart)}
-          ${prBadge(report?.pull_request)}
-        </div>
-        <div class="meta-row">${metaParts.join("")}</div>
+  statusMain.innerHTML = `
+    <div class="header">
+      <div class="title-row">
+        ${logoSvg()}
+        <h2 class="title">Tillit</h2>
+        ${daemonBadge(report?.daemon ?? "stopped", report?.daemon_pid, report?.daemon_needs_restart)}
+        ${prBadge(report?.pull_request)}
       </div>
-
-      <div class="toolbar">
-        ${renderRepoSelect(s?.available_repos ?? [], s?.repo ?? "")}
-        <button type="button" class="btn-xs" data-action="toggle-custom-repo" title="Switch to a custom worktree path">Path…</button>
-        <button type="button" class="${state.autoRefresh ? "active" : ""}" data-action="toggle-auto" title="Toggle auto-refresh every 2 seconds">${state.autoRefresh ? "Auto: On" : "Auto: Off"}</button>
-        <button type="button" data-action="refresh" ${state.inFlight ? "disabled" : ""}>Refresh</button>
-        <div class="toolbar-spacer"></div>
-        ${renderBranchActions()}
-      </div>
-      ${customRepoHtml}
-      ${bodyHtml}
-
-      <div class="footer-meta">
-        <div class="legend">
-          <span><span class="sym sym-passed">✓</span> passed</span>
-          <span><span class="sym sym-failed">✗</span> failed</span>
-          <span><span class="sym sym-running">${RUNNING_ICON}</span> running</span>
-          <span><span class="sym sym-pending">${PENDING_ICON}</span> pending</span>
-          <span><span class="sym sym-skipped">${SKIPPED_ICON}</span> skipped</span>
-          <span><span class="sym sym-error">!</span> error</span>
-        </div>
-        <span>${esc(updatedText)}</span>
-      </div>
+      <div class="meta-row">${metaParts.join("")}</div>
     </div>
+
+    <div class="toolbar">
+      ${renderRepoSelect(s?.available_repos ?? [], s?.repo ?? "")}
+      <button type="button" class="btn-xs" data-action="toggle-custom-repo" title="Switch to a custom worktree path">Path…</button>
+      <button type="button" class="${state.autoRefresh ? "active" : ""}" data-action="toggle-auto" title="Toggle auto-refresh every 2 seconds">${state.autoRefresh ? "Auto: On" : "Auto: Off"}</button>
+      <button type="button" data-action="refresh" ${state.inFlight ? "disabled" : ""}>Refresh</button>
+      <div class="toolbar-spacer"></div>
+      ${renderBranchActions()}
+    </div>
+    ${customRepoHtml}
+    ${bodyHtml}
   `;
 
-  bindEvents();
+  statusFooter.innerHTML = `
+    <div class="legend">
+      <span><span class="sym sym-passed">✓</span> passed</span>
+      <span><span class="sym sym-failed">✗</span> failed</span>
+      <span><span class="sym sym-running">${RUNNING_ICON}</span> running</span>
+      <span><span class="sym sym-pending">${PENDING_ICON}</span> pending</span>
+      <span><span class="sym sym-skipped">${SKIPPED_ICON}</span> skipped</span>
+      <span><span class="sym sym-error">!</span> error</span>
+    </div>
+    <span>${esc(updatedText)}</span>
+  `;
+
+  const nextTableWrap = statusMain.querySelector<HTMLElement>(".table-wrap");
+  if (nextTableWrap) {
+    nextTableWrap.scrollTop = tableScrollTop;
+    nextTableWrap.scrollLeft = tableScrollLeft;
+  }
+  appEl.scrollTop = appScrollTop;
+  appEl.scrollLeft = appScrollLeft;
+
+  bindStatusEvents(statusMain);
 }
 
-function bindEvents(): void {
+function detailSignature(): string {
+  return JSON.stringify({
+    selectedCommit: state.selectedCommit,
+    detailLoading: state.detailLoading && !state.detail,
+    busyAction: state.busyAction,
+    canMsg: hasCapability("message"),
+    canCtx: hasCapability("updateModelContext"),
+    detail: state.detail,
+  });
+}
+
+function renderDetailRegion(force = false): void {
+  const { appEl, detailRegion } = ensureShell();
+  const sig = detailSignature();
+  if (!force && sig === lastDetailSignature) {
+    return;
+  }
+  const hadLiveLog = Boolean(detailRegion.querySelector("pre.log")) && state.detail?.validation === "running";
+  const prevLogs = Array.from(detailRegion.querySelectorAll<HTMLElement>("pre.log")).map((el) => ({
+    scrollTop: el.scrollTop,
+    scrollLeft: el.scrollLeft,
+    atBottom: el.scrollHeight - el.scrollTop - el.clientHeight < 24,
+  }));
+  const appScrollTop = appEl.scrollTop;
+
+  lastDetailSignature = sig;
+  detailRegion.innerHTML = renderDetail();
+
+  const nextLogs = detailRegion.querySelectorAll<HTMLElement>("pre.log");
+  nextLogs.forEach((el, idx) => {
+    const prev = prevLogs[idx];
+    const isRunning = state.detail?.validation === "running";
+    if (isRunning && (!hadLiveLog || prev?.atBottom)) {
+      el.scrollTop = el.scrollHeight;
+    } else if (prev) {
+      el.scrollTop = prev.scrollTop;
+      el.scrollLeft = prev.scrollLeft;
+    }
+  });
+  appEl.scrollTop = appScrollTop;
+
+  bindActionButtons(detailRegion);
+}
+
+function render(): void {
+  renderStatus();
+  renderDetailRegion();
+}
+
+function bindActionButtons(scope: ParentNode): void {
+  scope.querySelectorAll<HTMLButtonElement>("button[data-action]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const action = btn.dataset.action ?? "";
+      handleAction(action, btn.dataset);
+    });
+  });
+}
+
+function bindStatusEvents(scope: ParentNode): void {
   const select = document.getElementById("repo-select") as HTMLSelectElement | null;
   if (select) {
     select.addEventListener("change", () => {
       state.selectedCommit = "";
       state.detail = null;
       state.confirmAction = "";
+      renderDetailRegion();
       void fetchStatus(select.value);
     });
   }
@@ -591,7 +687,7 @@ function bindEvents(): void {
     });
   }
 
-  root.querySelectorAll<HTMLTableRowElement>("tbody tr[data-commit]").forEach((row) => {
+  scope.querySelectorAll<HTMLTableRowElement>("tbody tr[data-commit]").forEach((row) => {
     const pick = () => {
       const commit = row.dataset.commit ?? "";
       if (!commit) return;
@@ -615,12 +711,7 @@ function bindEvents(): void {
     });
   });
 
-  root.querySelectorAll<HTMLButtonElement>("button[data-action]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const action = btn.dataset.action ?? "";
-      handleAction(action, btn.dataset);
-    });
-  });
+  bindActionButtons(scope);
 }
 
 function applyCustomRepo(): void {
@@ -630,6 +721,7 @@ function applyCustomRepo(): void {
   state.selectedCommit = "";
   state.detail = null;
   state.confirmAction = "";
+  renderDetailRegion();
   void fetchStatus(next);
 }
 
@@ -763,7 +855,7 @@ async function attachFailureContext(): Promise<void> {
   render();
 }
 
-function applyStatusPayload(payload: StatusPayload): void {
+function applyStatusPayload(payload: StatusPayload): boolean {
   state.status = payload;
   state.loading = false;
   state.lastUpdated = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
@@ -777,14 +869,19 @@ function applyStatusPayload(payload: StatusPayload): void {
     if (!exists) {
       state.selectedCommit = "";
       state.detail = null;
+      return true;
     }
   }
+  return false;
 }
 
-async function fetchStatus(repo?: string): Promise<void> {
+async function fetchStatus(repo?: string, opts?: { silent?: boolean }): Promise<void> {
   if (state.inFlight) return;
   state.inFlight = true;
-  render();
+  if (!opts?.silent) {
+    renderStatus();
+  }
+  let clearedDetail = false;
   try {
     const result = await app.callServerTool({
       name: "get_status",
@@ -792,7 +889,7 @@ async function fetchStatus(repo?: string): Promise<void> {
     });
     const payload = result.structuredContent as StatusPayload | undefined;
     if (payload) {
-      applyStatusPayload(payload);
+      clearedDetail = applyStatusPayload(payload);
     } else if (result.isError) {
       state.notice = { kind: "error", text: "Failed to refresh Tillit status." };
     }
@@ -800,15 +897,20 @@ async function fetchStatus(repo?: string): Promise<void> {
     state.notice = { kind: "error", text: `Refresh failed: ${String(err)}` };
   } finally {
     state.inFlight = false;
-    render();
+    renderStatus();
+    if (clearedDetail) {
+      renderDetailRegion();
+    }
   }
 }
 
-async function fetchDetail(commit: string): Promise<void> {
+async function fetchDetail(commit: string, opts?: { silent?: boolean }): Promise<void> {
   if (state.detailInFlight) return;
   state.detailInFlight = true;
   state.detailLoading = true;
-  render();
+  if (!opts?.silent) {
+    renderDetailRegion();
+  }
   try {
     const result = await app.callServerTool({
       name: "get_commit_detail",
@@ -820,10 +922,11 @@ async function fetchDetail(commit: string): Promise<void> {
     }
   } catch (err) {
     state.notice = { kind: "error", text: `Failed to load commit detail: ${String(err)}` };
+    renderStatus();
   } finally {
     state.detailInFlight = false;
     state.detailLoading = false;
-    render();
+    renderDetailRegion();
   }
 }
 
@@ -868,9 +971,9 @@ function syncPolling(): void {
   if (!state.autoRefresh) return;
   pollTimer = window.setInterval(() => {
     if (document.hidden || state.inFlight || state.busyAction) return;
-    void fetchStatus(state.status?.repo);
+    void fetchStatus(state.status?.repo, { silent: true });
     if (state.selectedCommit && state.detail?.validation === "running") {
-      void fetchDetail(state.selectedCommit);
+      void fetchDetail(state.selectedCommit, { silent: true });
     }
   }, POLL_INTERVAL_MS);
 }

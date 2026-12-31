@@ -115,6 +115,16 @@ body {
   overflow: auto;
 }
 
+#status-main {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+#detail-region:empty {
+  display: none;
+}
+
 .header {
   display: flex;
   flex-wrap: wrap;
