@@ -88,6 +88,23 @@ run = "go test -cover ./..."
 description = "Build the embedded single-file MCP App HTML bundle"
 run = "npm --prefix internal/mcpapp/ui run build"
 
+[tasks.install-antigravity-plugin]
+description = "Build this checkout's tillit binary and install the Antigravity status plugin"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+dest="${HOME}/.gemini/config/plugins/tillit-status"
+mkdir -p "${dest}/bin" "${dest}/assets" "${dest}/skills/tillit-status"
+cp agents/antigravity/tillit-status/plugin.json "${dest}/plugin.json"
+cp agents/antigravity/tillit-status/mcp_config.json "${dest}/mcp_config.json"
+cp agents/antigravity/tillit-status/README.md "${dest}/README.md"
+cp agents/antigravity/tillit-status/assets/logo.svg "${dest}/assets/logo.svg"
+cp agents/antigravity/tillit-status/skills/tillit-status/SKILL.md "${dest}/skills/tillit-status/SKILL.md"
+cp agents/antigravity/tillit-status/bin/tillit-mcp "${dest}/bin/tillit-mcp"
+chmod +x "${dest}/bin/tillit-mcp"
+go build -o "${dest}/bin/tillit" ./cmd/tillit
+'''
+
 [tasks.upgrade]
 description = "Upgrade and commit mise tools and shared hk config"
 run = "scripts/upgrade-tools"
